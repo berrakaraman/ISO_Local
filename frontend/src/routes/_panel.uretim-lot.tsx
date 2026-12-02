@@ -1,11 +1,12 @@
-// F-03 Uretim Lot: her top bir uretim lotudur (F-02'de "Topu bitir" ile olusur).
+// F-03 Uretim Lot: her top (makara) bir uretim lotudur. Makara dolunca operator burada "Makara bitti" der
+// (ya da F-02'de): metraj girilir, lot numarasi verilir, etiket basilir. Makara kuralinda is kaliteye paslanir.
 // Metraj/kesim (tire 1, tire 2...), sahit numune ve son kontrol buradan yapilir.
 // Miktar dokumu: Toplam = top metraji + karantinaya ayrilan; Uygun + Karantina (karar bekleyen) + Red/Hurda.
 // Sira: topu bitir -> SAHIT NUMUNE (toptan kesilir) -> kesim (metraj olcumu) -> son kontrol.
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, ClipboardCheck, Loader2, Printer, Scissors } from "lucide-react";
+import { Archive, ClipboardCheck, Flag, Loader2, Printer, Scissors } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/iso/PageHeader";
 import { KayitTablosu, type KayitSatiri } from "@/components/iso/KayitTablosu";
@@ -31,6 +32,8 @@ function UretimLot() {
   const kalite = rolVar(oturum, "KALITE");
   const kesebilir = rolVar(oturum, "OPERATOR", "SEF", "KALITE");
   const numuneAlabilir = rolVar(oturum, "KALITE", "OPERATOR");
+  const uretici = rolVar(oturum, "OPERATOR", "SEF");
+  const [makaraBitti, setMakaraBitti] = useState(false);
   const nav = useNavigate();
   const arama = Route.useSearch() as { ac?: string };
   const [secili, setSecili] = useState<{ no: string; islem?: Panel } | null>(arama.ac ? { no: arama.ac } : null);
@@ -83,7 +86,14 @@ function UretimLot() {
           onayTuru="URETIM_LOT"
           yukleniyor={liste.isLoading}
           hata={liste.isError ? hataMesaji(liste.error, "Liste yüklenemedi.") : null}
-          bosMesaj="Henüz üretim lotu yok. Lotlar F-02 Üretim Emri'nde “Topu bitir” ile oluşur."
+          bosMesaj="Henüz üretim lotu yok. Makara (top) dolunca sağ üstteki “Makara bitti” ile ya da F-02 Üretim Emri'nden oluşur."
+          araclar={
+            uretici && (
+              <Button onClick={() => setMakaraBitti(true)} className="h-10 gap-2 bg-unity px-4 font-semibold hover:bg-unity-koyu">
+                <Flag className="h-4 w-4" /> Makara bitti (etiket)
+              </Button>
+            )
+          }
           onSatir={(s) => setSecili({ no: s.anahtar })}
           sorumluHucre={() => <span className="text-tas-500">Kalite</span>}
           onayHucre={(s) => {
@@ -125,7 +135,82 @@ function UretimLot() {
         />
       </div>
       {secili && <LotAyrinti no={secili.no} ilkIslem={secili.islem} kapat={() => setSecili(null)} />}
+      {makaraBitti && <MakaraBitti kapat={() => setMakaraBitti(false)} />}
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------
+// Makara (top) bitti: calisan is emrini sec, metraji yaz, lot numarasi verilsin ve etiket basilsin.
+// F-02'deki "... bitti" ile ayni islemdir. Makara kuralinda is kaliteye paslanir (yeni makaranin olcumu).
+type CalisanIs = { no: string; durum: string; makineKod: string; urunKod: string; urunAd: string; olcuBirimi: string; ciktiAdi: string | null; uretilen: number; hedefMiktar: number };
+
+function MakaraBitti({ kapat }: { kapat: () => void }) {
+  const qc = useQueryClient();
+  const isler = useQuery({ queryKey: ["is-emirleri", "makara"], queryFn: () => api<CalisanIs[]>("/is-emirleri?durum=URETIMDE,OLCUM_BEKLIYOR") });
+  const [no, setNo] = useState("");
+  const [metraj, setMetraj] = useState("");
+  const [agirlik, setAgirlik] = useState("");
+  const [etiket, setEtiket] = useState<string | null>(null);
+  const secilen = isler.data?.find((x) => x.no === no);
+  const ad = secilen?.ciktiAdi || "Makara";
+  const m = useMutation({
+    mutationFn: () =>
+      api<any>(`/is-emirleri/${no}/top-bitir`, { govde: { metraj: metraj.replace(",", "."), agirlik: agirlik ? agirlik.replace(",", ".") : undefined } }),
+    onSuccess: (c) => {
+      toast.success(`${c.lot.no} kapatıldı (${sayi(c.top.ilkMiktar)} ${secilen?.olcuBirimi || "m"}), etiketi hazır.`);
+      if (c.olcumBekleniyor) toast.info(`${secilen?.makineKod}: iş kaliteye paslandı. Yeni ${ad.toLocaleLowerCase("tr")} ölçülmeden sonraki kapatılamaz.`);
+      if (c.uyari) toast.warning(c.uyari);
+      setEtiket(c.top.barkod);
+      setMetraj("");
+      setAgirlik("");
+      qc.invalidateQueries();
+    },
+    onError: (e) => toast.error(hataMesaji(e, "Kaydedilemedi.")),
+  });
+  return (
+    <Dialog open onOpenChange={(o) => !o && !m.isPending && kapat()}>
+      <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto p-0">
+        <PencereBasligi ust="F-03 · Üretim Lot" baslik="Makara bitti" aciklama="Dolan makaranın (topun) metresini yazın. Lot numarası verilir ve etiket basılır; makara kuralında iş kaliteye paslanır." />
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (no && Number(metraj.replace(",", ".")) > 0 && !m.isPending) m.mutate();
+          }}
+          className="space-y-4 px-6 pb-6"
+        >
+          <Alan etiket="Makine / iş emri" ipucu="Yalnızca üretimdeki işler. Ölçüm bekleyen iş, kalite ölçene kadar kapatılamaz.">
+            <select className={girdi} value={no} onChange={(e) => setNo(e.target.value)} autoFocus>
+              <option value="">Seçiniz</option>
+              {(isler.data || []).map((x) => (
+                <option key={x.no} value={x.no} disabled={x.durum !== "URETIMDE"}>
+                  {x.makineKod} · {x.no} · {x.urunKod} · {sayi(x.uretilen, 0)}/{sayi(x.hedefMiktar, 0)} {x.olcuBirimi}
+                  {x.durum === "OLCUM_BEKLIYOR" ? " — ölçüm bekliyor" : ""}
+                </option>
+              ))}
+            </select>
+          </Alan>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Alan etiket={`Metraj (${secilen?.olcuBirimi || "m"})`}>
+              <input className={girdi} inputMode="decimal" value={metraj} onChange={(e) => setMetraj(e.target.value)} placeholder="300" />
+            </Alan>
+            <Alan etiket="Ağırlık kg (isteğe bağlı)" ipucu="Girilirse reçeteye göre metrajla karşılaştırılır">
+              <input className={girdi} inputMode="decimal" value={agirlik} onChange={(e) => setAgirlik(e.target.value)} />
+            </Alan>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={kapat}>
+              Kapat
+            </Button>
+            <Button type="submit" disabled={!no || !(Number(metraj.replace(",", ".")) > 0) || m.isPending || secilen?.durum !== "URETIMDE"} className="bg-unity font-semibold hover:bg-unity-koyu">
+              {m.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+              {ad} bitti, etiket bas
+            </Button>
+          </div>
+          {etiket && <EtiketListesi barkodlar={[etiket]} key={etiket} />}
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 

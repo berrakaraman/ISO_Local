@@ -45,6 +45,18 @@ const tarih = (s?: string) => (s ? new Date(s).toLocaleDateString("tr-TR") : "-"
 const tarihSaat = (s?: string) =>
   s ? new Date(s).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "-";
 
+// Makara etiketindeki olcum satiri (backend etiket.js -> olcumSatiri ile ayni kural)
+function olcumSatiri(ozet?: string | null): string | null {
+  if (!ozet) return null;
+  let satir = "Ölçüm:";
+  for (const parca of String(ozet).split("|")) {
+    const aday = `${satir}${satir === "Ölçüm:" ? " " : ", "}${parca}`;
+    if (aday.length > 46) break;
+    satir = aday;
+  }
+  return satir === "Ölçüm:" ? null : satir;
+}
+
 // Backend'deki zplUret() ile ayni satirlar
 function satirlar(v: Record<string, any>): { baslik: string; vurgulu?: boolean; satirlar: string[]; kucuk?: boolean } {
   switch (v.tip) {
@@ -66,6 +78,7 @@ function satirlar(v: Record<string, any>): { baslik: string; vurgulu?: boolean; 
           `Metraj: ${v.ilkMiktar} ${v.olcuBirimi}`,
           `Üretim: ${tarihSaat(v.olusturmaZamani)}`,
           `İş emri: ${v.isEmriNo || "-"}`,
+          ...(olcumSatiri(v.olcumOzeti) ? [olcumSatiri(v.olcumOzeti)!] : []),
         ],
       };
     case "FG":

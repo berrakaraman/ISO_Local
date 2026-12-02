@@ -1,6 +1,9 @@
 // F-02 Uretim Emri: sef is emrini acar ve onaya gonderir. Onaylanan is emri uretime alinir.
 // Uretimin tum adimlari bu sayfadan yapilir (makine basi ekrani gelene kadar):
-// hammadde okutma -> ilk parca -> karantinaya ayirma -> top bitirme -> isi bitirme (miktar dengesi).
+// hammadde okutma -> ilk parca -> karantinaya ayirma -> top (makara) bitirme -> isi bitirme (miktar dengesi).
+// Urun is emrinde secilmez: makinenin kartindan gelir (Tanimlar -> Makineler).
+// Makara kurali (makine cinsi): makara bitince is "Olcum bekliyor" olur ve kaliteye paslanir; yeni makaranin
+// basindan olcum uygun cikmadan sonraki makara kapatilamaz. Makineden cikanin adi (Top / Makara / Bobin) makineden gelir.
 // Kayit silinmez; yalnizca baslamamis is emri gerekceyle iptal edilir.
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -23,7 +26,7 @@ import { useTanimlar } from "@/lib/tanimlar";
 import { api, hataMesaji } from "@/lib/api";
 import { rolVar, useOturum } from "@/lib/oturum";
 import { useKisiler, type OnayDurum } from "@/lib/onay";
-import { durumAdi, sayi, tarihSaat, tr } from "@/lib/sozluk";
+import { cogul, durumAdi, sayi, tarihSaat, tr } from "@/lib/sozluk";
 import { useAletler } from "@/lib/kys";
 import { barkodAyikla } from "@/components/izle/BarkodArama";
 import { cn } from "@/lib/utils";
@@ -33,7 +36,7 @@ export const Route = createFileRoute("/_panel/uretim-emri")({ component: UretimE
 type IsEmriSatiri = {
   no: string; durum: string; hedefMiktar: number; planlananTarih: string | null; siparisNo: string | null; aciklama: string | null;
   baslangic: string | null; bitis: string | null; olusturmaZamani: string;
-  urunKod: string; urunAd: string; olcuBirimi: string; makineKod: string; musteri: string | null;
+  urunKod: string; urunAd: string; olcuBirimi: string; makineKod: string; ciktiAdi: string | null; musteri: string | null;
   uretilen: number; karantina: number; olusturanAd: string | null;
   iptalEdenAd: string | null; iptalZamani: string | null; iptalGerekcesi: string | null;
   onayId: string | null; onayDurum: OnayDurum | null; onayAtananId: string | null; onayAtananAd: string | null;
@@ -44,6 +47,7 @@ const DURUM_RENGI: Record<string, string> = {
   PLANLANDI: "bg-tas-100 text-tas-600",
   ILK_PARCA_BEKLIYOR: "bg-dikkat-acik text-dikkat",
   URETIMDE: "bg-uygun-acik text-uygun",
+  OLCUM_BEKLIYOR: "bg-murekkep text-white",
   DURAKLATILDI: "bg-dikkat-acik text-dikkat",
   TAMAMLANDI: "bg-murekkep text-white",
   TAMAMLANDI_FARK: "bg-sorun-acik text-unity-koyu",
@@ -129,8 +133,12 @@ function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string)
   const qc = useQueryClient();
   const t = useTanimlar();
   const kisiler = useKisiler(undefined, "IS_EMRI");
-  const [f, setF] = useState({ urunId: "", makineId: "", hedefMiktar: "", planlananTarih: new Date().toISOString().slice(0, 10), musteriId: "", siparisNo: "", aciklama: "", atananId: "" });
-  const urun = t.data?.urunler.find((u) => u.id === f.urunId);
+  const [f, setF] = useState({ makineId: "", hedefMiktar: "", planlananTarih: new Date().toISOString().slice(0, 10), musteriId: "", siparisNo: "", aciklama: "", atananId: "" });
+  // Urun makinenin kartindan gelir; urunu atanmamis makineler listede gorunmez
+  const makineler = (t.data?.makineler || []).filter((x) => x.urunId);
+  const urunsuz = (t.data?.makineler || []).filter((x) => !x.urunId);
+  const makine = makineler.find((x) => x.id === f.makineId);
+  const urun = t.data?.urunler.find((u) => u.id === makine?.urunId);
   const m = useMutation({
     mutationFn: () =>
       api<{ isEmri: { no: string }; hammaddeIhtiyaci: { kod: string; ad: string; ihtiyacKg: number }[] }>("/is-emirleri", {
@@ -145,7 +153,7 @@ function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string)
     },
     onError: (e) => toast.error(hataMesaji(e, "İş emri açılamadı.")),
   });
-  const eksik = !f.urunId || !f.makineId || !(Number(f.hedefMiktar.replace(",", ".")) > 0) || !f.atananId;
+  const eksik = !f.makineId || !(Number(f.hedefMiktar.replace(",", ".")) > 0) || !f.atananId;
   return (
     <Dialog open onOpenChange={(o) => !o && !m.isPending && kapat()}>
       <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto p-0">
@@ -157,27 +165,21 @@ function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string)
           }}
           className="grid gap-4 px-6 pb-6 sm:grid-cols-2"
         >
-          <Alan etiket="Ürün">
-            <select className={girdi} value={f.urunId} onChange={(e) => setF({ ...f, urunId: e.target.value })}>
-              <option value="">Seçiniz</option>
-              {t.data?.urunler.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.kod} — {tr(u.ad)}
-                </option>
-              ))}
-            </select>
-          </Alan>
-          <Alan etiket="Makine">
+          <Alan etiket="Makine" ipucu={urunsuz.length ? `Ürünü atanmamış makineler listede yok: ${urunsuz.map((x) => x.kod).join(", ")}` : undefined}>
             <select className={girdi} value={f.makineId} onChange={(e) => setF({ ...f, makineId: e.target.value })}>
               <option value="">Seçiniz</option>
-              {t.data?.makineler
-                .filter((x) => x.tip !== "METRAJ")
-                .map((x) => (
+              {makineler.map((x) => {
+                const u = t.data?.urunler.find((y) => y.id === x.urunId);
+                return (
                   <option key={x.id} value={x.id}>
-                    {x.kod} — {tr(x.ad)}
+                    {x.kod} — {tr(x.ad)}{u ? ` · ${u.kod}` : ""}
                   </option>
-                ))}
+                );
+              })}
             </select>
+          </Alan>
+          <Alan etiket="Ürün (makineden gelir)" ipucu="Değiştirmek için: Makineler ekranı → Ürünü değiştir">
+            <div className={cn(girdi, "flex items-center bg-tas-50 text-tas-600")}>{urun ? `${urun.kod} — ${tr(urun.ad)}` : "Önce makineyi seçin"}</div>
           </Alan>
           <Alan etiket={`Planlanan miktar (${urun?.olcuBirimi || "m"})`}>
             <input className={girdi} inputMode="decimal" value={f.hedefMiktar} onChange={(e) => setF({ ...f, hedefMiktar: e.target.value })} />
@@ -224,12 +226,17 @@ function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string)
 // ---------------------------------------------------------------------------------
 type Ayrinti = {
   isEmri: { no: string; durum: string; hedefMiktar: number; urunKod: string; urunAd: string; urunBirimi: string; makineKod: string; baslangic: string | null; bitis: string | null; denge: any };
-  prosesDurumu: { planVar: boolean; aralikDk: number; sonOlcum: string | null; gecenDk: number | null; gecikti: boolean; duzeltmeBekliyor: boolean };
+  makine: { kod: string; ad: string; cinsAd: string; ciktiAdi: string; parcaAdi: string; olcumKurali: string; olcumHerMakara: number; olcumAraligiDk: number | null; olcumUyariDk: number; olcumuYapan: string };
+  prosesDurumu: {
+    planVar: boolean; kural: string; aralikDk: number | null; herMakara: number; uyariDk: number; sonOlcum: string | null; gecenDk: number | null;
+    gecikti: boolean; duzeltmeBekliyor: boolean; olcumsuzMakara: number; makaraOlcumuGerekli: boolean;
+    beklemeBaslangic: string | null; bekleyenDk: number | null; beklemeGecikti: boolean;
+  };
   sayaclar: { uretilen: number; karantina: number; karantinaSayisi: number; topSayisi: number };
   baglamalar: { id: number; barkod: string; lotNo: string; malzemeKod: string; baglamaMiktari: number; guncelMiktar: number; olcuBirimi: string; baglamaZamani: string; cikarmaZamani: string | null; tuketilen: number | null }[];
-  toplar: { barkod: string; ilkMiktar: number; durum: string; olusturmaZamani: string }[];
+  toplar: { barkod: string; ilkMiktar: number; durum: string; ek: any; olusturmaZamani: string }[];
   karantinalar: { barkod: string; ilkMiktar: number; olcuBirimi: string; durum: string; ek: any; olusturmaZamani: string }[];
-  olcumler: { id: number; asama: string; karakteristik: string; deger: number; sonuc: string; denemeNo: number; zaman: string; altSinir: number | null; ustSinir: number | null; olcuBirimi: string | null }[];
+  olcumler: { id: number; asama: string; karakteristik: string; deger: number; sonuc: string; denemeNo: number; zaman: string; altSinir: number | null; ustSinir: number | null; olcuBirimi: string | null; kullaniciId: string | null }[];
   karakteristikler: { id: string; asama: string; ad: string; nominal: number | null; altSinir: number | null; ustSinir: number | null; olcuBirimi: string | null }[];
 };
 
@@ -246,10 +253,12 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
   const uretici = rolVar(oturum, "OPERATOR", "SEF");
   const kalite = rolVar(oturum, "KALITE");
   const sef = rolVar(oturum, "SEF");
-  const tanim = useTanimlar();
-  // Ilk parca onayini kalite verir; firma ayarinda izin verildiyse operator de verebilir
-  const ilkParcaYetkili = kalite || (rolVar(oturum, "OPERATOR") && !!(tanim.data as any)?.firma?.ayarlar?.ilkParcaOperatorOnaylayabilir);
   const d = a.data;
+  // Ilk parca ve makara olcumunu kim yapar: makine cinsinde belirlenir (yalnizca kalite / kalite veya operator)
+  const olcumYetkili = kalite || (uretici && d?.makine?.olcumuYapan === "IKISI");
+  const ilkParcaYetkili = kalite || (rolVar(oturum, "OPERATOR") && d?.makine?.olcumuYapan === "IKISI");
+  const ad = d?.makine?.ciktiAdi || satir?.ciktiAdi || "Top";
+  const adK = ad.toLocaleLowerCase("tr");
   const durum = d?.isEmri.durum || satir?.durum || "";
   const onay = satir ? onayOzeti(satir) : null;
   const onayBekliyor = !!onay && onay.durum !== "ONAYLANDI";
@@ -259,6 +268,9 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
     onSuccess: (c: any) => {
       if (c?.durum === "URETIMDE") {
         toast.success(`${no} devam ediyor.`);
+        setIslem(null);
+      } else if (c?.durum === "OLCUM_BEKLIYOR") {
+        toast.info(`${no}: yeni ${adK} ölçümü bekleniyor. İş kaliteye paslandı; ölçüm uygun çıkınca üretim sürer.`);
         setIslem(null);
       } else {
         toast.success(`${no} başlatıldı. Hammaddeleri okutun; kalite ilk parça onayını verecek.`);
@@ -281,7 +293,7 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
       </Button>
     );
 
-  const calisiyor = ["ILK_PARCA_BEKLIYOR", "URETIMDE", "DURAKLATILDI"].includes(durum);
+  const calisiyor = ["ILK_PARCA_BEKLIYOR", "URETIMDE", "OLCUM_BEKLIYOR", "DURAKLATILDI"].includes(durum);
 
   return (
     <Dialog open onOpenChange={(o) => !o && kapat()}>
@@ -307,11 +319,12 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
           )}
           {calisiyor && dugme("bagla", "Hammadde okut", ScanBarcode, uretici)}
           {durum === "ILK_PARCA_BEKLIYOR" && dugme("ilk", "İlk parça kontrolü", Ruler, ilkParcaYetkili, true)}
+          {durum === "OLCUM_BEKLIYOR" && dugme("proses", `Yeni ${adK} ölçümü`, Ruler, olcumYetkili, true)}
           {durum === "URETIMDE" && d?.prosesDurumu.planVar && dugme("proses", "Proses ölçümü", Activity, uretici || kalite, !!(d?.prosesDurumu.gecikti || d?.prosesDurumu.duzeltmeBekliyor))}
           {calisiyor && dugme("karantina", "Karantinaya ayır", ShieldAlert, rolVar(oturum, "OPERATOR", "SEF", "KALITE"))}
-          {durum === "URETIMDE" && dugme("top", "Topu bitir", Flag, uretici, true)}
-          {["URETIMDE", "ILK_PARCA_BEKLIYOR"].includes(durum) && dugme("duraklat", "Duraklat", Pause, uretici)}
-          {["URETIMDE", "DURAKLATILDI"].includes(durum) && dugme("bitir", "İşi bitir", CheckCircle2, uretici)}
+          {durum === "URETIMDE" && dugme("top", `${ad} bitti`, Flag, uretici, true)}
+          {["URETIMDE", "ILK_PARCA_BEKLIYOR", "OLCUM_BEKLIYOR"].includes(durum) && dugme("duraklat", "Duraklat", Pause, uretici)}
+          {["URETIMDE", "OLCUM_BEKLIYOR", "DURAKLATILDI"].includes(durum) && dugme("bitir", "İşi bitir", CheckCircle2, uretici)}
           {durum === "TAMAMLANDI_FARK" && dugme("fark", "Farkı açıkla", AlertTriangle, sef, true)}
           {durum === "PLANLANDI" && iptalEt && (
             <Button variant="outline" onClick={() => iptalEt(no)} className="gap-1.5 text-unity">
@@ -341,14 +354,26 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
                   İlk parça onayı bekleniyor. Hammaddeleri okutun; kalite ilk parçayı ölçüp onaylayınca üretim başlar.
                 </div>
               )}
+              {durum === "OLCUM_BEKLIYOR" && (
+                <div className={cn("rounded-lg border px-4 py-3 text-sm", d.prosesDurumu.beklemeGecikti ? "border-unity/40 bg-sorun-acik text-unity-koyu" : "border-murekkep/20 bg-tas-100 text-murekkep")}>
+                  <b>{ad} değişti: yeni {adK} ölçümü bekleniyor.</b>{" "}
+                  {d.makine.olcumuYapan === "KALITE" ? `İş kaliteye paslandı; kalite yeni ${adK} başından ölçüm alacak.` : `Kalite ya da operatör yeni ${adK} başından ölçüm alacak.`}{" "}
+                  Ölçüm uygun çıkmadan bir sonraki {adK} kapatılamaz.
+                  {d.prosesDurumu.bekleyenDk !== null && (
+                    <span className="mt-1 block text-xs">
+                      {sayi(d.prosesDurumu.bekleyenDk, 0)} dakikadır bekliyor{d.prosesDurumu.beklemeGecikti ? ` — ${d.prosesDurumu.uyariDk} dk sınırı aşıldı!` : d.prosesDurumu.uyariDk ? ` (uyarı ${d.prosesDurumu.uyariDk} dk'da)` : ""}.
+                    </span>
+                  )}
+                </div>
+              )}
               {durum === "URETIMDE" && d.prosesDurumu.duzeltmeBekliyor && (
                 <div className="rounded-lg border border-unity/30 bg-sorun-acik px-4 py-3 text-sm text-unity-koyu">
-                  Son proses ölçümü uygun değildi. Ayarı düzeltip yeni bir proses ölçümü yapın; uygun çıkmadan top bitirilemez.
+                  Son proses ölçümü uygun değildi. Ayarı düzeltip yeni bir proses ölçümü yapın; uygun çıkmadan {adK} bitirilemez.
                 </div>
               )}
               {durum === "URETIMDE" && d.prosesDurumu.gecikti && (
                 <div className="rounded-lg border border-unity/30 bg-sorun-acik px-4 py-3 text-sm text-unity-koyu">
-                  Periyodik proses ölçümü gecikti: son uygun ölçüm {sayi(d.prosesDurumu.gecenDk, 0)} dk önce (aralık {d.prosesDurumu.aralikDk} dk). Ölçüm yapılmadan top bitirilemez.
+                  Periyodik proses ölçümü gecikti: son uygun ölçüm {sayi(d.prosesDurumu.gecenDk, 0)} dk önce (aralık {d.prosesDurumu.aralikDk} dk). Ölçüm yapılmadan {adK} bitirilemez.
                 </div>
               )}
               {durum === "DURAKLATILDI" && (
@@ -374,9 +399,9 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
               <BilgiKutulari
                 kutular={[
                   ["Hedef", `${sayi(d.isEmri.hedefMiktar)} ${d.isEmri.urunBirimi}`],
-                  ["Üretilen (top)", `${sayi(d.sayaclar.uretilen)} ${d.isEmri.urunBirimi}`],
+                  [`Üretilen (${adK})`, `${sayi(d.sayaclar.uretilen)} ${d.isEmri.urunBirimi}`],
                   ["Karantina", `${sayi(d.sayaclar.karantina)} ${d.isEmri.urunBirimi}`],
-                  ["Top sayısı", String(d.sayaclar.topSayisi)],
+                  [`${ad} sayısı`, String(d.sayaclar.topSayisi)],
                 ]}
               />
               {d.isEmri.denge && <Denge denge={d.isEmri.denge} />}
@@ -407,19 +432,33 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
               </Bolum>
 
               <div className="grid gap-5 md:grid-cols-2">
-                <Bolum baslik="Toplar (üretim lotları)">
+                <Bolum baslik={`${cogul(ad)} (üretim lotları)`}>
                   {d.toplar.length ? (
-                    <ul className="space-y-1.5 text-sm">
-                      {d.toplar.map((t) => (
-                        <li key={t.barkod} className="flex items-center justify-between gap-2">
-                          <BarkodLink barkod={t.barkod} />
-                          <span className="sayi">{sayi(t.ilkMiktar)} {d.isEmri.urunBirimi}</span>
-                          <span className="text-xs text-tas-500">{durumAdi(t.durum)}</span>
-                        </li>
-                      ))}
+                    <ul className="space-y-2 text-sm">
+                      {d.toplar.map((t) => {
+                        // Bu makaranin olcumleri: makaranin baslangici ile kapanisi arasi
+                        const bas = t.ek?.baslangic ? new Date(t.ek.baslangic).getTime() : -Infinity;
+                        const son = new Date(t.olusturmaZamani).getTime();
+                        const o = d.olcumler.filter((x) => (x.asama === "PROSES" || x.asama === "ILK_PARCA") && new Date(x.zaman).getTime() >= bas && new Date(x.zaman).getTime() <= son);
+                        const sonSet = o.length ? o.filter((x) => x.zaman === o[o.length - 1].zaman) : [];
+                        return (
+                          <li key={t.barkod}>
+                            <div className="flex items-center justify-between gap-2">
+                              <BarkodLink barkod={t.barkod} />
+                              <span className="sayi">{sayi(t.ilkMiktar)} {d.isEmri.urunBirimi}</span>
+                              <span className="text-xs text-tas-500">{durumAdi(t.durum)}</span>
+                            </div>
+                            <div className={cn("text-[11px]", !o.length ? "text-tas-400" : sonSet.every((x) => x.sonuc === "UYGUN") ? "text-uygun" : "text-unity")}>
+                              {o.length
+                                ? `Ölçüm: ${sonSet.map((x) => `${tr(x.karakteristik)} ${sayi(x.deger, 3)}${x.sonuc === "UYGUN" ? " ✓" : " ✗"}`).join(", ")}${o.some((x) => x.sonuc !== "UYGUN") ? ` · ${new Set(o.filter((x) => x.sonuc !== "UYGUN").map((x) => x.zaman)).size} sınır dışı ölçüm` : ""}`
+                                : "Bu sırada ölçüm yapılmadı"}
+                            </div>
+                          </li>
+                        );
+                      })}
                     </ul>
                   ) : (
-                    <p className="text-sm text-tas-400">Henüz top bitirilmedi.</p>
+                    <p className="text-sm text-tas-400">Henüz {adK} bitirilmedi.</p>
                   )}
                 </Bolum>
                 <Bolum baslik="Karantinaya ayrılanlar">
@@ -548,6 +587,9 @@ function Denge({ denge }: { denge: any }) {
 function IslemPaneli({ islem, no, d, bitti }: { islem: Exclude<Islem, null>; no: string; d: Ayrinti; bitti: (etiketler?: string[]) => void }) {
   const t = useTanimlar();
   const birim = d.isEmri.urunBirimi;
+  const ad = d.makine?.ciktiAdi || "Top";
+  const adK = ad.toLocaleLowerCase("tr");
+  const makaraOlcumu = islem === "proses" && d.isEmri.durum === "OLCUM_BEKLIYOR";
   const [v, setV] = useState<Record<string, string>>({});
   const [ilkSonuc, setIlkSonuc] = useState<any>(null);
   const okutRef = useRef<HTMLInputElement>(null);
@@ -595,8 +637,8 @@ function IslemPaneli({ islem, no, d, bitti }: { islem: Exclude<Islem, null>; no:
       }
       if (islem === "proses") {
         setIlkSonuc(c);
-        if (c.uygun) toast.success("Proses ölçümü uygun. Üretim devam ediyor.");
-        else toast.error("Tolerans dışı! İş emri durduruldu. Şüpheli üretimi karantinaya ayırın, ayarı düzeltip yeniden başlatın.");
+        if (c.uygun) toast.success(c.makaraOlcumu ? `Yeni ${adK} ölçümü uygun. Üretim devam ediyor.` : "Proses ölçümü uygun. Üretim devam ediyor.");
+        else toast.error(`Tolerans dışı! İş emri durduruldu. Şüpheli kısmı karantinaya ayırın, ayarı düzeltip Devam et deyin; yeniden ölçülecek.`);
         return bitti();
       }
       if (islem === "duraklat") {
@@ -609,7 +651,8 @@ function IslemPaneli({ islem, no, d, bitti }: { islem: Exclude<Islem, null>; no:
         return bitti([c.karantina.barkod]);
       }
       if (islem === "top") {
-        toast.success(`${c.lot.no} topu bitirildi (${sayi(c.top.ilkMiktar)} ${birim}).`);
+        toast.success(`${c.lot.no} kapatıldı (${sayi(c.top.ilkMiktar)} ${birim}), etiketi hazır.`);
+        if (c.olcumBekleniyor) toast.info(`Yeni ${adK} takılınca kalite ölçecek. İş kaliteye paslandı; ölçüm uygun çıkmadan sonraki ${adK} kapatılamaz.`);
         if (c.uyari) toast.warning(c.uyari);
         return bitti([c.top.barkod]);
       }
@@ -670,8 +713,9 @@ function IslemPaneli({ islem, no, d, bitti }: { islem: Exclude<Islem, null>; no:
 
       {(islem === "ilk" || islem === "proses") && (
         <>
-          <div className="font-display text-lg font-bold text-murekkep">{islem === "ilk" ? "İlk parça kontrolü" : "Periyodik proses ölçümü"}</div>
-          {islem === "proses" && <p className="text-sm text-tas-500">Bir değer bile tolerans dışıysa iş emri otomatik durur. Ayarı düzeltip Devam et deyin; top bitirmeden önce uygun bir proses ölçümü gerekir.</p>}
+          <div className="font-display text-lg font-bold text-murekkep">{islem === "ilk" ? "İlk parça kontrolü" : makaraOlcumu ? `Yeni ${adK} ölçümü` : "Proses ölçümü"}</div>
+          {makaraOlcumu && <p className="text-sm text-tas-500">Yeni {adK} takıldı: başından ölçüm alın. Uygunsa üretim sürer; bir değer bile tolerans dışıysa iş durur, ayar düzeltilince yeniden ölçülür. Sorun yalnızca bu {adK} için geçerlidir.</p>}
+          {islem === "proses" && !makaraOlcumu && <p className="text-sm text-tas-500">Bir değer bile tolerans dışıysa iş emri otomatik durur. Ayarı düzeltip Devam et deyin; {adK} bitirmeden önce uygun bir proses ölçümü gerekir.</p>}
           {!kars.length && <p className="text-sm text-unity">Bu ürün için kontrol planında {islem === "ilk" ? "ilk parça" : "proses"} maddesi yok. Tanımlar → Kontrol planı.</p>}
           <Alan etiket="Ölçüm aleti" ipucu="Yalnızca kalibrasyonu geçerli aletler listelenir">
             <select className={girdi} value={v.aletKod || ""} onChange={(e) => setV({ ...v, aletKod: e.target.value })}>
@@ -692,7 +736,7 @@ function IslemPaneli({ islem, no, d, bitti }: { islem: Exclude<Islem, null>; no:
           </div>
           {ilkSonuc && (
             <div className={cn("rounded-lg px-3 py-2 text-sm", (ilkSonuc.onaylandi ?? ilkSonuc.uygun) ? "bg-uygun-acik text-uygun" : "bg-sorun-acik text-unity-koyu")}>
-              {ilkSonuc.deneme}. ölçüm: {(ilkSonuc.onaylandi ?? ilkSonuc.uygun) ? (islem === "ilk" ? "uygun, üretim başladı" : "uygun") : islem === "ilk" ? "uygun değil" : "tolerans dışı, iş emri durdu"} —{" "}
+              {ilkSonuc.deneme}. ölçüm: {(ilkSonuc.onaylandi ?? ilkSonuc.uygun) ? (islem === "ilk" ? "uygun, üretim başladı" : ilkSonuc.makaraOlcumu ? "uygun, üretim sürüyor" : "uygun") : islem === "ilk" ? "uygun değil" : "tolerans dışı, iş emri durdu"} —{" "}
               {ilkSonuc.sonuclar.map((s: any) => `${s.karakteristik} ${s.deger}${s.uygun ? " ✓" : " ✗"}`).join(", ")}
             </div>
           )}
@@ -726,22 +770,27 @@ function IslemPaneli({ islem, no, d, bitti }: { islem: Exclude<Islem, null>; no:
 
       {islem === "top" && (
         <>
-          <div className="font-display text-lg font-bold text-murekkep">Topu bitir</div>
-          <p className="text-sm text-tas-500">Biten top bir üretim lotu olur ve etiketlenir. Bu topa ait karantina parçaları lota bağlanır.</p>
+          <div className="font-display text-lg font-bold text-murekkep">{ad} bitti</div>
+          <p className="text-sm text-tas-500">
+            Dolan {adK} bir üretim lotu olur ve etiketlenir. Bu sırada ayrılan karantina parçaları lota bağlanır.
+            {(d.prosesDurumu.kural === "MAKARA" || d.prosesDurumu.kural === "IKISI") && d.prosesDurumu.planVar && d.prosesDurumu.olcumsuzMakara + 1 >= d.prosesDurumu.herMakara && (
+              <> Kaydedince iş kaliteye paslanır: yeni {adK} ölçülmeden sonraki {adK} kapatılamaz.</>
+            )}
+          </p>
           <div className="grid gap-3 sm:grid-cols-2">
             <Alan etiket={`Metraj (${birim})`}>{sayiGir("metraj", "1000", true)}</Alan>
             <Alan etiket="Ağırlık kg (isteğe bağlı)" ipucu="Girilirse reçeteye göre metrajla karşılaştırılır">
               {sayiGir("agirlik")}
             </Alan>
           </div>
-          {kaydetDugmesi("Topu bitir ve etiket bas", !(Number((v.metraj || "").replace(",", ".")) > 0))}
+          {kaydetDugmesi(`${ad} bitti, etiket bas`, !(Number((v.metraj || "").replace(",", ".")) > 0))}
         </>
       )}
 
       {islem === "duraklat" && (
         <>
           <div className="font-display text-lg font-bold text-murekkep">Duraklat</div>
-          <p className="text-sm text-tas-500">İş durur; Devam et ile kaldığı yerden sürer (ilk parça yeniden istenmez). Arıza ya da bakım olduysa KYS Kayıtları → Bakım / arıza'ya kaydedin.</p>
+          <p className="text-sm text-tas-500">İş durur; Devam et ile kaldığı yerden sürer (ilk parça yeniden istenmez; bekleyen {adK} ölçümü varsa yine istenir). Arıza ya da bakım olduysa KYS Kayıtları → Bakım / arıza'ya kaydedin.</p>
           <Alan etiket="Açıklama (isteğe bağlı)">
             <input className={girdi} autoFocus value={v.gerekce || ""} onChange={(e) => setV({ ...v, gerekce: e.target.value })} placeholder="Mola, malzeme bekleniyor, arıza…" />
           </Alan>

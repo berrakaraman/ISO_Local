@@ -85,7 +85,7 @@ function BarkodGirisi({ deger, onChange, ipucu }: { deger: string; onChange: (v:
 function Cekis() {
   const [v, setV] = useState({ barkod: "", miktar: "", isEmriNo: "" });
   const [etiket, setEtiket] = useState<string[]>([]);
-  const ieler = useQuery({ queryKey: ["is-emirleri", "acik"], queryFn: () => api<any[]>("/is-emirleri?durum=PLANLANDI,ILK_PARCA_BEKLIYOR,URETIMDE,DURAKLATILDI") });
+  const ieler = useQuery({ queryKey: ["is-emirleri", "acik"], queryFn: () => api<any[]>("/is-emirleri?durum=PLANLANDI,ILK_PARCA_BEKLIYOR,URETIMDE,OLCUM_BEKLIYOR,DURAKLATILDI") });
   const m = useIslem(
     () => api<any>("/hammadde/cekis", { govde: { barkod: barkodAyikla(v.barkod), miktar: v.miktar ? nokta(v.miktar) : undefined, isEmriNo: v.isEmriNo } }),
     {

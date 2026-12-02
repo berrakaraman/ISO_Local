@@ -1,4 +1,6 @@
-// Tanimlar: makine, malzeme, tedarikci, musteri, urun, recete, kontrol plani, hata kodu, depo yeri, kullanici.
+// Tanimlar: makine cinsi, makine, malzeme, tedarikci, musteri, urun, recete, kontrol plani, hata kodu, depo yeri, kullanici.
+// Makine karti merkezdir: cinsi (olcum kurali), urettigi urun, makineden cikanin ve kesilen parcanin adi buradan secilir;
+// is emri ve uretim ekranlari bu bilgileri buradan alir, bir daha sormaz.
 // HICBIR TANIM SILINMEZ. Yonetici "Pasife al" der: secim listelerinden duser, eski kayitlarda gorunmeye devam eder.
 // Her degisiklik kim/ne zaman/gerekce ile degisiklik izine yazilir. Degistirme yetkisi yalnizca yoneticide.
 import { createFileRoute } from "@tanstack/react-router";
@@ -14,7 +16,7 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { api, hataMesaji } from "@/lib/api";
 import { ROL_ADLARI, rolVar, useOturum, type Rol } from "@/lib/oturum";
-import { sayi, tarihSaat, tr } from "@/lib/sozluk";
+import { OLCUM_KURALI, OLCUMU_YAPAN, sayi, tarihSaat, tr } from "@/lib/sozluk";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_panel/tanimlar")({ component: TanimlarSayfasi });
@@ -24,20 +26,35 @@ type AlanTanimi = {
   etiket: string;
   tip?: "metin" | "kod" | "sayi" | "secim" | "baglanti";
   secenekler?: [string, string][];
-  baglanti?: string; // baglanti listesi: "urunler" | "malzemeler"
+  baglanti?: string; // baglanti listesi: "urunler" | "malzemeler" | "makine-cinsleri"
   zorunlu?: boolean;
+  ipucu?: string;
   kilitli?: boolean; // duzenlerken degismez (barkod/kod butunlugu)
 };
 type Tur = { id: string; ad: string; tekil: string; alanlar: AlanTanimi[]; aktifYok?: boolean; aciklama?: string };
 
-const MAKINE_TIPI: [string, string][] = [["ORGU", "Örgü"], ["EKSTRUZYON", "Ekstrüzyon"], ["METRAJ", "Metraj"], ["MASURA", "Masura"], ["DIGER", "Diğer"]];
 const ASAMA: [string, string][] = [["ILK_PARCA", "İlk parça"], ["PROSES", "Proses"], ["METRAJ", "Metraj"], ["SON_KONTROL", "Son kontrol"]];
 
 const TURLER: Tur[] = [
-  { id: "makineler", ad: "Makineler", tekil: "makine", alanlar: [
+  { id: "makine-cinsleri", ad: "Makine cinsleri", tekil: "makine cinsi",
+    aciklama: "Örgü, ekstrüder, bobinoz… Proses ölçümünün ne zaman ve kim tarafından yapılacağı cinse göre belirlenir.", alanlar: [
     { ad: "kod", etiket: "Kod", tip: "kod", zorunlu: true, kilitli: true },
     { ad: "ad", etiket: "Ad", zorunlu: true },
-    { ad: "tip", etiket: "Tip", tip: "secim", secenekler: MAKINE_TIPI, zorunlu: true },
+    { ad: "olcumKurali", etiket: "Proses ölçümü ne zaman", tip: "secim", secenekler: OLCUM_KURALI, zorunlu: true,
+      ipucu: "Makara değişiminde: makara dolup yenisi takılınca iş kaliteye paslanır; ölçüm uygun çıkmadan sonraki makara kapatılamaz." },
+    { ad: "olcumHerMakara", etiket: "Kaç makarada bir", tip: "sayi", ipucu: "Boş bırakılırsa 1 (her makarada)" },
+    { ad: "olcumAraligiDk", etiket: "En geç kaç dakikada bir", tip: "sayi", ipucu: "Süreye göre ve İkisi birden için zorunlu" },
+    { ad: "olcumUyariDk", etiket: "Ölçüm bekleme uyarısı (dk)", tip: "sayi", ipucu: "Kalite bu süre içinde ölçmezse kırmızı uyarı. Boş: 15, 0: uyarı yok" },
+    { ad: "olcumuYapan", etiket: "İlk parça ve makara ölçümünü kim yapar", tip: "secim", secenekler: OLCUMU_YAPAN, zorunlu: true },
+  ] },
+  { id: "makineler", ad: "Makineler", tekil: "makine",
+    aciklama: "Makine kartı: cinsi, ürettiği ürün ve adlandırma. İş emrinde ürün seçilmez, buradan gelir.", alanlar: [
+    { ad: "kod", etiket: "Kod", tip: "kod", zorunlu: true, kilitli: true },
+    { ad: "ad", etiket: "Ad", zorunlu: true },
+    { ad: "cinsiId", etiket: "Cinsi", tip: "baglanti", baglanti: "makine-cinsleri", zorunlu: true, ipucu: "Ölçüm kuralı cinsten gelir (Tanımlar → Makine cinsleri)" },
+    { ad: "urunId", etiket: "Ürettiği ürün", tip: "baglanti", baglanti: "urunler", ipucu: "Üretim yapmayan makinede boş kalabilir. Makinede iş varken değiştirilemez." },
+    { ad: "ciktiAdi", etiket: "Makineden çıkanın adı", ipucu: "Top, Makara, Bobin… Boş: Top" },
+    { ad: "parcaAdi", etiket: "Kesilen parçanın adı", ipucu: "Makara, Kangal, Paket… Boş: Makara" },
     { ad: "planX", etiket: "Plan X (0-100)", tip: "sayi" },
     { ad: "planY", etiket: "Plan Y (0-100)", tip: "sayi" },
   ] },
@@ -94,7 +111,7 @@ type Satir = Record<string, any> & { id: string; aktif?: boolean };
 function TanimlarSayfasi() {
   const oturum = useOturum();
   const yonetici = rolVar(oturum, "ADMIN");
-  const [secili, setSecili] = useState("makineler");
+  const [secili, setSecili] = useState("makine-cinsleri");
 
   const sekmeler = [
     ...TURLER.map((t) => ({ id: t.id, ad: t.ad })),
@@ -151,12 +168,14 @@ function TanimTablosu({ tur, yonetici }: { tur: Tur; yonetici: boolean }) {
   const liste = useListe(tur.id);
   const urunler = useListe("urunler");
   const malzemeler = useListe("malzemeler");
+  const cinsler = useListe("makine-cinsleri");
+  const listeler: Record<string, Satir[] | undefined> = { urunler: urunler.data, malzemeler: malzemeler.data, "makine-cinsleri": cinsler.data };
   const [q, setQ] = useState("");
   const [duzenle, setDuzenle] = useState<Satir | "yeni" | null>(null);
   const [pasif, setPasif] = useState<Satir | null>(null);
 
   const ad = (baglanti: string, id: string) => {
-    const l = baglanti === "urunler" ? urunler.data : malzemeler.data;
+    const l = listeler[baglanti];
     const x = l?.find((y) => y.id === id);
     return x ? `${x.kod} ${tr(x.ad)}` : "—";
   };
@@ -174,7 +193,7 @@ function TanimTablosu({ tur, yonetici }: { tur: Tur; yonetici: boolean }) {
     return (liste.data || [])
       .filter((r) => !ql || tur.alanlar.map((a) => goster(a, r)).join(" ").toLocaleLowerCase("tr").includes(ql))
       .sort((a, b) => Number(b.aktif !== false) - Number(a.aktif !== false));
-  }, [liste.data, q, urunler.data, malzemeler.data]);
+  }, [liste.data, q, urunler.data, malzemeler.data, cinsler.data]);
 
   const pasifSayisi = (liste.data || []).filter((r) => r.aktif === false).length;
 
@@ -282,7 +301,7 @@ function TanimTablosu({ tur, yonetici }: { tur: Tur; yonetici: boolean }) {
           </tbody>
         </table>
       </div>
-      {duzenle && <TanimPenceresi tur={tur} satir={duzenle === "yeni" ? null : duzenle} kapat={() => setDuzenle(null)} urunler={urunler.data} malzemeler={malzemeler.data} />}
+      {duzenle && <TanimPenceresi tur={tur} satir={duzenle === "yeni" ? null : duzenle} kapat={() => setDuzenle(null)} listeler={listeler} />}
       {pasif && (
         <PasifPenceresi
           baslik={`${tur.alanlar.map((a) => goster(a, pasif)).slice(0, 2).join(" · ")}`}
@@ -295,12 +314,11 @@ function TanimTablosu({ tur, yonetici }: { tur: Tur; yonetici: boolean }) {
   );
 }
 
-function TanimPenceresi({ tur, satir, kapat, urunler, malzemeler }: {
+function TanimPenceresi({ tur, satir, kapat, listeler }: {
   tur: Tur;
   satir: Satir | null;
   kapat: () => void;
-  urunler?: Satir[];
-  malzemeler?: Satir[];
+  listeler: Record<string, Satir[] | undefined>;
 }) {
   const qc = useQueryClient();
   const [v, setV] = useState<Record<string, string>>(() =>
@@ -350,7 +368,7 @@ function TanimPenceresi({ tur, satir, kapat, urunler, malzemeler }: {
             const kilitli = !!satir && a.kilitli;
             const ortak = { value: v[a.ad], disabled: kilitli, onChange: (e: any) => setV({ ...v, [a.ad]: e.target.value }), className: girdi };
             return (
-              <Alan key={a.ad} etiket={`${a.etiket}${a.zorunlu ? "" : " (isteğe bağlı)"}`} ipucu={a.tip === "kod" && !kilitli ? "Büyük harf, rakam ve tire; Türkçe karakter yok" : undefined}>
+              <Alan key={a.ad} etiket={`${a.etiket}${a.zorunlu ? "" : " (isteğe bağlı)"}`} ipucu={a.tip === "kod" && !kilitli ? "Büyük harf, rakam ve tire; Türkçe karakter yok" : a.ipucu}>
                 {a.tip === "secim" ? (
                   <select {...ortak}>
                     <option value="">Seçiniz</option>
@@ -363,7 +381,7 @@ function TanimPenceresi({ tur, satir, kapat, urunler, malzemeler }: {
                 ) : a.tip === "baglanti" ? (
                   <select {...ortak}>
                     <option value="">Seçiniz</option>
-                    {(a.baglanti === "urunler" ? urunler : malzemeler)
+                    {listeler[a.baglanti!]
                       ?.filter((x) => x.aktif !== false || x.id === v[a.ad])
                       .map((x) => (
                         <option key={x.id} value={x.id}>
@@ -614,14 +632,12 @@ const AYAR_SAYI: [string, string, string][] = [
   ["dengeToleransiYuzde", "İş emri miktar dengesi toleransı (%)", "Aşılırsa iş emri 'fark açıklaması bekliyor' olur"],
   ["kesimToleransiYuzde", "Kesim ölçüm toleransı (%)", "Parçalar topu bu kadar aşabilir (ölçüm farkı)"],
   ["numuneSaklamaYil", "Şahit numune saklama (yıl)", "İmha tarihi = alınma + bu süre"],
-  ["prosesOlcumAraligiDk", "Proses ölçüm aralığı (dk)", "Geçerse top kapatılamaz; 0 = kontrol yok"],
 ];
 const AYAR_BOOL: [string, string][] = [
   ["isEmriOnayZorunlu", "Onaylanmamış iş emri başlatılamaz"],
   ["sevkiyatOnayZorunlu", "Onaylanmamış sevkiyat sevk edilemez"],
   ["numuneZorunlu", "Şahit numune alınmadan top kesilemez"],
   ["olcumAletiZorunlu", "Her ölçümde kalibrasyonu geçerli alet seçilmeli"],
-  ["ilkParcaOperatorOnaylayabilir", "Operatör ilk parça onayı verebilir"],
 ];
 const KPI_AD: [string, string][] = [
   ["ilkParcaIlkSeferde", "İlk parça ilk seferde ≥ %"],
@@ -666,6 +682,10 @@ function FirmaAyarFormu({ ayar }: { ayar: Record<string, any> }) {
   });
   return (
     <div className="space-y-5">
+      <p className="rounded-lg border border-tas-200 bg-tas-50 px-4 py-2.5 text-xs text-tas-600">
+        Proses ölçümünün ne zaman yapılacağı (makara değişiminde / süreye göre) ve ilk parça ile makara ölçümünü kimin yapacağı artık
+        <b className="text-murekkep"> Tanımlar → Makine cinsleri</b>'nde, her makine cinsi için ayrı ayrı belirlenir.
+      </p>
       <Bolum baslik="Kurallar">
         <div className="space-y-2">
           {AYAR_BOOL.map(([k, ad]) => (

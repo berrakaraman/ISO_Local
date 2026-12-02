@@ -23,6 +23,7 @@ type Ozet = {
   kaliteBekleyen: number;
   hammaddeKontrolBekleyen: number;
   aktifIsEmri: number;
+  olcumBekleyen: number;
   planlananIsEmri: number;
   farkAciklamasiBekleyen: number;
 };
@@ -47,7 +48,7 @@ function GenelBakis() {
 
   const kartlar = [
     { etiket: "Bugün üretilen", deger: sayi(o?.bugunUretilen), birim: "m", ikon: Factory },
-    { etiket: "Aktif iş emri", deger: sayi(o?.aktifIsEmri), alt: `${sayi(o?.planlananIsEmri)} planlandı`, ikon: Timer },
+    { etiket: "Aktif iş emri", deger: sayi(o?.aktifIsEmri), alt: `${sayi(o?.planlananIsEmri)} planlandı · ${sayi(o?.olcumBekleyen)} makara ölçümü bekliyor`, ikon: Timer, vurgu: !!o?.olcumBekleyen },
     { etiket: "Kalite onayı bekleyen", deger: sayi(o?.kaliteBekleyen), ikon: ClipboardCheck, vurgu: !!o?.kaliteBekleyen },
     { etiket: "Karantina kararı bekleyen", deger: sayi(o?.kararBekleyen), ikon: ShieldAlert, vurgu: !!o?.kararBekleyen },
     { etiket: "Hammadde kontrolü bekleyen", deger: sayi(o?.hammaddeKontrolBekleyen), ikon: PackageSearch },
@@ -92,6 +93,7 @@ function GenelBakis() {
             </div>
           ))}
         </div>
+        <OlcumBekleyenler />
         <Gorevlerim />
         <SonOlaylar />
       </div>
@@ -129,6 +131,47 @@ function SonOlaylar() {
         </ul>
       </section>
     </div>
+  );
+}
+
+// Makara degisti, yeni makaranin olcumu bekleniyor (makine cinsi kurali). Gecikenler kirmizi.
+function OlcumBekleyenler() {
+  const q = useQuery({
+    queryKey: ["kalite", "bekleyenler"],
+    queryFn: () => api<{ makaraOlcumu: { no: string; urunKod: string; makineKod: string; bekleyenDk: number | null; uyariDk: number; gecikti: boolean }[] }>("/kalite/bekleyenler"),
+    refetchInterval: 20_000,
+  });
+  const liste = q.data?.makaraOlcumu || [];
+  if (!liste.length) return null;
+  const geciken = liste.filter((x) => x.gecikti).length;
+  return (
+    <section className={geciken ? "overflow-hidden rounded-xl border-2 border-unity/60 bg-white" : "overflow-hidden rounded-xl border border-tas-200 bg-white"}>
+      <div className="flex items-center justify-between border-b border-tas-100 px-5 py-3">
+        <h2 className="flex items-center gap-2 font-display text-xl font-bold text-murekkep">
+          Makara ölçümü bekleyen makineler
+          <span className="rounded-full bg-unity px-2 text-sm font-bold text-white">{liste.length}</span>
+        </h2>
+        <span className="text-xs text-tas-400">{geciken ? `${geciken} tanesi süreyi aştı` : "Yeni makara takıldı; ölçüm uygun çıkmadan sonraki makara kapatılamaz"}</span>
+      </div>
+      <ul className="divide-y divide-tas-100">
+        {liste.map((x) => (
+          <li key={x.no}>
+            <Link to={"/tablo/uretim-emri" as any} search={{ ac: x.no } as any} className="group flex items-center gap-4 px-5 py-3 text-sm transition hover:bg-tas-50">
+              <span className="w-14 shrink-0 font-mono text-xs font-bold text-murekkep">{x.makineKod}</span>
+              <span className="min-w-0 flex-1">
+                <span className="font-mono text-xs font-semibold text-murekkep">{x.no}</span>
+                <span className="ml-2 text-tas-500">{x.urunKod}</span>
+              </span>
+              <span className={x.gecikti ? "text-xs font-bold text-unity" : "text-xs text-tas-500"}>
+                {x.bekleyenDk !== null ? `${x.bekleyenDk.toLocaleString("tr-TR")} dk` : "bekliyor"}
+                {x.gecikti ? ` (sınır ${x.uyariDk} dk)` : ""}
+              </span>
+              <ArrowRight className="h-4 w-4 text-tas-300 transition group-hover:translate-x-0.5 group-hover:text-unity" />
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

@@ -244,7 +244,7 @@ async function uretimLotuOzeti(c, F, topId) {
   // Bu topu ureten is emri: hangi bobinden ne kadar kullanildi, is emrinden baska ne cikti
   const ie = await bir(
     c,
-    `SELECT ie.id, ie.no, ie.durum, ie.baslangic, ie.bitis, ie.hedef_miktar, ie.denge, m.kod AS makine_kod,
+    `SELECT ie.id, ie.no, ie.durum, ie.baslangic, ie.bitis, ie.hedef_miktar, ie.denge, m.kod AS makine_kod, m.cikti_adi,
             mu.unvan AS musteri,
             (SELECT string_agg(DISTINCT k.ad_soyad, ', ') FROM is_emri_baglama g JOIN kullanici k ON k.id = g.kullanici_id WHERE g.is_emri_id = ie.id) AS operatorler
        FROM is_emri ie JOIN makine m ON m.id = ie.makine_id LEFT JOIN musteri mu ON mu.id = ie.musteri_id
@@ -280,10 +280,29 @@ async function uretimLotuOzeti(c, F, topId) {
         [ie.id],
       )
     ).rows.map((x) => ({ barkod: x.barkod, tip: x.tip, metre: Number(x.ilk_miktar), durum: x.durum }));
+    // Bu makara (top) uretilirken yapilan ilk parca / proses olcumleri: makaranin baslangici ile kapanisi arasi.
+    // Makara kuralinda her makaranin kendi olcumu vardir (yeni makaranin basindan).
+    const olcumler = (
+      await c.query(
+        `SELECT o.zaman, o.asama, o.deneme_no, o.deger, o.sonuc, k.ad, k.olcu_birimi, k.alt_sinir, k.ust_sinir,
+                ku.ad_soyad AS olcen, a.kod AS alet_kod
+           FROM olcum o JOIN karakteristik k ON k.id = o.karakteristik_id
+           LEFT JOIN kullanici ku ON ku.id = o.kullanici_id LEFT JOIN olcum_aleti a ON a.id = o.alet_id
+          WHERE o.is_emri_id = $1 AND o.asama IN ('ILK_PARCA','PROSES')
+            AND ($2::timestamptz IS NULL OR o.zaman >= $2::timestamptz) AND o.zaman <= $3::timestamptz
+          ORDER BY o.zaman, k.sira`,
+        [ie.id, satir.baslangic, satir.bitis],
+      )
+    ).rows.map((x) => ({
+      zaman: x.zaman, asama: x.asama, deneme: x.deneme_no, ad: x.ad, deger: Number(x.deger), birim: x.olcu_birimi,
+      altSinir: x.alt_sinir, ustSinir: x.ust_sinir, uygun: x.sonuc === "UYGUN", olcen: x.olcen, alet: x.alet_kod,
+    }));
     isEmri = {
       no: ie.no,
       durum: ie.durum,
       makine: ie.makine_kod,
+      ciktiAdi: ie.cikti_adi,
+      olcumler,
       musteri: ie.musteri,
       operatorler: ie.operatorler,
       baslangic: ie.baslangic,
@@ -311,6 +330,22 @@ async function uretimLotuOzeti(c, F, topId) {
       );
     } else if (isEmri.bobinler.length) {
       cumleler.push(`Hammadde: ${tedarik.join(", ")}. İş emri bitmediği için kullanılan miktar henüz kesinleşmedi.`);
+    }
+    if (isEmri.olcumler.length) {
+      // Ayni anda kaydedilen olcumler bir settir (ornek: dis cap + orgu sikligi)
+      const setler = [];
+      for (const o of isEmri.olcumler) {
+        const anahtar = `${new Date(o.zaman).getTime()}|${o.asama}|${o.deneme}`;
+        let st = setler.find((x) => x.anahtar === anahtar);
+        if (!st) setler.push((st = { anahtar, o, satirlar: [] }));
+        st.satirlar.push(`${o.ad} ${sayi(o.deger, 3)}${o.birim ? ` ${o.birim}` : ""} ${o.uygun ? "✓" : "✗ (sınır dışı)"}`);
+      }
+      const ad = (isEmri.ciktiAdi || "top").toLocaleLowerCase("tr");
+      cumleler.push(
+        `Bu ${ad} üretilirken yapılan ölçümler: ${setler
+          .map((st) => `${tarih(st.o.zaman)} ${st.o.asama === "ILK_PARCA" ? "ilk parça" : "proses"}: ${st.satirlar.join(", ")} (${st.o.olcen || "?"}${st.o.alet ? `, ${st.o.alet}` : ""})`)
+          .join("; ")}.`,
+      );
     }
     const digerTop = isEmri.ciktilar.filter((x) => x.tip === "FG_LOT" && x.barkod !== satir.top_barkod);
     const kr = isEmri.ciktilar.filter((x) => x.tip === "KR");

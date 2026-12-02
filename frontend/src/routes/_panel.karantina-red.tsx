@@ -132,7 +132,7 @@ function KarantinaRed() {
 function YeniKarantina({ kapat }: { kapat: () => void }) {
   const qc = useQueryClient();
   const t = useTanimlar();
-  const ie = useQuery({ queryKey: ["is-emirleri", "calisan"], queryFn: () => api<{ no: string; urunKod: string; makineKod: string; olcuBirimi: string }[]>("/is-emirleri?durum=URETIMDE,ILK_PARCA_BEKLIYOR") });
+  const ie = useQuery({ queryKey: ["is-emirleri", "calisan"], queryFn: () => api<{ no: string; urunKod: string; makineKod: string; olcuBirimi: string }[]>("/is-emirleri?durum=URETIMDE,ILK_PARCA_BEKLIYOR,OLCUM_BEKLIYOR,DURAKLATILDI") });
   const [f, setF] = useState({ isEmri: "", hataKodu: "", miktar: "", not: "" });
   const [sonuc, setSonuc] = useState<string | null>(null);
   const secili = ie.data?.find((x) => x.no === f.isEmri);

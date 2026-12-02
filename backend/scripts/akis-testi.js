@@ -82,7 +82,7 @@ async function main() {
   const karIlk = t.karakteristikler.filter((x) => x.urunId === urun.id && x.asama === "ILK_PARCA");
   const karMetraj = t.karakteristikler.filter((x) => x.urunId === urun.id && x.asama === "METRAJ");
   const karIlkPs = t.karakteristikler.filter((x) => x.urunId === spiral.id && x.asama === "ILK_PARCA");
-  await engel("Turkce karakterli makine kodu", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/makineler", { kod: "Ö04", ad: "x", tip: "ORGU" });
+  await engel("Turkce karakterli makine kodu", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/makineler", { kod: "Ö04", ad: "x", cinsiId: or3.cinsiId });
   const kisilerKalite = (await istek(kalite, "GET", "/onaylar/kisiler")).veri;
   const depoKisi = kisilerKalite.find((x) => x.roller.includes("DEPO"));
   const opKisi = kisilerKalite.find((x) => x.roller.includes("OPERATOR"));
@@ -91,6 +91,25 @@ async function main() {
   esit("Kisi kendini onay listesinde gormez", (await istek(depo, "GET", "/onaylar/kisiler")).veri.some((x) => x.id === depoKisi.id), false);
   esit("Is emri onaylayicilari yalnizca kalite/yonetim", (await istek(sef, "GET", "/onaylar/kisiler?tur=IS_EMRI")).veri.map((x) => x.adSoyad), [kaliteKisi.adSoyad, "Said Kalite"]);
   const onayla = (ad, onayId) => ok(ad, kalite, "POST", `/onaylar/${onayId}/karar`, { durum: "ONAYLANDI" });
+
+  // Makine cinsleri ve makine karti (12 Kasim 2026): her sey makineden gelir
+  const cinsler = t["makine-cinsleri"];
+  const orgu = cinsler.find((x) => x.kod === "ORGU");
+  esit("Makine cinsleri; orgu: makara degisiminde, her makarada, kalite olcer", [cinsler.length, orgu.olcumKurali, orgu.olcumHerMakara, orgu.olcumuYapan], [4, "MAKARA", 1, "KALITE"]);
+  esit("Makine kartinda cins, urun ve adlar", [or3.cinsiId === orgu.id, or3.urunId === urun.id, ex1.urunId === spiral.id, or3.ciktiAdi, or3.parcaAdi], [true, true, true, "Top", "Makara"]);
+  await engel("Sureye gore cins: dakika girilmeden", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/makine-cinsleri", { kod: "BOBINOZ", ad: "Bobinoz", olcumKurali: "SURE", olcumuYapan: "KALITE" });
+  await engel("Gecersiz olcum kurali", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/makine-cinsleri", { kod: "BOBINOZ", ad: "Bobinoz", olcumKurali: "HER_SAAT", olcumuYapan: "KALITE" });
+  await engel("Kac makarada bir: 0", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/makine-cinsleri", { kod: "BOBINOZ", ad: "Bobinoz", olcumKurali: "MAKARA", olcumHerMakara: 0, olcumuYapan: "KALITE" });
+  await engel("Operator makine cinsi tanimlar", "YETKI_YOK", op, "POST", "/tanimlar/makine-cinsleri", { kod: "BOBINOZ", ad: "Bobinoz", olcumKurali: "MAKARA", olcumuYapan: "KALITE" });
+  const bobinoz = await ok("Yeni cins: Bobinoz (her 2 makarada bir, kalite veya operator)", kalite, "POST", "/tanimlar/makine-cinsleri", { kod: "BOBINOZ", ad: "Bobinoz", olcumKurali: "MAKARA", olcumHerMakara: 2, olcumuYapan: "IKISI" });
+  esit("Bobinoz: 2 makarada bir, uyari 15 dk, sure yok", [bobinoz.olcumHerMakara, bobinoz.olcumUyariDk, bobinoz.olcumAraligiDk], [2, 15, null]);
+  await engel("Cinssiz makine", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/makineler", { kod: "BB01", ad: "Bobinoz 1" });
+  const bb1 = await ok("Bobinoz makinesi (urunsuz; cikan: Bobin, parca: Kangal)", kalite, "POST", "/tanimlar/makineler", { kod: "BB01", ad: "Bobinoz 1", cinsiId: bobinoz.id, ciktiAdi: "Bobin", parcaAdi: "Kangal" });
+  esit("Yeni makine: adlar ve urun", [bb1.ciktiAdi, bb1.parcaAdi, bb1.urunId], ["Bobin", "Kangal", null]);
+  await engel("Makineden cikanin adi bos birakilir", "GECERSIZ_ISTEK", kalite, "PATCH", `/tanimlar/makineler/${bb1.id}`, { ciktiAdi: null });
+  await engel("Urunu atanmamis makinede is emri", "MAKINEDE_URUN_YOK", sef, "POST", "/is-emirleri", { makineId: bb1.id, hedefMiktar: 10, atananId: kaliteKisi.id });
+  await engel("Is emrinde makinenin urunu disinda urun", "URUN_MAKINEYE_UYMUYOR", sef, "POST", "/is-emirleri", { urunId: spiral.id, makineId: or3.id, hedefMiktar: 10, atananId: kaliteKisi.id });
+  await ok("Bobinoz makinesi pasife (deneme bitti)", kalite, "PATCH", `/tanimlar/makineler/${bb1.id}`, { aktif: false, gerekce: "Deneme makinesi" });
 
   console.log("\n3) Mal kabul ve giris kontrolu");
   await engel("Sorumlusuz mal kabul", "GECERSIZ_ISTEK", depo, "POST", "/hammadde/kabul", { malzemeId: pet.id, tedarikciId: ted.id, tedarikciLot: "X", ambalajlar: [1] });
@@ -338,7 +357,13 @@ async function main() {
   console.log("\n14) Ozel durumlar ve hesap kontrolleri");
   // Urun karti eksikse is emri acilamaz
   const eksikUrun = await ok("Recetesiz urun tanimla", kalite, "POST", "/tanimlar/urunler", { kod: "TST-EKSIK", ad: "Recetesiz deneme urunu" });
-  await engel("Recetesiz / kontrol plansiz urune is emri", "URUN_KARTI_EKSIK", sef, "POST", "/is-emirleri", { urunId: eksikUrun.id, makineId: or1.id, hedefMiktar: 10, atananId: kaliteKisi.id });
+  await engel("Recetesiz / kontrol plansiz urun makineye atanir", "URUN_KARTI_EKSIK", sef, "POST", "/tanimlar/makineler/OR16/urun", { urunId: eksikUrun.id, gerekce: "Deneme urunu" });
+  await engel("Yonetici de eksik urunu makineye atayamaz", "URUN_KARTI_EKSIK", kalite, "PATCH", `/tanimlar/makineler/${t.makineler.find((x) => x.kod === "OR16").id}`, { urunId: eksikUrun.id });
+  await engel("Operator makinenin urununu degistirir", "YETKI_YOK", op, "POST", "/tanimlar/makineler/OR16/urun", { urunId: spiral.id, gerekce: "Deneme" });
+  await engel("Gerekcesiz urun degisikligi", "GECERSIZ_ISTEK", sef, "POST", "/tanimlar/makineler/OR16/urun", { urunId: spiral.id, gerekce: "x" });
+  const ud = await ok("Sef OR16'nin urununu spirale cevirir (Makineler ekrani)", sef, "POST", "/tanimlar/makineler/OR16/urun", { urunId: spiral.id, gerekce: "Spiral siparisi icin" });
+  esit("Urun degisti", [ud.eskiUrun, ud.yeniUrun, ud.eskiUrunlePlanlanan], ["KTS-PET-010", "PS-PA6-012", []]);
+  esit("OR16 kartinda yeni urun", (await istek(sef, "GET", "/panel/makineler/OR16")).veri.makine.urunKod, "PS-PA6-012");
   await engel("Alt sinir ust sinirdan buyuk karakteristik", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/karakteristikler", { urunId: urun.id, asama: "PROSES", ad: "x", altSinir: 5, ustSinir: 3 });
 
   // Ikinci is emri: 3 x 10 kg PET ile 3 top
@@ -350,6 +375,8 @@ async function main() {
   await ok("Is emri 3 baslat", op, "POST", `/is-emirleri/${ie3No}/baslat`);
   for (const b of k3.birimler) await ok(`${b.barkod} makineye`, op, "POST", `/is-emirleri/${ie3No}/bagla`, { barkod: b.barkod });
   await ok("Is emri 3 ilk parca", kalite, "POST", `/is-emirleri/${ie3No}/ilk-parca`, { olcumler: karIlk.map((k) => ({ karakteristikId: k.id, deger: k.nominal })) });
+  await engel("Calisan makinenin urunu degistirilir", "MAKINE_CALISIYOR", sef, "POST", "/tanimlar/makineler/OR01/urun", { urunId: spiral.id, gerekce: "Deneme degisiklik" });
+  await engel("Yonetici de calisan makinenin urununu degistiremez", "MAKINE_CALISIYOR", kalite, "PATCH", `/tanimlar/makineler/${or1.id}`, { urunId: spiral.id });
 
   // a) Hammadde uretim sirasinda karantinaya alinirsa top bitirilemez
   const hk = await ok("Kalite hammaddeyi karantinaya alir", kalite, "POST", `/hammadde/lotlar/${k3.lot.no}/kontrol`, { karar: "KARANTINA", not: "Tedarikci uyarisi" });
@@ -358,7 +385,11 @@ async function main() {
   await ok("Kalite hammaddeyi tekrar kabul eder", kalite, "POST", `/hammadde/lotlar/${k3.lot.no}/kontrol`, { karar: "KABUL" });
 
   // b) Metraj tolerans disi -> top karantina -> sartli kabul -> olcum fazlasiyla kesim
-  const tA = (await ok("Top A: 100 m", op, "POST", `/is-emirleri/${ie3No}/top-bitir`, { metraj: 100 })).lot.no;
+  const topA = await ok("Top A: 100 m", op, "POST", `/is-emirleri/${ie3No}/top-bitir`, { metraj: 100 });
+  const tA = topA.lot.no;
+  esit("Top degisti: is kaliteye paslandi (olcum bekliyor)", [topA.durum, topA.olcumBekleniyor], ["OLCUM_BEKLIYOR", true]);
+  if (/Olcum: .*Dış çap 10/.test(topA.etiket.zpl)) tamam("Top etiketinde bu topun olcumu yazili");
+  else hata("Top etiketinde olcum", topA.etiket.zpl);
   bugunUretilen += 100;
   await ok("Top A numune", op, "POST", `/lotlar/${tA}/numune`, {});
   const kotu = karMetraj.map((k) => ({ karakteristikId: k.id, deger: Number(k.ustSinir) + 1 }));
@@ -391,8 +422,29 @@ async function main() {
   esit("Top A: uygun 44, hurda 55,5, numune 1", [LA.uygun, LA.hurdaToplam, LA.numune], [44, 55.5, 1]);
   esit("Top A dengesi tutuyor", [LA.denge.dagilimToplam, LA.denge.tutuyor], [100.5, true]);
 
+  // Makara kurali: yeni topun basindan kalite olcer; uygun cikmadan sonraki top kapatilamaz
+  const karProsesK = t.karakteristikler.filter((x) => x.urunId === urun.id && x.asama === "PROSES");
+  const prosesOlc = (dis) => ({ olcumler: karProsesK.map((k, i) => ({ karakteristikId: k.id, deger: i === 0 && dis !== undefined ? dis : k.nominal })) });
+  await engel("Olcum beklerken top bitir", "YANLIS_DURUM", op, "POST", `/is-emirleri/${ie3No}/top-bitir`, { metraj: 150 });
+  const bekM = (await istek(kalite, "GET", "/kalite/bekleyenler")).veri.makaraOlcumu.find((x) => x.no === ie3No);
+  esit("Kalitenin bekleyenlerinde makara olcumu (OR01, gecikmedi)", [bekM?.makineKod, bekM?.ciktiAdi, bekM?.gecikti], ["OR01", "Top", false]);
+  const mkO = (await istek(sef, "GET", "/panel/makineler")).veri.find((x) => x.kod === "OR01");
+  esit("Yerlesim planinda OR01 olcum bekliyor", [mkO.durum, mkO.olcumGecikti, mkO.makineUrunKod], ["OLCUM", false, "KTS-PET-010"]);
+  esit("Genel bakista olcum bekleyen", (await istek(sef, "GET", "/panel/ozet")).veri.olcumBekleyen, 1);
+  await engel("Operator makara olcumu yapar (kural: kalite)", "YETKI_YOK", op, "POST", `/is-emirleri/${ie3No}/proses-olcum`, prosesOlc());
+  const mo1 = await ok("Kalite yeni topu olcer: dis cap 10,6 (sinir disi)", kalite, "POST", `/is-emirleri/${ie3No}/proses-olcum`, prosesOlc(10.6));
+  esit("Sinir disi makara olcumu: is durdu", [mo1.uygun, mo1.makaraOlcumu, mo1.durum], [false, true, "DURAKLATILDI"]);
+  const dv = await ok("Ayar duzeltildi, devam et", op, "POST", `/is-emirleri/${ie3No}/baslat`);
+  esit("Devam et: uretime donmez, yeniden kaliteye paslanir", dv.durum, "OLCUM_BEKLIYOR");
+  const mo2 = await ok("Kalite yeniden olcer: uygun", kalite, "POST", `/is-emirleri/${ie3No}/proses-olcum`, prosesOlc());
+  esit("Uygun makara olcumu: uretim devam", [mo2.uygun, mo2.makaraOlcumu, mo2.durum], [true, true, "URETIMDE"]);
+  const d3 = (await istek(sef, "GET", `/is-emirleri/${ie3No}`)).veri;
+  esit("Proses durumu: makara kurali, olcumsuz makara yok", [d3.prosesDurumu.kural, d3.prosesDurumu.olcumsuzMakara, d3.prosesDurumu.makaraOlcumuGerekli, d3.makine.ciktiAdi], ["MAKARA", 0, false, "Top"]);
+
   // d) Top tamamen hurda
   const tB = (await ok("Top B: 150 m", op, "POST", `/is-emirleri/${ie3No}/top-bitir`, { metraj: 150 })).lot.no;
+  const ozB = (await istek(sef, "GET", `/izlenebilirlik/${tB}/ozet`)).veri;
+  esit("Top B hikayesinde kendi olcumleri (sinir disi + uygun)", /Bu top üretilirken yapılan ölçümler:.*10,6.*sınır dışı.*Dış çap 10 mm ✓/.test(JSON.stringify(ozB)), true);
   bugunUretilen += 150;
   await ok("Top B numune", op, "POST", `/lotlar/${tB}/numune`, {});
   await istek(op, "POST", `/lotlar/${tB}/kesim`, { parcalar: [100], olcumler: kotu });
@@ -401,6 +453,7 @@ async function main() {
   esit("Top B: hurda 149 + numune 1 = 150, lot HURDA", [LB.topHurda, LB.numune, LB.denge.tutuyor, LB.durum], [149, 1, true, "HURDA"]);
 
   // e) Fire tolerans ustu ise aciklama zorunlu
+  await ok("Top C oncesi yeni topun olcumu (kalite)", kalite, "POST", `/is-emirleri/${ie3No}/proses-olcum`, prosesOlc());
   const tC = (await ok("Top C: 100 m", op, "POST", `/is-emirleri/${ie3No}/top-bitir`, { metraj: 100 })).lot.no;
   bugunUretilen += 100;
   await ok("Top C numune", op, "POST", `/lotlar/${tC}/numune`, {});
@@ -451,6 +504,8 @@ async function main() {
   const karProses = t.karakteristikler.filter((x) => x.urunId === urun.id && x.asama === "PROSES");
   esit("KTS proses planinda 2 karakteristik", karProses.length, 2);
   const prosesUygun = (alet) => ({ olcumler: karProses.map((k) => ({ karakteristikId: k.id, deger: k.nominal })), aletKod: alet });
+  // Bu bolum sureye gore olcumu dener: orgu cinsi 120 dk'da bir olcume alinir
+  await ok("Orgu cinsi: sureye gore (120 dk)", kalite, "PATCH", `/tanimlar/makine-cinsleri/${orgu.id}`, { olcumKurali: "SURE", olcumAraligiDk: 120, gerekce: "Sure kurali denemesi" });
   const k5 = await ok("PET kabul: 2 x 10 kg", depo, "POST", "/hammadde/kabul", { malzemeId: pet.id, tedarikciId: ted.id, tedarikciLot: "TF-2611-05", ambalajlar: [10, 10], atananId: kaliteKisi.id });
   await ok("PET kabul karari", kalite, "POST", `/hammadde/lotlar/${k5.lot.no}/kontrol`, { karar: "KABUL" });
   const bugunStr = (await sql("SELECT to_char((now() AT TIME ZONE 'Europe/Istanbul')::date, 'YYYY-MM-DD') AS g"))[0].g;
@@ -627,7 +682,8 @@ async function main() {
     vardiyalar: [{ ad: "Sabah", bas: "08:00", bit: "16:00" }, { ad: "Aksam", bas: "16:00", bit: "24:00" }, { ad: "Gece", bas: "00:00", bit: "08:00" }],
     kpiHedefleri: { fireOrani: 2.5 }, gerekce: "Vardiya adlari",
   });
-  esit("Ayarlar kaydedildi, diger ayarlar ve hedefler korundu", [ay3.vardiyalar.length, ay3.kpiHedefleri.fireOrani, ay3.kpiHedefleri.kullanilabilirlik, ay3.prosesOlcumAraligiDk, ay3.numuneZorunlu], [3, 2.5, 85, 120, true]);
+  esit("Ayarlar kaydedildi, diger ayarlar ve hedefler korundu", [ay3.vardiyalar.length, ay3.kpiHedefleri.fireOrani, ay3.kpiHedefleri.kullanilabilirlik, ay3.numuneZorunlu], [3, 2.5, 85, true]);
+  await engel("Makine cinsine tasinan ayar firma ayarinda yok", "GECERSIZ_ISTEK", kalite, "PATCH", "/tanimlar/firma/ayarlar", { prosesOlcumAraligiDk: 60 });
   await engel("Yerlesim plani 0-100 disi", "GECERSIZ_ISTEK", kalite, "PATCH", `/tanimlar/makineler/${or5.id}`, { planX: 140, gerekce: "deneme" });
 
   console.log("\n21) KPI (hesaplar kaynaktan tekrar yapilir)");

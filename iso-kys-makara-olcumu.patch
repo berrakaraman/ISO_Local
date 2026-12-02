@@ -1,0 +1,2415 @@
+diff --git a/backend/scripts/akis-testi.js b/backend/scripts/akis-testi.js
+index 28e133e2..17edba05 100644
+--- a/backend/scripts/akis-testi.js
++++ b/backend/scripts/akis-testi.js
+@@ -82,7 +82,7 @@ async function main() {
+   const karIlk = t.karakteristikler.filter((x) => x.urunId === urun.id && x.asama === "ILK_PARCA");
+   const karMetraj = t.karakteristikler.filter((x) => x.urunId === urun.id && x.asama === "METRAJ");
+   const karIlkPs = t.karakteristikler.filter((x) => x.urunId === spiral.id && x.asama === "ILK_PARCA");
+-  await engel("Turkce karakterli makine kodu", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/makineler", { kod: "Ö04", ad: "x", tip: "ORGU" });
++  await engel("Turkce karakterli makine kodu", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/makineler", { kod: "Ö04", ad: "x", cinsiId: or3.cinsiId });
+   const kisilerKalite = (await istek(kalite, "GET", "/onaylar/kisiler")).veri;
+   const depoKisi = kisilerKalite.find((x) => x.roller.includes("DEPO"));
+   const opKisi = kisilerKalite.find((x) => x.roller.includes("OPERATOR"));
+@@ -92,6 +92,25 @@ async function main() {
+   esit("Is emri onaylayicilari yalnizca kalite/yonetim", (await istek(sef, "GET", "/onaylar/kisiler?tur=IS_EMRI")).veri.map((x) => x.adSoyad), [kaliteKisi.adSoyad, "Said Kalite"]);
+   const onayla = (ad, onayId) => ok(ad, kalite, "POST", `/onaylar/${onayId}/karar`, { durum: "ONAYLANDI" });
+ 
++  // Makine cinsleri ve makine karti (12 Kasim 2026): her sey makineden gelir
++  const cinsler = t["makine-cinsleri"];
++  const orgu = cinsler.find((x) => x.kod === "ORGU");
++  esit("Makine cinsleri; orgu: makara degisiminde, her makarada, kalite olcer", [cinsler.length, orgu.olcumKurali, orgu.olcumHerMakara, orgu.olcumuYapan], [4, "MAKARA", 1, "KALITE"]);
++  esit("Makine kartinda cins, urun ve adlar", [or3.cinsiId === orgu.id, or3.urunId === urun.id, ex1.urunId === spiral.id, or3.ciktiAdi, or3.parcaAdi], [true, true, true, "Top", "Makara"]);
++  await engel("Sureye gore cins: dakika girilmeden", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/makine-cinsleri", { kod: "BOBINOZ", ad: "Bobinoz", olcumKurali: "SURE", olcumuYapan: "KALITE" });
++  await engel("Gecersiz olcum kurali", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/makine-cinsleri", { kod: "BOBINOZ", ad: "Bobinoz", olcumKurali: "HER_SAAT", olcumuYapan: "KALITE" });
++  await engel("Kac makarada bir: 0", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/makine-cinsleri", { kod: "BOBINOZ", ad: "Bobinoz", olcumKurali: "MAKARA", olcumHerMakara: 0, olcumuYapan: "KALITE" });
++  await engel("Operator makine cinsi tanimlar", "YETKI_YOK", op, "POST", "/tanimlar/makine-cinsleri", { kod: "BOBINOZ", ad: "Bobinoz", olcumKurali: "MAKARA", olcumuYapan: "KALITE" });
++  const bobinoz = await ok("Yeni cins: Bobinoz (her 2 makarada bir, kalite veya operator)", kalite, "POST", "/tanimlar/makine-cinsleri", { kod: "BOBINOZ", ad: "Bobinoz", olcumKurali: "MAKARA", olcumHerMakara: 2, olcumuYapan: "IKISI" });
++  esit("Bobinoz: 2 makarada bir, uyari 15 dk, sure yok", [bobinoz.olcumHerMakara, bobinoz.olcumUyariDk, bobinoz.olcumAraligiDk], [2, 15, null]);
++  await engel("Cinssiz makine", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/makineler", { kod: "BB01", ad: "Bobinoz 1" });
++  const bb1 = await ok("Bobinoz makinesi (urunsuz; cikan: Bobin, parca: Kangal)", kalite, "POST", "/tanimlar/makineler", { kod: "BB01", ad: "Bobinoz 1", cinsiId: bobinoz.id, ciktiAdi: "Bobin", parcaAdi: "Kangal" });
++  esit("Yeni makine: adlar ve urun", [bb1.ciktiAdi, bb1.parcaAdi, bb1.urunId], ["Bobin", "Kangal", null]);
++  await engel("Makineden cikanin adi bos birakilir", "GECERSIZ_ISTEK", kalite, "PATCH", `/tanimlar/makineler/${bb1.id}`, { ciktiAdi: null });
++  await engel("Urunu atanmamis makinede is emri", "MAKINEDE_URUN_YOK", sef, "POST", "/is-emirleri", { makineId: bb1.id, hedefMiktar: 10, atananId: kaliteKisi.id });
++  await engel("Is emrinde makinenin urunu disinda urun", "URUN_MAKINEYE_UYMUYOR", sef, "POST", "/is-emirleri", { urunId: spiral.id, makineId: or3.id, hedefMiktar: 10, atananId: kaliteKisi.id });
++  await ok("Bobinoz makinesi pasife (deneme bitti)", kalite, "PATCH", `/tanimlar/makineler/${bb1.id}`, { aktif: false, gerekce: "Deneme makinesi" });
++
+   console.log("\n3) Mal kabul ve giris kontrolu");
+   await engel("Sorumlusuz mal kabul", "GECERSIZ_ISTEK", depo, "POST", "/hammadde/kabul", { malzemeId: pet.id, tedarikciId: ted.id, tedarikciLot: "X", ambalajlar: [1] });
+   await engel("Kendine onay atama", "GECERSIZ_ISTEK", depo, "POST", "/hammadde/kabul", { malzemeId: pet.id, tedarikciId: ted.id, tedarikciLot: "X", ambalajlar: [1], atananId: depoKisi.id });
+@@ -338,7 +357,13 @@ async function main() {
+   console.log("\n14) Ozel durumlar ve hesap kontrolleri");
+   // Urun karti eksikse is emri acilamaz
+   const eksikUrun = await ok("Recetesiz urun tanimla", kalite, "POST", "/tanimlar/urunler", { kod: "TST-EKSIK", ad: "Recetesiz deneme urunu" });
+-  await engel("Recetesiz / kontrol plansiz urune is emri", "URUN_KARTI_EKSIK", sef, "POST", "/is-emirleri", { urunId: eksikUrun.id, makineId: or1.id, hedefMiktar: 10, atananId: kaliteKisi.id });
++  await engel("Recetesiz / kontrol plansiz urun makineye atanir", "URUN_KARTI_EKSIK", sef, "POST", "/tanimlar/makineler/OR16/urun", { urunId: eksikUrun.id, gerekce: "Deneme urunu" });
++  await engel("Yonetici de eksik urunu makineye atayamaz", "URUN_KARTI_EKSIK", kalite, "PATCH", `/tanimlar/makineler/${t.makineler.find((x) => x.kod === "OR16").id}`, { urunId: eksikUrun.id });
++  await engel("Operator makinenin urununu degistirir", "YETKI_YOK", op, "POST", "/tanimlar/makineler/OR16/urun", { urunId: spiral.id, gerekce: "Deneme" });
++  await engel("Gerekcesiz urun degisikligi", "GECERSIZ_ISTEK", sef, "POST", "/tanimlar/makineler/OR16/urun", { urunId: spiral.id, gerekce: "x" });
++  const ud = await ok("Sef OR16'nin urununu spirale cevirir (Makineler ekrani)", sef, "POST", "/tanimlar/makineler/OR16/urun", { urunId: spiral.id, gerekce: "Spiral siparisi icin" });
++  esit("Urun degisti", [ud.eskiUrun, ud.yeniUrun, ud.eskiUrunlePlanlanan], ["KTS-PET-010", "PS-PA6-012", []]);
++  esit("OR16 kartinda yeni urun", (await istek(sef, "GET", "/panel/makineler/OR16")).veri.makine.urunKod, "PS-PA6-012");
+   await engel("Alt sinir ust sinirdan buyuk karakteristik", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/karakteristikler", { urunId: urun.id, asama: "PROSES", ad: "x", altSinir: 5, ustSinir: 3 });
+ 
+   // Ikinci is emri: 3 x 10 kg PET ile 3 top
+@@ -350,6 +375,8 @@ async function main() {
+   await ok("Is emri 3 baslat", op, "POST", `/is-emirleri/${ie3No}/baslat`);
+   for (const b of k3.birimler) await ok(`${b.barkod} makineye`, op, "POST", `/is-emirleri/${ie3No}/bagla`, { barkod: b.barkod });
+   await ok("Is emri 3 ilk parca", kalite, "POST", `/is-emirleri/${ie3No}/ilk-parca`, { olcumler: karIlk.map((k) => ({ karakteristikId: k.id, deger: k.nominal })) });
++  await engel("Calisan makinenin urunu degistirilir", "MAKINE_CALISIYOR", sef, "POST", "/tanimlar/makineler/OR01/urun", { urunId: spiral.id, gerekce: "Deneme degisiklik" });
++  await engel("Yonetici de calisan makinenin urununu degistiremez", "MAKINE_CALISIYOR", kalite, "PATCH", `/tanimlar/makineler/${or1.id}`, { urunId: spiral.id });
+ 
+   // a) Hammadde uretim sirasinda karantinaya alinirsa top bitirilemez
+   const hk = await ok("Kalite hammaddeyi karantinaya alir", kalite, "POST", `/hammadde/lotlar/${k3.lot.no}/kontrol`, { karar: "KARANTINA", not: "Tedarikci uyarisi" });
+@@ -358,7 +385,11 @@ async function main() {
+   await ok("Kalite hammaddeyi tekrar kabul eder", kalite, "POST", `/hammadde/lotlar/${k3.lot.no}/kontrol`, { karar: "KABUL" });
+ 
+   // b) Metraj tolerans disi -> top karantina -> sartli kabul -> olcum fazlasiyla kesim
+-  const tA = (await ok("Top A: 100 m", op, "POST", `/is-emirleri/${ie3No}/top-bitir`, { metraj: 100 })).lot.no;
++  const topA = await ok("Top A: 100 m", op, "POST", `/is-emirleri/${ie3No}/top-bitir`, { metraj: 100 });
++  const tA = topA.lot.no;
++  esit("Top degisti: is kaliteye paslandi (olcum bekliyor)", [topA.durum, topA.olcumBekleniyor], ["OLCUM_BEKLIYOR", true]);
++  if (/Olcum: .*Dış çap 10/.test(topA.etiket.zpl)) tamam("Top etiketinde bu topun olcumu yazili");
++  else hata("Top etiketinde olcum", topA.etiket.zpl);
+   bugunUretilen += 100;
+   await ok("Top A numune", op, "POST", `/lotlar/${tA}/numune`, {});
+   const kotu = karMetraj.map((k) => ({ karakteristikId: k.id, deger: Number(k.ustSinir) + 1 }));
+@@ -391,8 +422,29 @@ async function main() {
+   esit("Top A: uygun 44, hurda 55,5, numune 1", [LA.uygun, LA.hurdaToplam, LA.numune], [44, 55.5, 1]);
+   esit("Top A dengesi tutuyor", [LA.denge.dagilimToplam, LA.denge.tutuyor], [100.5, true]);
+ 
++  // Makara kurali: yeni topun basindan kalite olcer; uygun cikmadan sonraki top kapatilamaz
++  const karProsesK = t.karakteristikler.filter((x) => x.urunId === urun.id && x.asama === "PROSES");
++  const prosesOlc = (dis) => ({ olcumler: karProsesK.map((k, i) => ({ karakteristikId: k.id, deger: i === 0 && dis !== undefined ? dis : k.nominal })) });
++  await engel("Olcum beklerken top bitir", "YANLIS_DURUM", op, "POST", `/is-emirleri/${ie3No}/top-bitir`, { metraj: 150 });
++  const bekM = (await istek(kalite, "GET", "/kalite/bekleyenler")).veri.makaraOlcumu.find((x) => x.no === ie3No);
++  esit("Kalitenin bekleyenlerinde makara olcumu (OR01, gecikmedi)", [bekM?.makineKod, bekM?.ciktiAdi, bekM?.gecikti], ["OR01", "Top", false]);
++  const mkO = (await istek(sef, "GET", "/panel/makineler")).veri.find((x) => x.kod === "OR01");
++  esit("Yerlesim planinda OR01 olcum bekliyor", [mkO.durum, mkO.olcumGecikti, mkO.makineUrunKod], ["OLCUM", false, "KTS-PET-010"]);
++  esit("Genel bakista olcum bekleyen", (await istek(sef, "GET", "/panel/ozet")).veri.olcumBekleyen, 1);
++  await engel("Operator makara olcumu yapar (kural: kalite)", "YETKI_YOK", op, "POST", `/is-emirleri/${ie3No}/proses-olcum`, prosesOlc());
++  const mo1 = await ok("Kalite yeni topu olcer: dis cap 10,6 (sinir disi)", kalite, "POST", `/is-emirleri/${ie3No}/proses-olcum`, prosesOlc(10.6));
++  esit("Sinir disi makara olcumu: is durdu", [mo1.uygun, mo1.makaraOlcumu, mo1.durum], [false, true, "DURAKLATILDI"]);
++  const dv = await ok("Ayar duzeltildi, devam et", op, "POST", `/is-emirleri/${ie3No}/baslat`);
++  esit("Devam et: uretime donmez, yeniden kaliteye paslanir", dv.durum, "OLCUM_BEKLIYOR");
++  const mo2 = await ok("Kalite yeniden olcer: uygun", kalite, "POST", `/is-emirleri/${ie3No}/proses-olcum`, prosesOlc());
++  esit("Uygun makara olcumu: uretim devam", [mo2.uygun, mo2.makaraOlcumu, mo2.durum], [true, true, "URETIMDE"]);
++  const d3 = (await istek(sef, "GET", `/is-emirleri/${ie3No}`)).veri;
++  esit("Proses durumu: makara kurali, olcumsuz makara yok", [d3.prosesDurumu.kural, d3.prosesDurumu.olcumsuzMakara, d3.prosesDurumu.makaraOlcumuGerekli, d3.makine.ciktiAdi], ["MAKARA", 0, false, "Top"]);
++
+   // d) Top tamamen hurda
+   const tB = (await ok("Top B: 150 m", op, "POST", `/is-emirleri/${ie3No}/top-bitir`, { metraj: 150 })).lot.no;
++  const ozB = (await istek(sef, "GET", `/izlenebilirlik/${tB}/ozet`)).veri;
++  esit("Top B hikayesinde kendi olcumleri (sinir disi + uygun)", /Bu top üretilirken yapılan ölçümler:.*10,6.*sınır dışı.*Dış çap 10 mm ✓/.test(JSON.stringify(ozB)), true);
+   bugunUretilen += 150;
+   await ok("Top B numune", op, "POST", `/lotlar/${tB}/numune`, {});
+   await istek(op, "POST", `/lotlar/${tB}/kesim`, { parcalar: [100], olcumler: kotu });
+@@ -401,6 +453,7 @@ async function main() {
+   esit("Top B: hurda 149 + numune 1 = 150, lot HURDA", [LB.topHurda, LB.numune, LB.denge.tutuyor, LB.durum], [149, 1, true, "HURDA"]);
+ 
+   // e) Fire tolerans ustu ise aciklama zorunlu
++  await ok("Top C oncesi yeni topun olcumu (kalite)", kalite, "POST", `/is-emirleri/${ie3No}/proses-olcum`, prosesOlc());
+   const tC = (await ok("Top C: 100 m", op, "POST", `/is-emirleri/${ie3No}/top-bitir`, { metraj: 100 })).lot.no;
+   bugunUretilen += 100;
+   await ok("Top C numune", op, "POST", `/lotlar/${tC}/numune`, {});
+@@ -451,6 +504,8 @@ async function main() {
+   const karProses = t.karakteristikler.filter((x) => x.urunId === urun.id && x.asama === "PROSES");
+   esit("KTS proses planinda 2 karakteristik", karProses.length, 2);
+   const prosesUygun = (alet) => ({ olcumler: karProses.map((k) => ({ karakteristikId: k.id, deger: k.nominal })), aletKod: alet });
++  // Bu bolum sureye gore olcumu dener: orgu cinsi 120 dk'da bir olcume alinir
++  await ok("Orgu cinsi: sureye gore (120 dk)", kalite, "PATCH", `/tanimlar/makine-cinsleri/${orgu.id}`, { olcumKurali: "SURE", olcumAraligiDk: 120, gerekce: "Sure kurali denemesi" });
+   const k5 = await ok("PET kabul: 2 x 10 kg", depo, "POST", "/hammadde/kabul", { malzemeId: pet.id, tedarikciId: ted.id, tedarikciLot: "TF-2611-05", ambalajlar: [10, 10], atananId: kaliteKisi.id });
+   await ok("PET kabul karari", kalite, "POST", `/hammadde/lotlar/${k5.lot.no}/kontrol`, { karar: "KABUL" });
+   const bugunStr = (await sql("SELECT to_char((now() AT TIME ZONE 'Europe/Istanbul')::date, 'YYYY-MM-DD') AS g"))[0].g;
+@@ -627,7 +682,8 @@ async function main() {
+     vardiyalar: [{ ad: "Sabah", bas: "08:00", bit: "16:00" }, { ad: "Aksam", bas: "16:00", bit: "24:00" }, { ad: "Gece", bas: "00:00", bit: "08:00" }],
+     kpiHedefleri: { fireOrani: 2.5 }, gerekce: "Vardiya adlari",
+   });
+-  esit("Ayarlar kaydedildi, diger ayarlar ve hedefler korundu", [ay3.vardiyalar.length, ay3.kpiHedefleri.fireOrani, ay3.kpiHedefleri.kullanilabilirlik, ay3.prosesOlcumAraligiDk, ay3.numuneZorunlu], [3, 2.5, 85, 120, true]);
++  esit("Ayarlar kaydedildi, diger ayarlar ve hedefler korundu", [ay3.vardiyalar.length, ay3.kpiHedefleri.fireOrani, ay3.kpiHedefleri.kullanilabilirlik, ay3.numuneZorunlu], [3, 2.5, 85, true]);
++  await engel("Makine cinsine tasinan ayar firma ayarinda yok", "GECERSIZ_ISTEK", kalite, "PATCH", "/tanimlar/firma/ayarlar", { prosesOlcumAraligiDk: 60 });
+   await engel("Yerlesim plani 0-100 disi", "GECERSIZ_ISTEK", kalite, "PATCH", `/tanimlar/makineler/${or5.id}`, { planX: 140, gerekce: "deneme" });
+ 
+   console.log("\n21) KPI (hesaplar kaynaktan tekrar yapilir)");
+diff --git a/backend/scripts/demo-sifirla.js b/backend/scripts/demo-sifirla.js
+index fc503754..213ff4d5 100644
+--- a/backend/scripts/demo-sifirla.js
++++ b/backend/scripts/demo-sifirla.js
+@@ -26,6 +26,7 @@ const sql = async (q, p) => (await pool.query(q, p)).rows;
+ // Ornek tanimlar (seed ve demo bunlari olusturur). Bunlarin disinda bir kayit varsa gercek veri girilmis demektir.
+ const ORNEK = {
+   makine: { alan: "kod", degerler: [...Array.from({ length: 16 }, (_, i) => `OR${String(i + 1).padStart(2, "0")}`), "MS01", "EX01", "MT01"] },
++  makine_cinsi: { alan: "kod", degerler: ["ORGU", "EKSTRUZYON", "MASURA", "METRAJ", "DIGER"] },
+   malzeme: { alan: "kod", degerler: ["PET-025", "PA6-GR", "MB-SYH"] },
+   urun: { alan: "kod", degerler: ["KTS-PET-010", "PS-PA6-012"] },
+   depo_yeri: { alan: "kod", degerler: ["YR-D1-R01", "YR-D1-R02", "YR-KAR", "YR-NUM-01"] },
+diff --git a/backend/src/db/migrations/006_makine_cinsi_makara_olcumu.sql b/backend/src/db/migrations/006_makine_cinsi_makara_olcumu.sql
+new file mode 100644
+index 00000000..875ffa87
+--- /dev/null
++++ b/backend/src/db/migrations/006_makine_cinsi_makara_olcumu.sql
+@@ -0,0 +1,86 @@
++-- =====================================================================
++-- 006 - Makine cinsleri, makinenin urunu, makara degisiminde olcum (12 Kasim 2026 toplantisi)
++--
++--  1) makine_cinsi: her firma kendi makine cinslerini tanimlar (Orgu, Ekstruder, Bobinoz...).
++--     Proses olcum kurali cinse gore belirlenir:
++--       MAKARA  -> her N makara (top) degisiminde yeni makaranin basindan olcum
++--       SURE    -> en gec X dakikada bir olcum (eski firma ayari)
++--       IKISI   -> ikisi birden (hangisi once gelirse)
++--       YOK     -> proses olcumu istenmez
++--     Ilk parca ve makara olcumunu kim yapar: KALITE ya da IKISI (kalite veya operator).
++--  2) makine: cinsi, urettigi urun, makineden cikanin adi (Top / Makara / Bobin) ve
++--     kesilen parcanin adi (Makara / Kangal / Paket). Is emrinde urun artik makineden gelir.
++--  3) is_emri durumuna OLCUM_BEKLIYOR eklenir (makara degisti, kalitenin olcumu bekleniyor).
++--  4) Firma ayarlarindaki prosesOlcumAraligiDk ve ilkParcaOperatorOnaylayabilir makine cinsine tasinir.
++-- Eski sabit makine tipi listesi (ORGU, EKSTRUZYON, METRAJ, MASURA, DIGER) kalkar; mevcut makineler
++-- ayni isimli cinslere otomatik tasinir. Mevcut davranis degismez (kural: SURE, ayni dakika).
++-- =====================================================================
++
++-- 1) Makine cinsleri
++CREATE TABLE makine_cinsi (
++  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
++  firma_id         uuid NOT NULL REFERENCES firma(id),
++  kod              text NOT NULL CHECK (kod ~ '^[A-Z0-9-]+$'),
++  ad               text NOT NULL,
++  olcum_kurali     text NOT NULL DEFAULT 'MAKARA' CHECK (olcum_kurali IN ('MAKARA','SURE','IKISI','YOK')),
++  olcum_her_makara int  NOT NULL DEFAULT 1 CHECK (olcum_her_makara BETWEEN 1 AND 100),
++  olcum_araligi_dk int  CHECK (olcum_araligi_dk IS NULL OR olcum_araligi_dk BETWEEN 1 AND 1440),
++  olcum_uyari_dk   int  NOT NULL DEFAULT 15 CHECK (olcum_uyari_dk BETWEEN 0 AND 1440),
++  olcumu_yapan     text NOT NULL DEFAULT 'KALITE' CHECK (olcumu_yapan IN ('KALITE','IKISI')),
++  aktif            boolean NOT NULL DEFAULT true,
++  UNIQUE (firma_id, kod),
++  CHECK (olcum_kurali NOT IN ('SURE','IKISI') OR olcum_araligi_dk IS NOT NULL)
++);
++CREATE TRIGGER makine_cinsi_silinemez BEFORE DELETE ON makine_cinsi FOR EACH ROW EXECUTE FUNCTION silme_yasak();
++CREATE TRIGGER makine_cinsi_bosaltilamaz BEFORE TRUNCATE ON makine_cinsi FOR EACH STATEMENT EXECUTE FUNCTION silme_yasak();
++
++-- 2) Makine karti
++ALTER TABLE makine
++  ADD COLUMN cinsi_id  uuid REFERENCES makine_cinsi(id),
++  ADD COLUMN urun_id   uuid REFERENCES urun(id),
++  ADD COLUMN cikti_adi text NOT NULL DEFAULT 'Top' CHECK (length(trim(cikti_adi)) BETWEEN 1 AND 30),
++  ADD COLUMN parca_adi text NOT NULL DEFAULT 'Makara' CHECK (length(trim(parca_adi)) BETWEEN 1 AND 30);
++
++-- Mevcut makineler: eski tipten ayni isimli cins. Kural bugunku firma ayarindan (davranis degismez).
++INSERT INTO makine_cinsi (firma_id, kod, ad, olcum_kurali, olcum_araligi_dk, olcumu_yapan)
++SELECT DISTINCT
++       m.firma_id,
++       m.tip,
++       CASE m.tip WHEN 'ORGU' THEN 'Örgü' WHEN 'EKSTRUZYON' THEN 'Ekstrüzyon' WHEN 'METRAJ' THEN 'Metraj'
++                  WHEN 'MASURA' THEN 'Masura' ELSE 'Diğer' END,
++       CASE WHEN COALESCE((f.ayarlar->>'prosesOlcumAraligiDk')::numeric, 120) > 0 THEN 'SURE' ELSE 'YOK' END,
++       CASE WHEN COALESCE((f.ayarlar->>'prosesOlcumAraligiDk')::numeric, 120) > 0
++            THEN LEAST(1440, GREATEST(1, round(COALESCE((f.ayarlar->>'prosesOlcumAraligiDk')::numeric, 120))))::int END,
++       CASE WHEN COALESCE((f.ayarlar->>'ilkParcaOperatorOnaylayabilir')::boolean, false) THEN 'IKISI' ELSE 'KALITE' END
++  FROM makine m JOIN firma f ON f.id = m.firma_id;
++
++UPDATE makine m SET cinsi_id = mc.id
++  FROM makine_cinsi mc WHERE mc.firma_id = m.firma_id AND mc.kod = m.tip;
++
++-- Makinenin urunu: o makinede acilmis son is emrinin urunu
++UPDATE makine m SET urun_id = x.urun_id
++  FROM (SELECT DISTINCT ON (makine_id) makine_id, urun_id FROM is_emri ORDER BY makine_id, olusturma_zamani DESC) x
++ WHERE x.makine_id = m.id;
++
++ALTER TABLE makine ALTER COLUMN cinsi_id SET NOT NULL;
++ALTER TABLE makine DROP COLUMN tip;
++CREATE INDEX ON makine (firma_id, cinsi_id);
++
++-- 3) Is emri durumu: OLCUM_BEKLIYOR
++DO $$
++DECLARE ad text;
++BEGIN
++  SELECT conname INTO ad FROM pg_constraint
++   WHERE conrelid = 'is_emri'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%ILK_PARCA_BEKLIYOR%';
++  IF ad IS NOT NULL THEN
++    EXECUTE format('ALTER TABLE is_emri DROP CONSTRAINT %I', ad);
++  END IF;
++END $$;
++ALTER TABLE is_emri ADD CONSTRAINT is_emri_durum_check CHECK (durum IN
++  ('PLANLANDI','ILK_PARCA_BEKLIYOR','URETIMDE','OLCUM_BEKLIYOR','DURAKLATILDI','TAMAMLANDI','TAMAMLANDI_FARK','IPTAL'));
++
++-- Olcumleri makara (top) zaman araliginda aramak icin
++CREATE INDEX IF NOT EXISTS olcum_is_emri_zaman ON olcum (is_emri_id, zaman);
++
++-- 4) Tasinan firma ayarlari
++UPDATE firma SET ayarlar = ayarlar - 'prosesOlcumAraligiDk' - 'ilkParcaOperatorOnaylayabilir';
+diff --git a/backend/src/db/seed.js b/backend/src/db/seed.js
+index 487d375c..fb268c46 100644
+--- a/backend/src/db/seed.js
++++ b/backend/src/db/seed.js
+@@ -61,11 +61,9 @@ async function main() {
+             dengeToleransiYuzde: 3, // is emri miktar dengesi (bolum 11)
+             kesimToleransiYuzde: 1, // kesim toplam kontrolu (bolum 8.3)
+             numuneSaklamaYil: 3, // sahit numune (bolum 9.2)
+-            ilkParcaOperatorOnaylayabilir: false, // bolum 7.2
+             isEmriOnayZorunlu: true, // onaylanmamis is emri baslatilamaz
+             sevkiyatOnayZorunlu: true, // onaylanmamis sevkiyat sevk edilemez
+             numuneZorunlu: true, // sahit numune alinmadan top kesilemez
+-            prosesOlcumAraligiDk: 120, // periyodik proses olcumu en gec bu kadar dakikada bir
+             olcumAletiZorunlu: false, // true: her olcumde kalibrasyonu gecerli alet secilmeli
+             vardiyalar: [
+               { ad: "1. vardiya", bas: "08:00", bit: "16:00" },
+@@ -91,6 +89,25 @@ async function main() {
+ 
+     const ekle = async (sql, params) => (await c.query(sql, params)).rows[0];
+ 
++    // Makine cinsleri: proses olcum kurali ve olcumu kimin yaptigi cinse gore belirlenir (Tanimlar -> Makine cinsleri)
++    //   MAKARA: her makara (top) degisiminde yeni makaranin basindan kalite olcer; uygun cikmadan sonraki makara kapatilamaz
++    //   YOK: proses olcumu istenmez (uretim yapmayan masura / metraj makineleri)
++    const cinsler = {};
++    for (const [kod, ad, kural] of [
++      ["ORGU", "Örgü", "MAKARA"],
++      ["EKSTRUZYON", "Ekstrüzyon", "MAKARA"],
++      ["MASURA", "Masura", "YOK"],
++      ["METRAJ", "Metraj", "YOK"],
++    ]) {
++      cinsler[kod] = (
++        await ekle(
++          `INSERT INTO makine_cinsi (firma_id, kod, ad, olcum_kurali, olcum_her_makara, olcum_uyari_dk, olcumu_yapan)
++           VALUES ($1,$2,$3,$4,1,15,'KALITE') RETURNING id`,
++          [F, kod, ad, kural],
++        )
++      ).id;
++    }
++
+     // Yerlesim plani: orgu salonu iki sira (OR01-OR08 ust, OR09-OR16 alt), ekstruder, masura ve metraj sagda
+     const makineler = [];
+     for (let i = 1; i <= 16; i++) {
+@@ -100,8 +117,8 @@ async function main() {
+       makineler.push([kod, `Örgü makinesi ${i}`, "ORGU", x, sira ? 62 : 22]);
+     }
+     makineler.push(["MS01", "Masura sarım", "MASURA", 84, 22], ["EX01", "Ekstrüder 1", "EKSTRUZYON", 84, 62], ["MT01", "Metraj ve kesim", "METRAJ", 94, 42]);
+-    for (const [kod, ad, tip, x, y] of makineler) {
+-      await c.query("INSERT INTO makine (firma_id, kod, ad, tip, plan_x, plan_y) VALUES ($1,$2,$3,$4,$5,$6)", [F, kod, ad, tip, x, y]);
++    for (const [kod, ad, cins, x, y] of makineler) {
++      await c.query("INSERT INTO makine (firma_id, kod, ad, cinsi_id, plan_x, plan_y) VALUES ($1,$2,$3,$4,$5,$6)", [F, kod, ad, cinsler[cins], x, y]);
+     }
+ 
+     const pet = await ekle("INSERT INTO malzeme (firma_id, kod, ad) VALUES ($1,'PET-025','PET monofilament 0,25 mm') RETURNING id", [F]);
+@@ -124,6 +141,10 @@ async function main() {
+       [F],
+     );
+ 
++    // Makinelerin urettigi urun: is emrinde urun secilmez, makineden gelir
++    await c.query("UPDATE makine SET urun_id = $2 WHERE firma_id = $1 AND kod LIKE 'OR%'", [F, kts.id]);
++    await c.query("UPDATE makine SET urun_id = $2 WHERE firma_id = $1 AND kod = 'EX01'", [F, ps.id]);
++
+     await c.query("INSERT INTO recete (firma_id, urun_id, malzeme_id, gram_metre) VALUES ($1,$2,$3,80)", [F, kts.id, pet.id]);
+     await c.query("INSERT INTO recete (firma_id, urun_id, malzeme_id, gram_metre) VALUES ($1,$2,$3,45)", [F, ps.id, pa6.id]);
+     await c.query("INSERT INTO recete (firma_id, urun_id, malzeme_id, gram_metre) VALUES ($1,$2,$3,1)", [F, ps.id, mb.id]);
+@@ -141,7 +162,7 @@ async function main() {
+     await kar(ps.id, "ILK_PARCA", "Et kalınlığı", 0.8, 0.7, 0.9, "mm", 2);
+     await kar(ps.id, "METRAJ", "İç çap", 12, 11.8, 12.2, "mm", 1);
+     await kar(ps.id, "METRAJ", "Dış çap", 13.6, 13.3, 13.9, "mm", 2);
+-    // Periyodik proses kontrolu (uretim sirasinda, en gec prosesOlcumAraligiDk dakikada bir)
++    // Proses kontrolu: makara degisiminde (ya da makine cinsindeki sureye gore) olculenler
+     await kar(kts.id, "PROSES", "Dış çap", 10, 9.7, 10.3, "mm", 1);
+     await kar(kts.id, "PROSES", "Örgü sıklığı", 12, 11, 13, "tur/cm", 2);
+     await kar(ps.id, "PROSES", "İç çap", 12, 11.8, 12.2, "mm", 1);
+diff --git a/backend/src/lib/sabitler.js b/backend/src/lib/sabitler.js
+index a77f6c9e..f8968702 100644
+--- a/backend/src/lib/sabitler.js
++++ b/backend/src/lib/sabitler.js
+@@ -39,6 +39,7 @@ const IS_EMRI_DURUM = {
+   PLANLANDI: "PLANLANDI",
+   ILK_PARCA_BEKLIYOR: "ILK_PARCA_BEKLIYOR",
+   URETIMDE: "URETIMDE",
++  OLCUM_BEKLIYOR: "OLCUM_BEKLIYOR", // makara (top) degisti, yeni makaranin olcumu bekleniyor (makine cinsi kurali)
+   DURAKLATILDI: "DURAKLATILDI",
+   TAMAMLANDI: "TAMAMLANDI",
+   TAMAMLANDI_FARK: "TAMAMLANDI_FARK",
+diff --git a/backend/src/routes/hammadde.routes.js b/backend/src/routes/hammadde.routes.js
+index 95be38d3..aab66a77 100644
+--- a/backend/src/routes/hammadde.routes.js
++++ b/backend/src/routes/hammadde.routes.js
+@@ -121,7 +121,7 @@ router.post(
+       if (req.body.isEmriNo) {
+         isEmri = await bir(c, "SELECT * FROM is_emri WHERE firma_id = $1 AND no = $2", [F, String(req.body.isEmriNo).toUpperCase()]);
+         if (!isEmri) throw hatalar.bulunamadi("Is emri bulunamadi");
+-        if (!["PLANLANDI", "ILK_PARCA_BEKLIYOR", "URETIMDE", "DURAKLATILDI"].includes(isEmri.durum)) {
++        if (!["PLANLANDI", "ILK_PARCA_BEKLIYOR", "URETIMDE", "OLCUM_BEKLIYOR", "DURAKLATILDI"].includes(isEmri.durum)) {
+           throw hatalar.engel(`${isEmri.no} kapanmis bir is emri (durum: ${isEmri.durum}), malzeme cekilemez`, "YANLIS_DURUM");
+         }
+         makine = await bir(c, "SELECT * FROM makine WHERE id = $1", [isEmri.makine_id]);
+diff --git a/backend/src/routes/isemri.routes.js b/backend/src/routes/isemri.routes.js
+index 4464f2b5..979856c4 100644
+--- a/backend/src/routes/isemri.routes.js
++++ b/backend/src/routes/isemri.routes.js
+@@ -13,30 +13,17 @@ const { birimBul, birimOlustur, bagla, birimGuncelle, blokeKontrol, firmaAyarlar
+ const { onayOlustur, onayKontrol, onaySifirla, onayEsitle } = require("../services/onay");
+ const { yuvarla, sifirMi } = require("../lib/miktar");
+ const { aletKontrol } = require("../services/alet");
++const { makineKurali, makaraKurali, sureKurali, olcumYetkili, urunHazirMi } = require("../services/makine");
+ 
+ const router = express.Router();
+ 
+-// Urun karti uretime hazir mi? Recete (gram/metre) ve kontrol plani olmadan
+-// miktar dengesi ve kalite gecitleri calismaz; is emri acilmaz (bolum 6.3, 11).
+-async function urunHazirMi(c, urunId) {
+-  const r = await bir(
+-    c,
+-    `SELECT (SELECT count(*) FROM recete WHERE urun_id = $1) AS recete,
+-            (SELECT count(*) FROM karakteristik WHERE urun_id = $1 AND asama = 'ILK_PARCA' AND aktif) AS ilk_parca,
+-            (SELECT count(*) FROM karakteristik WHERE urun_id = $1 AND asama = 'METRAJ' AND aktif) AS metraj`,
+-    [urunId],
+-  );
+-  const eksik = [];
+-  if (!r.recete) eksik.push("recete (gram/metre)");
+-  if (!r.ilk_parca) eksik.push("ilk parca kontrol plani");
+-  if (!r.metraj) eksik.push("metraj kontrol plani");
+-  return eksik;
+-}
++// Urun karti uretime hazir mi? (services/makine.js -> urunHazirMi). Hazir degilse is emri acilmaz (bolum 6.3, 11).
+ 
+ async function isEmriBul(c, F, no, { kilit = true } = {}) {
+   const ie = await bir(
+     c,
+-    `SELECT ie.*, u.kod AS urun_kod, u.ad AS urun_ad, u.olcu_birimi AS urun_birimi, m.kod AS makine_kod
++    `SELECT ie.*, u.kod AS urun_kod, u.ad AS urun_ad, u.olcu_birimi AS urun_birimi, m.kod AS makine_kod,
++            m.cikti_adi, m.parca_adi
+        FROM is_emri ie JOIN urun u ON u.id = ie.urun_id JOIN makine m ON m.id = ie.makine_id
+       WHERE ie.firma_id = $1 AND ie.no = $2 ${kilit ? "FOR UPDATE OF ie" : ""}`,
+     [F, String(no).toUpperCase()],
+@@ -71,23 +58,32 @@ async function sayaclar(c, ieId) {
+   return r;
+ }
+ 
+-// POST /api/is-emirleri  { urunId, makineId, hedefMiktar, planlananTarih?, oncelik?, musteriId?, siparisNo?, aciklama? }
++// POST /api/is-emirleri  { makineId, hedefMiktar, planlananTarih?, oncelik?, musteriId?, siparisNo?, aciklama?, atananId }
++// Urun SECILMEZ: makinenin kartindaki urun kullanilir (Tanimlar -> Makineler / Makineler ekrani).
++// urunId gonderilirse makinenin urunuyle ayni olmalidir (eski istemciler icin).
+ router.post(
+   "/",
+   rol(ROLLER.SEF),
+   sar(async (req, res) => {
+     const b = req.body;
+-    const urunId = d.metin(b.urunId, "Urun", { max: 40 });
++    const istenenUrunId = d.metin(b.urunId, "Urun", { zorunlu: false, max: 40 });
+     const makineId = d.metin(b.makineId, "Makine", { max: 40 });
+     const hedef = d.sayi(b.hedefMiktar, "Hedef miktar", { pozitif: true });
+     const oncelik = d.sayi(b.oncelik, "Oncelik", { zorunlu: false, min: 1, max: 5 }) ?? 3;
+     const sonuc = await tx(async (c) => {
+       const F = req.ctx.firmaId;
+-      const urun = await bir(c, "SELECT * FROM urun WHERE id = $1 AND firma_id = $2 AND aktif", [urunId, F]);
+-      if (!urun) throw hatalar.gecersiz("Urun bulunamadi veya pasif");
+       const makine = await bir(c, "SELECT * FROM makine WHERE id = $1 AND firma_id = $2 AND aktif", [makineId, F]);
+       if (!makine) throw hatalar.gecersiz("Makine bulunamadi veya pasif");
+-      const eksik = await urunHazirMi(c, urun.id);
++      const kural = await makineKurali(c, makine.id);
++      if (!makine.urun_id) {
++        throw hatalar.engel(`${makine.kod} makinesine urun atanmamis. Tanimlar -> Makineler ya da Makineler ekranindan urunu secin.`, "MAKINEDE_URUN_YOK");
++      }
++      if (istenenUrunId && istenenUrunId !== makine.urun_id) {
++        throw hatalar.engel(`${makine.kod} baska bir urun uretiyor. Urun is emrinde secilmez, makinenin kartindan gelir.`, "URUN_MAKINEYE_UYMUYOR");
++      }
++      const urun = await bir(c, "SELECT * FROM urun WHERE id = $1 AND firma_id = $2 AND aktif", [makine.urun_id, F]);
++      if (!urun) throw hatalar.engel(`${makine.kod} makinesinin urunu pasif. Makineye aktif bir urun secin.`, "URUN_PASIF");
++      const eksik = await urunHazirMi(c, urun.id, kural.olcum_kurali);
+       if (eksik.length) throw hatalar.engel(`${urun.kod} urun kartinda eksik var: ${eksik.join(", ")}. Tanimlar'dan tamamlayin.`, "URUN_KARTI_EKSIK");
+       if (b.musteriId) {
+         const mu = await bir(c, "SELECT 1 FROM musteri WHERE id = $1 AND firma_id = $2 AND aktif", [b.musteriId, F]);
+@@ -131,7 +127,7 @@ router.get(
+     const r = await pool.query(
+       `SELECT ie.id, ie.no, ie.durum, ie.hedef_miktar, ie.planlanan_tarih, ie.oncelik, ie.siparis_no, ie.aciklama,
+               ie.baslangic, ie.bitis, ie.olusturma_zamani, ie.denge,
+-              u.kod AS urun_kod, u.ad AS urun_ad, u.olcu_birimi, m.kod AS makine_kod, mu.unvan AS musteri,
++              u.kod AS urun_kod, u.ad AS urun_ad, u.olcu_birimi, m.kod AS makine_kod, m.cikti_adi, mu.unvan AS musteri,
+               COALESCE(s.uretilen, 0) AS uretilen, COALESCE(s.karantina, 0) AS karantina,
+               ko.ad_soyad AS olusturan_ad, ki.ad_soyad AS iptal_eden_ad, ie.iptal_zamani, ie.iptal_gerekcesi,
+               o.id AS onay_id, o.durum AS onay_durum, o.atanan AS onay_atanan_id, ka.ad_soyad AS onay_atanan_ad,
+@@ -193,8 +189,14 @@ router.get(
+       sayaclar(pool, ie.id),
+     ]);
+     const proses = await prosesDurumu(pool, ie);
++    const k = await makineKurali(pool, ie.makine_id);
+     res.json({
+       isEmri: ie,
++      makine: {
++        kod: k.kod, ad: k.ad, cinsAd: k.cins_ad, ciktiAdi: k.cikti_adi, parcaAdi: k.parca_adi,
++        olcumKurali: k.olcum_kurali, olcumHerMakara: k.olcum_her_makara, olcumAraligiDk: k.olcum_araligi_dk,
++        olcumUyariDk: k.olcum_uyari_dk, olcumuYapan: k.olcumu_yapan,
++      },
+       prosesDurumu: proses,
+       sayaclar: sayac,
+       baglamalar: baglamalar.rows,
+@@ -219,15 +221,25 @@ router.post(
+       await onayKontrol(c, req.ctx.firmaId, "IS_EMRI", ie.no, { zorunlu: ayar.isEmriOnayZorunlu !== false, islem: "uretime baslanamaz" });
+       const baska = await bir(
+         c,
+-        `SELECT no FROM is_emri WHERE makine_id = $1 AND id <> $2 AND durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR')`,
++        `SELECT no FROM is_emri WHERE makine_id = $1 AND id <> $2 AND durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR','OLCUM_BEKLIYOR')`,
+         [ie.makine_id, ie.id],
+       );
+       if (baska) throw hatalar.engel(`${ie.makine_kod} makinesinde ${baska.no} zaten calisiyor`, "MAKINE_DOLU");
+       // Ilk parca onayi yalnizca isin en basinda istenir. Bir kez onaylandiysa duraklatmadan donuste
+       // dogrudan uretime gecilir (proses olcumu tolerans disiysa top, uygun proses olcumu olmadan kapanmaz).
+       const ilkParcaVar = await bir(c, "SELECT 1 FROM olcum WHERE is_emri_id = $1 AND asama = 'ILK_PARCA' AND sonuc = 'UYGUN' LIMIT 1", [ie.id]);
+-      const yeni = ilkParcaVar ? S.URETIMDE : S.ILK_PARCA_BEKLIYOR;
+-      await durumDegistir(c, req.ctx, ie, yeni);
++      let yeni = ilkParcaVar ? S.URETIMDE : S.ILK_PARCA_BEKLIYOR;
++      let gerekce;
++      if (ilkParcaVar) {
++        // Makara kurali: yeni makaranin olcumu yapilmadan ya da tolerans disi olcumden sonra
++        // uretime donulmez; is tekrar kaliteye paslanir ("Olcum bekliyor").
++        const pd = await prosesDurumu(c, ie);
++        if (pd.planVar && makaraKurali(pd.kural) && (pd.makaraOlcumuGerekli || pd.duzeltmeBekliyor)) {
++          yeni = S.OLCUM_BEKLIYOR;
++          gerekce = pd.duzeltmeBekliyor ? "Ayar duzeltildi, yeniden olcum bekleniyor" : `Yeni ${pd.ciktiAdi} olcumu bekleniyor`;
++        }
++      }
++      await durumDegistir(c, req.ctx, ie, yeni, gerekce);
+       if (!ie.baslangic) {
+         await c.query("UPDATE is_emri SET baslangic = now() WHERE id = $1", [ie.id]);
+         await olayYaz(c, req.ctx, { tip: OLAY.IS_EMRI_BASLADI, isEmriId: ie.id, aciklama: ie.makine_kod });
+@@ -246,7 +258,7 @@ router.post(
+     const sonuc = await tx(async (c) => {
+       const F = req.ctx.firmaId;
+       const ie = await isEmriBul(c, F, req.params.no);
+-      durumBekle(ie, [S.ILK_PARCA_BEKLIYOR, S.URETIMDE, S.DURAKLATILDI], "hammadde baglama");
++      durumBekle(ie, [S.ILK_PARCA_BEKLIYOR, S.URETIMDE, S.OLCUM_BEKLIYOR, S.DURAKLATILDI], "hammadde baglama");
+       const birim = await birimBul(c, F, req.body.barkod, { tipler: ["RM", "WIP"] });
+       blokeKontrol(birim);
+       if (birim.durum !== D.KABUL) {
+@@ -312,7 +324,7 @@ router.post(
+     const sonuc = await tx(async (c) => {
+       const F = req.ctx.firmaId;
+       const ie = await isEmriBul(c, F, req.params.no);
+-      durumBekle(ie, [S.ILK_PARCA_BEKLIYOR, S.URETIMDE, S.DURAKLATILDI], "hammadde cikarma");
++      durumBekle(ie, [S.ILK_PARCA_BEKLIYOR, S.URETIMDE, S.OLCUM_BEKLIYOR, S.DURAKLATILDI], "hammadde cikarma");
+       if (req.body.kalanMiktar === undefined || req.body.kalanMiktar === "") throw hatalar.gecersiz("Kalan miktar zorunlu (bitmisse 0 girin)");
+       const birim = await birimBul(c, F, req.body.barkod, { kilit: false });
+       const g = await bir(c, "SELECT * FROM is_emri_baglama WHERE is_emri_id = $1 AND birim_id = $2 AND cikarma_zamani IS NULL FOR UPDATE", [ie.id, birim.id]);
+@@ -336,7 +348,9 @@ router.post(
+       const ayar = await firmaAyarlari(c, F);
+       const alet = await aletKontrol(c, F, req.body.aletKod, { zorunlu: ayar.olcumAletiZorunlu === true });
+       const kalite = req.kullanici.roller.some((r) => r === ROLLER.KALITE || r === ROLLER.ADMIN);
+-      if (!kalite && !ayar.ilkParcaOperatorOnaylayabilir) throw hatalar.yasak("Ilk parca onayini kalite verir");
++      // Kim onaylar: makine cinsinde belirlenir (Tanimlar -> Makine cinsleri -> "Ilk parca ve makara olcumunu kim yapar")
++      const mk = await makineKurali(c, ie.makine_id);
++      if (!olcumYetkili(req.kullanici, mk.olcumu_yapan)) throw hatalar.yasak("Ilk parca onayini kalite verir");
+ 
+       const kars = await c.query("SELECT * FROM karakteristik WHERE urun_id = $1 AND asama = 'ILK_PARCA' AND aktif", [ie.urun_id]);
+       const eksik = kars.rows.filter((k) => !olcumler.some((o) => o.karakteristikId === k.id));
+@@ -377,7 +391,7 @@ router.post(
+     const sonuc = await tx(async (c) => {
+       const F = req.ctx.firmaId;
+       const ie = await isEmriBul(c, F, req.params.no);
+-      durumBekle(ie, [S.URETIMDE, S.ILK_PARCA_BEKLIYOR, S.DURAKLATILDI], "karantina kaydi");
++      durumBekle(ie, [S.URETIMDE, S.ILK_PARCA_BEKLIYOR, S.OLCUM_BEKLIYOR, S.DURAKLATILDI], "karantina kaydi");
+       const hata = await bir(c, "SELECT * FROM hata_kodu WHERE firma_id = $1 AND kod = $2 AND aktif", [F, String(req.body.hataKodu || "").toUpperCase()]);
+       if (!hata) throw hatalar.gecersiz("Hata kodu bulunamadi");
+       const ayar = await firmaAyarlari(c, F);
+@@ -420,6 +434,9 @@ router.post(
+           "PROSES_OLCUM_GECIKTI",
+         );
+       }
++      if (pd.makaraOlcumuGerekli) {
++        throw hatalar.engel(`Yeni ${pd.ciktiAdi} olcumu yapilmadan ${pd.ciktiAdi} kapatilamaz. Kalitenin olcmesini bekleyin.`, "MAKARA_OLCUMU_BEKLIYOR");
++      }
+       // Bu topun baslangici: onceki topun bitisi ya da is emrinin baslangici
+       const onceki = await bir(c, "SELECT max(olusturma_zamani) AS t FROM birim WHERE is_emri_id = $1 AND tip = 'FG_LOT'", [ie.id]);
+       const baslangic = onceki.t || ie.baslangic;
+@@ -475,7 +492,14 @@ router.post(
+           if (fark > 0.05) uyari = `Agirlik metrajla uyumsuz: beklenen ~${yuvarla(beklenen, 2)} kg, girilen ${agirlik} kg. Metraji kontrol edin.`;
+         }
+       }
+-      return { lot, top, etiket, uyari, karantinaBaglanan: kr.rows.length, sayaclar: await sayaclar(c, ie.id) };
++      // Makara kurali: bu degisimde olcum gerekiyorsa is kaliteye paslanir; olcum uygun cikmadan sonraki makara kapatilamaz
++      const sonra = await prosesDurumu(c, ie);
++      let durum = S.URETIMDE;
++      if (sonra.makaraOlcumuGerekli) {
++        await durumDegistir(c, req.ctx, ie, S.OLCUM_BEKLIYOR, `${ie.cikti_adi} degisti (${lotNo}); yeni ${ie.cikti_adi} olcumu bekleniyor`);
++        durum = S.OLCUM_BEKLIYOR;
++      }
++      return { lot, top, etiket, uyari, karantinaBaglanan: kr.rows.length, sayaclar: await sayaclar(c, ie.id), durum, olcumBekleniyor: durum === S.OLCUM_BEKLIYOR };
+     });
+     res.status(201).json(sonuc);
+   }),
+@@ -490,7 +514,7 @@ router.post(
+     const gerekce = d.metin(req.body.gerekce, "Aciklama", { zorunlu: false, max: 1000 });
+     const sonuc = await tx(async (c) => {
+       const ie = await isEmriBul(c, req.ctx.firmaId, req.params.no);
+-      durumBekle(ie, [S.URETIMDE, S.ILK_PARCA_BEKLIYOR], "duraklatma");
++      durumBekle(ie, [S.URETIMDE, S.ILK_PARCA_BEKLIYOR, S.OLCUM_BEKLIYOR], "duraklatma");
+       await durumDegistir(c, req.ctx, ie, S.DURAKLATILDI, gerekce);
+       return { no: ie.no, durum: S.DURAKLATILDI };
+     });
+@@ -498,11 +522,14 @@ router.post(
+   }),
+ );
+ 
+-// Periyodik proses olcumu durumu: son uygun olcumden (ilk parca ya da proses) bu yana gecen sure
++// Proses olcumu durumu. Kural makine cinsinden gelir (Tanimlar -> Makine cinsleri):
++//   SURE   : son uygun olcumden (ilk parca ya da proses) bu yana gecen sure araligi asarsa makara kapatilamaz
++//   MAKARA : son uygun olcumden sonra kapatilan makara sayisi "kac makarada bir" degerine ulasinca
++//            is "Olcum bekliyor" olur; yeni makaranin basindan olcum yapilmadan sonraki makara kapatilamaz
++//   IKISI  : ikisi birden;  YOK: proses olcumu istenmez
+ async function prosesDurumu(c, ie) {
+-  const ayar = await firmaAyarlari(c, ie.firma_id);
++  const k = await makineKurali(c, ie.makine_id);
+   const plan = await bir(c, "SELECT count(*) AS n FROM karakteristik WHERE urun_id = $1 AND asama = 'PROSES' AND aktif", [ie.urun_id]);
+-  const aralikDk = Number(ayar.prosesOlcumAraligiDk ?? 120);
+   const son = await bir(
+     c,
+     `SELECT max(zaman) AS t, round((extract(epoch FROM now() - max(zaman)) / 60)::numeric, 1) AS gecen
+@@ -510,7 +537,7 @@ async function prosesDurumu(c, ie) {
+     [ie.id],
+   );
+   // En son olcum seti (ayni anda kaydedilen satirlar) proses olcumu ve icinde uygun olmayan varsa:
+-  // ayar duzeltilip uygun bir proses olcumu yapilmadan top kapatilamaz.
++  // ayar duzeltilip uygun bir proses olcumu yapilmadan makara kapatilamaz.
+   const sonSet = await bir(
+     c,
+     `SELECT bool_or(sonuc = 'UYGUN_DEGIL') AS kotu, bool_and(asama = 'PROSES') AS proses FROM olcum
+@@ -518,20 +545,55 @@ async function prosesDurumu(c, ie) {
+         AND zaman = (SELECT max(zaman) FROM olcum WHERE is_emri_id = $1 AND asama IN ('ILK_PARCA','PROSES'))`,
+     [ie.id],
+   );
++  // Son uygun olcumden sonra kapatilan makaralar (bunlarin ardindan gelen makaranin olcumu yapilmadi)
++  const olcumsuz = await bir(
++    c,
++    `SELECT count(*) AS n FROM birim
++      WHERE is_emri_id = $1 AND tip = 'FG_LOT' AND durum <> 'IPTAL' AND ($2::timestamptz IS NULL OR olusturma_zamani > $2::timestamptz)`,
++    [ie.id, son.t],
++  );
++  // "Olcum bekliyor" ne zamandan beri? (gecikme uyarisi icin)
++  const bekleme = ie.durum === S.OLCUM_BEKLIYOR
++    ? await bir(
++        c,
++        `SELECT max(zaman) AS t, round((extract(epoch FROM now() - max(zaman)) / 60)::numeric, 0) AS dk
++           FROM olay WHERE is_emri_id = $1 AND tip = 'IS_EMRI_DURUM' AND veri->>'yeni' = 'OLCUM_BEKLIYOR'`,
++        [ie.id],
++      )
++    : null;
+   const planVar = plan.n > 0;
++  const aralikDk = sureKurali(k.olcum_kurali) ? Number(k.olcum_araligi_dk) || 0 : 0;
++  const herMakara = Number(k.olcum_her_makara) || 1;
++  const bekleyenDk = bekleme && bekleme.t ? Number(bekleme.dk) : null;
++  const uyariDk = Number(k.olcum_uyari_dk) || 0;
+   return {
+     planVar,
+-    aralikDk,
++    kural: k.olcum_kurali,
++    cinsAd: k.cins_ad,
++    ciktiAdi: k.cikti_adi,
++    olcumuYapan: k.olcumu_yapan,
++    aralikDk: aralikDk || null,
++    herMakara,
++    uyariDk,
+     sonOlcum: son.t,
+     gecenDk: son.gecen,
+     duzeltmeBekliyor: !!(sonSet && sonSet.proses && sonSet.kotu),
+     gecikti: planVar && ie.durum === S.URETIMDE && aralikDk > 0 && son.t !== null && Number(son.gecen) > aralikDk,
++    olcumsuzMakara: Number(olcumsuz.n),
++    makaraOlcumuGerekli: planVar && makaraKurali(k.olcum_kurali) && Number(olcumsuz.n) >= herMakara,
++    beklemeBaslangic: bekleme ? bekleme.t : null,
++    bekleyenDk,
++    beklemeGecikti: bekleyenDk !== null && uyariDk > 0 && bekleyenDk > uyariDk,
+   };
+ }
+ 
+ // POST /api/is-emirleri/:no/proses-olcum  { olcumler: [{ karakteristikId, deger }], aletKod? }
+-// Uretim sirasinda periyodik kontrol. Bir deger bile tolerans disiysa is emri otomatik DURAKLATILDI olur,
+-// Operator ayari duzeltip "Devam et" der; top kapatilmadan once uygun bir proses olcumu yapilmalidir.
++// Uretim sirasinda proses kontrolu. Iki durumda yapilir:
++//  - "Olcum bekliyor" (makara degisti): yeni makaranin basindan olcum. Kimin yapacagi makine cinsinde
++//    belirlenir (yalnizca kalite ya da kalite veya operator). Uygunsa is "Uretimde"ye doner.
++//  - "Uretimde": periyodik (sureye gore) ya da istege bagli olcum.
++// Bir deger bile tolerans disiysa is emri otomatik DURAKLATILDI olur. Ayar duzeltilip "Devam et" denince
++// makara kuralinda is yeniden "Olcum bekliyor"a doner; uygun olcum olmadan makara kapatilamaz.
+ router.post(
+   "/:no/proses-olcum",
+   rol(ROLLER.OPERATOR, ROLLER.KALITE, ROLLER.SEF),
+@@ -540,7 +602,12 @@ router.post(
+     const sonuc = await tx(async (c) => {
+       const F = req.ctx.firmaId;
+       const ie = await isEmriBul(c, F, req.params.no);
+-      durumBekle(ie, [S.URETIMDE], "proses olcumu");
++      durumBekle(ie, [S.URETIMDE, S.OLCUM_BEKLIYOR], "proses olcumu");
++      const mk = await makineKurali(c, ie.makine_id);
++      const makaraOlcumu = ie.durum === S.OLCUM_BEKLIYOR;
++      if (makaraOlcumu && !olcumYetkili(req.kullanici, mk.olcumu_yapan)) {
++        throw hatalar.yasak(`Yeni ${mk.cikti_adi} olcumunu kalite yapar`);
++      }
+       const ayar = await firmaAyarlari(c, F);
+       const alet = await aletKontrol(c, F, req.body.aletKod, { zorunlu: ayar.olcumAletiZorunlu === true });
+       const kars = (await c.query("SELECT * FROM karakteristik WHERE urun_id = $1 AND asama = 'PROSES' AND aktif ORDER BY sira", [ie.urun_id])).rows;
+@@ -570,15 +637,21 @@ router.post(
+       );
+       await olayYaz(c, req.ctx, {
+         tip: OLAY.PROSES_OLCUM, isEmriId: ie.id,
+-        aciklama: hepsiUygun ? "Proses olcumu uygun" : "Proses olcumu tolerans disi - is emri durduruldu",
+-        veri: { deneme, sonuclar },
++        aciklama: makaraOlcumu
++          ? (hepsiUygun ? `Yeni ${mk.cikti_adi} olcumu uygun` : `Yeni ${mk.cikti_adi} olcumu tolerans disi - is emri durduruldu`)
++          : (hepsiUygun ? "Proses olcumu uygun" : "Proses olcumu tolerans disi - is emri durduruldu"),
++        veri: { deneme, sonuclar, makaraOlcumu },
+       });
++      if (hepsiUygun && makaraOlcumu) {
++        await durumDegistir(c, req.ctx, ie, S.URETIMDE, `Yeni ${mk.cikti_adi} olcumu uygun`);
++      }
+       if (!hepsiUygun) {
+         await durumDegistir(c, req.ctx, ie, S.DURAKLATILDI,
+           `Proses olcumu tolerans disi: ${sonuclar.filter((x) => !x.uygun).map((x) => `${x.karakteristik} ${x.deger}`).join(", ")}`);
+       }
+       return {
+         uygun: hepsiUygun,
++        makaraOlcumu,
+         deneme,
+         sonuclar,
+         durum: hepsiUygun ? S.URETIMDE : S.DURAKLATILDI,
+@@ -649,9 +722,9 @@ router.post(
+     const sonuc = await tx(async (c) => {
+       const F = req.ctx.firmaId;
+       const ie = await isEmriBul(c, F, req.params.no);
+-      durumBekle(ie, [S.URETIMDE, S.DURAKLATILDI], "bitirme");
++      durumBekle(ie, [S.URETIMDE, S.OLCUM_BEKLIYOR, S.DURAKLATILDI], "bitirme");
+       const acikKr = await bir(c, "SELECT count(*) AS n FROM birim WHERE is_emri_id = $1 AND tip = 'KR' AND lot_id IS NULL", [ie.id]);
+-      if (acikKr.n) throw hatalar.engel("Son toptan sonra ayrilan karantina parcalari var. Once 'Topu Bitir' ile son topu kapatin.", "ACIK_KARANTINA");
++      if (acikKr.n) throw hatalar.engel(`Son ${ie.cikti_adi.toLocaleLowerCase("tr")} kapatildiktan sonra ayrilan karantina parcalari var. Once son ${ie.cikti_adi.toLocaleLowerCase("tr")} kapatilmali.`, "ACIK_KARANTINA");
+ 
+       const aktifler = await c.query("SELECT * FROM is_emri_baglama WHERE is_emri_id = $1 AND cikarma_zamani IS NULL FOR UPDATE", [ie.id]);
+       const kapanan = [];
+@@ -704,8 +777,10 @@ router.patch(
+       if ("planlananTarih" in b) yeni.planlanan_tarih = b.planlananTarih || null;
+       if ("makineId" in b) {
+         if (ie.durum !== S.PLANLANDI) throw hatalar.engel("Makine yalnizca baslamamis is emrinde degistirilebilir", "YANLIS_DURUM");
+-        const mk = await bir(c, "SELECT id FROM makine WHERE id = $1 AND firma_id = $2 AND aktif", [d.metin(b.makineId, "Makine", { max: 40 }), req.ctx.firmaId]);
++        const mk = await bir(c, "SELECT id, kod, urun_id FROM makine WHERE id = $1 AND firma_id = $2 AND aktif", [d.metin(b.makineId, "Makine", { max: 40 }), req.ctx.firmaId]);
+         if (!mk) throw hatalar.gecersiz("Makine bulunamadi veya pasif");
++        // Is emrinin urunu acildigi andaki makineden gelir; yalnizca ayni urunu ureten makineye aktarilabilir
++        if (mk.urun_id !== ie.urun_id) throw hatalar.engel(`${mk.kod} bu is emrinin urununu (${ie.urun_kod}) uretmiyor`, "URUN_MAKINEYE_UYMUYOR");
+         yeni.makine_id = mk.id;
+       }
+       if ("planlananTarih" in b && b.planlananTarih && !/^\d{4}-\d{2}-\d{2}$/.test(String(b.planlananTarih))) throw hatalar.gecersiz("Planlanan tarih YYYY-AA-GG olmali");
+diff --git a/backend/src/routes/kalite.routes.js b/backend/src/routes/kalite.routes.js
+index 752018bc..b0b68b5c 100644
+--- a/backend/src/routes/kalite.routes.js
++++ b/backend/src/routes/kalite.routes.js
+@@ -19,7 +19,7 @@ router.get(
+   "/bekleyenler",
+   sar(async (req, res) => {
+     const F = req.ctx.firmaId;
+-    const [ilkParca, karantina, sonKontrol, hammadde, parcaKarantina] = await Promise.all([
++    const [ilkParca, karantina, sonKontrol, hammadde, parcaKarantina, makaraOlcumu] = await Promise.all([
+       pool.query(
+         `SELECT ie.no, ie.baslangic, u.kod AS urun_kod, u.ad AS urun_ad, m.kod AS makine_kod
+            FROM is_emri ie JOIN urun u ON u.id = ie.urun_id JOIN makine m ON m.id = ie.makine_id
+@@ -57,6 +57,17 @@ router.get(
+           WHERE b.firma_id = $1 AND b.tip = 'FG' AND b.durum = 'KARANTINA' ORDER BY b.guncelleme_zamani`,
+         [F],
+       ),
++      // Makara (top) degisti: yeni makaranin olcumu bekleniyor. Uyari suresi makine cinsinden.
++      pool.query(
++        `SELECT ie.no, u.kod AS urun_kod, m.kod AS makine_kod, m.cikti_adi, mc.olcum_uyari_dk AS uyari_dk, mc.olcumu_yapan,
++                b.t AS bekleme_baslangic, round((extract(epoch FROM now() - b.t) / 60)::numeric, 0) AS bekleyen_dk
++           FROM is_emri ie JOIN urun u ON u.id = ie.urun_id JOIN makine m ON m.id = ie.makine_id
++           JOIN makine_cinsi mc ON mc.id = m.cinsi_id
++           LEFT JOIN LATERAL (SELECT max(o.zaman) AS t FROM olay o
++                               WHERE o.is_emri_id = ie.id AND o.tip = 'IS_EMRI_DURUM' AND o.veri->>'yeni' = 'OLCUM_BEKLIYOR') b ON true
++          WHERE ie.firma_id = $1 AND ie.durum = 'OLCUM_BEKLIYOR' ORDER BY b.t NULLS LAST`,
++        [F],
++      ),
+     ]);
+     res.json({
+       ilkParca: ilkParca.rows,
+@@ -64,6 +75,7 @@ router.get(
+       sonKontrol: sonKontrol.rows,
+       hammaddeKontrol: hammadde.rows,
+       parcaKarantina: parcaKarantina.rows,
++      makaraOlcumu: makaraOlcumu.rows.map((x) => ({ ...x, gecikti: x.uyari_dk > 0 && x.bekleyen_dk !== null && Number(x.bekleyen_dk) > x.uyari_dk })),
+     });
+   }),
+ );
+diff --git a/backend/src/routes/panel.routes.js b/backend/src/routes/panel.routes.js
+index 21b6a65a..1461c9b2 100644
+--- a/backend/src/routes/panel.routes.js
++++ b/backend/src/routes/panel.routes.js
+@@ -26,7 +26,8 @@ router.get(
+          (SELECT count(DISTINCT lot_id) FROM birim WHERE firma_id = $1 AND bloke) AS bloke_lot,
+          (SELECT count(*) FROM birim WHERE firma_id = $1 AND tip = 'FG' AND durum = 'KALITE_BEKLIYOR') AS kalite_bekleyen,
+          (SELECT count(*) FROM lot WHERE firma_id = $1 AND tip = 'RM' AND durum = 'KONTROL_BEKLIYOR') AS hammadde_kontrol_bekleyen,
+-         (SELECT count(*) FROM is_emri WHERE firma_id = $1 AND durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR')) AS aktif_is_emri,
++         (SELECT count(*) FROM is_emri WHERE firma_id = $1 AND durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR','OLCUM_BEKLIYOR')) AS aktif_is_emri,
++         (SELECT count(*) FROM is_emri WHERE firma_id = $1 AND durum = 'OLCUM_BEKLIYOR') AS olcum_bekleyen,
+          (SELECT count(*) FROM is_emri WHERE firma_id = $1 AND durum = 'PLANLANDI') AS planlanan_is_emri,
+          (SELECT count(*) FROM is_emri WHERE firma_id = $1 AND durum = 'TAMAMLANDI_FARK') AS fark_aciklamasi_bekleyen
+        FROM firma f WHERE f.id = $1`,
+@@ -41,7 +42,8 @@ router.get(
+   "/makineler",
+   sar(async (req, res) => {
+     const r = await pool.query(
+-      `SELECT m.id, m.kod, m.ad, m.tip, m.plan_x, m.plan_y,
++      `SELECT m.id, m.kod, m.ad, mc.ad AS tip, mc.ad AS cins_ad, m.cikti_adi, m.plan_x, m.plan_y,
++              mu.kod AS makine_urun_kod, mu.ad AS makine_urun_ad, mc.olcum_uyari_dk AS uyari_dk,
+               ie.no AS is_emri_no, ie.durum AS is_emri_durumu, ie.hedef_miktar, u.kod AS urun_kod,
+               (SELECT COALESCE(sum(ilk_miktar),0) FROM birim WHERE is_emri_id = ie.id AND tip = 'FG_LOT' AND durum <> 'IPTAL') AS uretilen,
+               (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim WHERE makine_id = m.id AND tip = 'KR'
+@@ -51,18 +53,24 @@ router.get(
+               u.ad AS urun_ad,
+               CASE WHEN ie.durum = 'URETIMDE' THEN 'CALISIYOR'
+                    WHEN ie.durum = 'ILK_PARCA_BEKLIYOR' THEN 'ILK_PARCA'
++                   WHEN ie.durum = 'OLCUM_BEKLIYOR' THEN 'OLCUM'
+                    WHEN ie.durum = 'DURAKLATILDI' THEN 'DURUYOR'
+-                   ELSE 'BOS' END AS durum
++                   ELSE 'BOS' END AS durum,
++              CASE WHEN ie.durum = 'OLCUM_BEKLIYOR' THEN
++                (SELECT round((extract(epoch FROM now() - max(o.zaman)) / 60)::numeric, 0) FROM olay o
++                  WHERE o.is_emri_id = ie.id AND o.tip = 'IS_EMRI_DURUM' AND o.veri->>'yeni' = 'OLCUM_BEKLIYOR') END AS olcum_bekleyen_dk
+          FROM makine m
+          JOIN firma f ON f.id = m.firma_id
++         JOIN makine_cinsi mc ON mc.id = m.cinsi_id
++         LEFT JOIN urun mu ON mu.id = m.urun_id
+          LEFT JOIN LATERAL (
+-           SELECT * FROM is_emri WHERE makine_id = m.id AND durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR','DURAKLATILDI')
++           SELECT * FROM is_emri WHERE makine_id = m.id AND durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR','OLCUM_BEKLIYOR','DURAKLATILDI')
+            ORDER BY baslangic DESC NULLS LAST LIMIT 1) ie ON true
+          LEFT JOIN urun u ON u.id = ie.urun_id
+         WHERE m.firma_id = $1 AND m.aktif ORDER BY m.kod`,
+       [req.ctx.firmaId],
+     );
+-    res.json(r.rows);
++    res.json(r.rows.map((x) => ({ ...x, olcumGecikti: x.durum === "OLCUM" && x.uyari_dk > 0 && x.olcum_bekleyen_dk !== null && Number(x.olcum_bekleyen_dk) > x.uyari_dk })));
+   }),
+ );
+ 
+@@ -199,7 +207,13 @@ router.get(
+   sar(async (req, res) => {
+     const F = req.ctx.firmaId;
+     const kod = String(req.params.kod).toUpperCase();
+-    const m = (await pool.query("SELECT * FROM makine WHERE firma_id = $1 AND kod = $2", [F, kod])).rows[0];
++    const m = (await pool.query(
++      `SELECT m.*, mc.kod AS cins_kod, mc.ad AS cins_ad, mc.olcum_kurali, mc.olcum_her_makara, mc.olcum_araligi_dk,
++              mc.olcum_uyari_dk, mc.olcumu_yapan, u.kod AS urun_kod, u.ad AS urun_ad
++         FROM makine m JOIN makine_cinsi mc ON mc.id = m.cinsi_id LEFT JOIN urun u ON u.id = m.urun_id
++        WHERE m.firma_id = $1 AND m.kod = $2`,
++      [F, kod],
++    )).rows[0];
+     if (!m) return res.status(404).json({ hata: { kod: "BULUNAMADI", mesaj: "Makine bulunamadi" } });
+     const [ie, bakimlar, isEmirleri, gunler] = await Promise.all([
+       pool.query(
+@@ -207,7 +221,7 @@ router.get(
+                 (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim WHERE is_emri_id = ie.id AND tip = 'FG_LOT' AND durum <> 'IPTAL') AS uretilen,
+                 (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim WHERE is_emri_id = ie.id AND tip = 'KR' AND durum <> 'IPTAL') AS karantina
+            FROM is_emri ie JOIN urun u ON u.id = ie.urun_id
+-          WHERE ie.makine_id = $1 AND ie.durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR','DURAKLATILDI') ORDER BY ie.baslangic DESC NULLS LAST LIMIT 1`,
++          WHERE ie.makine_id = $1 AND ie.durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR','OLCUM_BEKLIYOR','DURAKLATILDI') ORDER BY ie.baslangic DESC NULLS LAST LIMIT 1`,
+         [m.id]),
+       pool.query(
+         `SELECT bk.*, k.ad_soyad AS kaydeden_ad FROM bakim bk LEFT JOIN kullanici k ON k.id = bk.kaydeden
+diff --git a/backend/src/routes/tanim.routes.js b/backend/src/routes/tanim.routes.js
+index 7a85544e..08f6868f 100644
+--- a/backend/src/routes/tanim.routes.js
++++ b/backend/src/routes/tanim.routes.js
+@@ -8,16 +8,33 @@ const d = require("../lib/dogrula");
+ const { ROLLER } = require("../lib/sabitler");
+ const { rol } = require("../middleware/auth");
+ const { izYaz, farklar } = require("../services/iz");
++const { urunAtamaKontrol, calisanIsKontrol, urunHazirMi } = require("../services/makine");
+ 
+ const router = express.Router();
+ 
+ // Her tanim turu: tablo, alanlar (istek adi -> kolon + tip), siralama
+ // Tip: 'kod' | 'metin' | 'sayi' | 'uuid' | dizi (secenekler). Sonu '?' ise zorunlu degil.
+ const TURLER = {
++  // Makine cinsi: her firma kendisi tanimlar (Orgu, Ekstruder, Bobinoz...). Proses olcum kurali ve
++  // ilk parca / makara olcumunu kimin yaptigi cinse gore belirlenir.
++  "makine-cinsleri": {
++    tablo: "makine_cinsi",
++    sirala: "kod",
++    alanlar: {
++      kod: "kod",
++      ad: "metin",
++      olcumKurali: ["MAKARA", "SURE", "IKISI", "YOK"],
++      olcumHerMakara: "sayi?",
++      olcumAraligiDk: "sayi?",
++      olcumUyariDk: "sayi?",
++      olcumuYapan: ["KALITE", "IKISI"],
++    },
++  },
++  // Makine karti: cinsi, urettigi urun, makineden cikanin ve kesilen parcanin adi. Is emri bunlari buradan alir.
+   makineler: {
+     tablo: "makine",
+     sirala: "kod",
+-    alanlar: { kod: "kod", ad: "metin", tip: ["ORGU", "EKSTRUZYON", "METRAJ", "MASURA", "DIGER"], planX: "sayi?", planY: "sayi?" },
++    alanlar: { kod: "kod", ad: "metin", cinsiId: "uuid", urunId: "uuid?", ciktiAdi: "metin?", parcaAdi: "metin?", planX: "sayi?", planY: "sayi?" },
+   },
+   malzemeler: {
+     tablo: "malzeme",
+@@ -66,7 +83,7 @@ function alanlariOku(tur, govde, kismi) {
+     if (Array.isArray(t)) deger = d.secim(v, ad, t, { zorunlu: !kismi });
+     else if (t === "kod") deger = v === undefined && kismi ? undefined : d.kod(v, ad);
+     else if (t === "sayi") deger = d.sayi(v, ad, { zorunlu: !istege && !kismi });
+-    else if (t === "uuid") deger = d.metin(v, ad, { zorunlu: !kismi, max: 40 });
++    else if (t === "uuid") deger = d.metin(v, ad, { zorunlu: !istege && !kismi, max: 40 });
+     else if (t === "bool") deger = v === undefined || v === null || v === "" ? (kismi ? undefined : null) : d.bool(v);
+     else deger = d.metin(v, ad, { zorunlu: !istege && !kismi });
+     // Yeni kayitta bos birakilan istege bagli alan gonderilmez: veritabanindaki varsayilan (ornek: olcu birimi 'm') kullanilir
+@@ -192,8 +209,8 @@ router.patch(
+   }),
+ );
+ 
+-// Tanimlarin mantik kontrolu (kayit birlesik haliyle kontrol edilir: PATCH'te eski + yeni)
+-async function tanimKontrol(c, tabloAdi, F, k) {
++// Tanimlarin mantik kontrolu (kayit birlesik haliyle kontrol edilir: PATCH'te eski + yeni; eski: PATCH'te onceki hali)
++async function tanimKontrol(c, tabloAdi, F, k, eski = null) {
+   const sahip = async (tablo, id, ad) => {
+     if (!id) return;
+     const r = await bir(c, `SELECT 1 FROM ${tablo} WHERE id = $1 AND firma_id = $2`, [id, F]);
+@@ -216,6 +233,41 @@ async function tanimKontrol(c, tabloAdi, F, k) {
+     for (const [ad, x] of [["Plan X", num(k.plan_x)], ["Plan Y", num(k.plan_y)]]) {
+       if (x !== null && (x < 0 || x > 100)) throw hatalar.gecersiz(`${ad} 0 ile 100 arasinda olmali (yerlesim planinda yuzde)`);
+     }
++    if (!k.cinsi_id) throw hatalar.gecersiz("Makine cinsi zorunlu (Tanimlar -> Makine cinsleri)");
++    const cins = await bir(c, "SELECT * FROM makine_cinsi WHERE id = $1 AND firma_id = $2", [k.cinsi_id, F]);
++    if (!cins) throw hatalar.gecersiz("Makine cinsi bulunamadi");
++    if (!cins.aktif && (!eski || eski.cinsi_id !== k.cinsi_id)) throw hatalar.gecersiz(`${cins.ad} cinsi pasif; makineye secilemez`);
++    for (const [ad, alan] of [["Makineden cikanin adi", "cikti_adi"], ["Kesilen parcanin adi", "parca_adi"]]) {
++      if (!eski && k[alan] === undefined) continue; // yeni kayitta bos: varsayilan (Top / Makara)
++      const v = k[alan] === null || k[alan] === undefined ? "" : String(k[alan]).trim();
++      if (!v) throw hatalar.gecersiz(`${ad} bos olamaz (ornek: Top, Makara, Bobin)`);
++      if (v.length > 30) throw hatalar.gecersiz(`${ad} en fazla 30 karakter olabilir`);
++    }
++    const urunDegisti = !eski ? !!k.urun_id : eski.urun_id !== (k.urun_id || null);
++    if (eski && urunDegisti) await calisanIsKontrol(c, eski.id, eski.kod);
++    // Urun yeni atandiysa ya da cins degistiyse (olcum kurali degisebilir) urun karti bu cinse uygun olmali
++    if (k.urun_id && (urunDegisti || (eski && eski.cinsi_id !== k.cinsi_id))) await urunAtamaKontrol(c, F, k.urun_id, cins.olcum_kurali);
++  }
++  if (tabloAdi === "makine_cinsi") {
++    const tam = (v, ad, min, max) => {
++      if (v === null || v === undefined) return;
++      const n = Number(v);
++      if (!Number.isInteger(n) || n < min || n > max) throw hatalar.gecersiz(`${ad} ${min} ile ${max} arasinda tam sayi olmali`);
++    };
++    tam(k.olcum_her_makara, "Kac makarada bir olcum", 1, 100);
++    tam(k.olcum_araligi_dk, "Olcum araligi (dk)", 1, 1440);
++    tam(k.olcum_uyari_dk, "Olcum bekleme uyarisi (dk)", 0, 1440);
++    if (["SURE", "IKISI"].includes(k.olcum_kurali) && (k.olcum_araligi_dk === null || k.olcum_araligi_dk === undefined)) {
++      throw hatalar.gecersiz("Sureye gore olcumde 'en gec kac dakikada bir' girilmeli");
++    }
++    // Cinsin kurali proses olcumu istiyorsa, bu cinsteki makinelerin urunlerinin proses kontrol plani olmali
++    if (eski && k.olcum_kurali !== "YOK" && eski.olcum_kurali !== k.olcum_kurali) {
++      const mk = await c.query("SELECT kod, urun_id FROM makine WHERE cinsi_id = $1 AND aktif AND urun_id IS NOT NULL", [eski.id]);
++      for (const m of mk.rows) {
++        const eksik = await urunHazirMi(c, m.urun_id, k.olcum_kurali);
++        if (eksik.length) throw hatalar.engel(`${m.kod} makinesinin urununde eksik var: ${eksik.join(", ")}. Once urun kartini tamamlayin.`, "URUN_KARTI_EKSIK");
++      }
++    }
+   }
+   if (tabloAdi === "urun") {
+     if (k.kesim_boyu !== null && k.kesim_boyu !== undefined && !(num(k.kesim_boyu) > 0)) throw hatalar.gecersiz("Kesim boyu sifirdan buyuk olmali");
+@@ -225,16 +277,15 @@ async function tanimKontrol(c, tabloAdi, F, k) {
+ 
+ // ---- Firma ayarlari (yalnizca ADMIN) ----
+ // Her anahtar dogrulanir; bilinmeyen anahtar kabul edilmez. Her degisiklik izlenir.
++// Proses olcum araligi ve ilk parcayi kimin onaylayacagi artik makine cinsindedir (Tanimlar -> Makine cinsleri).
+ const AYAR_TURU = {
+   dengeToleransiYuzde: ["sayi", 0, 50],
+   kesimToleransiYuzde: ["sayi", 0, 10],
+   numuneSaklamaYil: ["sayi", 0, 30],
+-  prosesOlcumAraligiDk: ["sayi", 0, 1440],
+   isEmriOnayZorunlu: ["bool"],
+   sevkiyatOnayZorunlu: ["bool"],
+   numuneZorunlu: ["bool"],
+   olcumAletiZorunlu: ["bool"],
+-  ilkParcaOperatorOnaylayabilir: ["bool"],
+   vardiyalar: ["vardiya"],
+   kpiHedefleri: ["kpi"],
+ };
+@@ -303,6 +354,46 @@ router.patch(
+   }),
+ );
+ 
++// ---- Makinenin urununu degistir (Makineler ekrani; sef ve yonetici) ----
++// POST /api/tanimlar/makineler/:kod/urun  { urunId, gerekce }
++// Makinede calisan is varken degistirilemez. Acilmis is emirleri kendi urunleriyle kalir (kayitlari degismez).
++router.post(
++  "/makineler/:kod/urun",
++  rol(ROLLER.SEF),
++  sar(async (req, res) => {
++    const urunId = d.metin(req.body.urunId, "Urun", { max: 40 });
++    const gerekce = d.metin(req.body.gerekce, "Gerekce", { max: 500 });
++    if (gerekce.length < 5) throw hatalar.gecersiz("Gerekce en az 5 karakter olmali");
++    const sonuc = await tx(async (c) => {
++      const F = req.ctx.firmaId;
++      const m = await bir(
++        c,
++        `SELECT m.*, mc.olcum_kurali, u.kod AS urun_kod FROM makine m JOIN makine_cinsi mc ON mc.id = m.cinsi_id
++           LEFT JOIN urun u ON u.id = m.urun_id
++          WHERE m.firma_id = $1 AND m.kod = $2 FOR UPDATE OF m`,
++        [F, String(req.params.kod).toUpperCase()],
++      );
++      if (!m) throw hatalar.bulunamadi("Makine bulunamadi");
++      if (!m.aktif) throw hatalar.engel(`${m.kod} pasif`, "YANLIS_DURUM");
++      if (m.urun_id === urunId) throw hatalar.gecersiz(`${m.kod} zaten bu urunu uretiyor`);
++      await calisanIsKontrol(c, m.id, m.kod);
++      const urun = await urunAtamaKontrol(c, F, urunId, m.olcum_kurali);
++      await c.query("UPDATE makine SET urun_id = $1 WHERE id = $2", [urun.id, m.id]);
++      await izYaz(c, req.ctx, {
++        tablo: "makine", kayitId: m.id, islem: "GUNCELLEME",
++        degisiklikler: [{ alan: "urun", eski: m.urun_kod || null, yeni: urun.kod }],
++        gerekce,
++      });
++      const planli = await c.query(
++        "SELECT no FROM is_emri WHERE makine_id = $1 AND durum = 'PLANLANDI' AND urun_id <> $2 ORDER BY olusturma_zamani",
++        [m.id, urun.id],
++      );
++      return { kod: m.kod, eskiUrun: m.urun_kod || null, yeniUrun: urun.kod, eskiUrunlePlanlanan: planli.rows.map((x) => x.no) };
++    });
++    res.json(sonuc);
++  }),
++);
++
+ // ---- Genel tanim uclari ----
+ 
+ // GET /api/tanimlar/:tur?hepsi=1  (hepsi=1 pasifleri de getirir)
+@@ -350,7 +441,7 @@ router.patch(
+     const guncel = await tx(async (c) => {
+       const eski = await bir(c, `SELECT * FROM ${tur.tablo} WHERE id = $1 AND firma_id = $2 FOR UPDATE`, [req.params.id, req.ctx.firmaId]);
+       if (!eski) throw hatalar.bulunamadi();
+-      await tanimKontrol(c, tur.tablo, req.ctx.firmaId, { ...eski, ...alanlar });
++      await tanimKontrol(c, tur.tablo, req.ctx.firmaId, { ...eski, ...alanlar }, eski);
+       const set = kolonlar.map((k, i) => `${k} = $${i + 3}`).join(", ");
+       const r = await bir(c, `UPDATE ${tur.tablo} SET ${set} WHERE id = $1 AND firma_id = $2 RETURNING *`, [
+         eski.id,
+diff --git a/backend/src/services/etiket.js b/backend/src/services/etiket.js
+index d97cf831..2fcc1981 100644
+--- a/backend/src/services/etiket.js
++++ b/backend/src/services/etiket.js
+@@ -51,6 +51,18 @@ function kucukEtiket({ barkod, satir1, satir2, kopyaNo }) {
+   ].join("\n");
+ }
+ 
++// Makara etiketindeki olcum satiri: "Olcum: Dis cap 10,05, Orgu sikligi 12" (etikete sigacak kadar)
++function olcumSatiri(ozet) {
++  if (!ozet) return null;
++  let satir = "Olcum:";
++  for (const parca of String(ozet).split("|")) {
++    const aday = `${satir}${satir === "Olcum:" ? " " : ", "}${parca}`;
++    if (aday.length > 46) break;
++    satir = aday;
++  }
++  return satir === "Olcum:" ? null : satir;
++}
++
+ // b: etiketVerisi() sorgusunun dondurdugu satir
+ function zplUret(b, kopyaNo = 1) {
+   switch (b.tip) {
+@@ -76,6 +88,7 @@ function zplUret(b, kopyaNo = 1) {
+           `Metraj: ${b.ilk_miktar} ${b.olcu_birimi}`,
+           `Uretim: ${tarihSaat(b.olusturma_zamani)}`,
+           `Is emri: ${b.is_emri_no || "-"}`,
++          olcumSatiri(b.olcum_ozeti),
+         ],
+       });
+     case "FG":
+@@ -122,7 +135,18 @@ async function etiketVerisi(client, firmaId, birimId) {
+             u.kod AS urun_kod, u.ad AS urun_ad,
+             t.unvan AS tedarikci, mk.kod AS makine_kod, ie.no AS is_emri_no,
+             k.sicil_no AS operator_sicil,
+-            (SELECT count(*) FROM birim x WHERE x.lot_id = b.lot_id AND x.tip = 'FG') AS lot_parca_sayisi
++            (SELECT count(*) FROM birim x WHERE x.lot_id = b.lot_id AND x.tip = 'FG') AS lot_parca_sayisi,
++            -- Makara (top) etiketinde bu makaranin son uygun olcumu (makaranin baslangici ile kapanisi arasi).
++            -- Ayni olcu (ornek: dis cap) ilk parcada ve proseste ayri karakteristiktir, ada gore en son deger alinir.
++            CASE WHEN b.tip = 'FG_LOT' THEN (
++              SELECT string_agg(x.ad || ' ' || replace(rtrim(to_char(x.deger, 'FM9999990.999'), '.'), '.', ','), '|' ORDER BY x.sira, x.ad)
++                FROM (SELECT DISTINCT ON (k.ad) k.ad, k.sira, o.deger
++                        FROM olcum o JOIN karakteristik k ON k.id = o.karakteristik_id
++                       WHERE o.is_emri_id = b.is_emri_id AND o.asama IN ('ILK_PARCA','PROSES') AND o.sonuc = 'UYGUN'
++                         AND o.zaman >= COALESCE((b.ek->>'baslangic')::timestamptz, '-infinity'::timestamptz)
++                         AND o.zaman <= b.olusturma_zamani
++                       ORDER BY k.ad, o.zaman DESC) x
++            ) END AS olcum_ozeti
+        FROM birim b
+        LEFT JOIN lot l ON l.id = b.lot_id
+        LEFT JOIN malzeme m ON m.id = b.malzeme_id
+@@ -158,4 +182,4 @@ async function etiketBas(client, ctx, birimId, neden) {
+   };
+ }
+ 
+-module.exports = { etiketBas, etiketVerisi, zplUret };
++module.exports = { etiketBas, etiketVerisi, zplUret, olcumSatiri };
+diff --git a/backend/src/services/hikaye.js b/backend/src/services/hikaye.js
+index c18d247c..77228451 100644
+--- a/backend/src/services/hikaye.js
++++ b/backend/src/services/hikaye.js
+@@ -244,7 +244,7 @@ async function uretimLotuOzeti(c, F, topId) {
+   // Bu topu ureten is emri: hangi bobinden ne kadar kullanildi, is emrinden baska ne cikti
+   const ie = await bir(
+     c,
+-    `SELECT ie.id, ie.no, ie.durum, ie.baslangic, ie.bitis, ie.hedef_miktar, ie.denge, m.kod AS makine_kod,
++    `SELECT ie.id, ie.no, ie.durum, ie.baslangic, ie.bitis, ie.hedef_miktar, ie.denge, m.kod AS makine_kod, m.cikti_adi,
+             mu.unvan AS musteri,
+             (SELECT string_agg(DISTINCT k.ad_soyad, ', ') FROM is_emri_baglama g JOIN kullanici k ON k.id = g.kullanici_id WHERE g.is_emri_id = ie.id) AS operatorler
+        FROM is_emri ie JOIN makine m ON m.id = ie.makine_id LEFT JOIN musteri mu ON mu.id = ie.musteri_id
+@@ -280,10 +280,29 @@ async function uretimLotuOzeti(c, F, topId) {
+         [ie.id],
+       )
+     ).rows.map((x) => ({ barkod: x.barkod, tip: x.tip, metre: Number(x.ilk_miktar), durum: x.durum }));
++    // Bu makara (top) uretilirken yapilan ilk parca / proses olcumleri: makaranin baslangici ile kapanisi arasi.
++    // Makara kuralinda her makaranin kendi olcumu vardir (yeni makaranin basindan).
++    const olcumler = (
++      await c.query(
++        `SELECT o.zaman, o.asama, o.deneme_no, o.deger, o.sonuc, k.ad, k.olcu_birimi, k.alt_sinir, k.ust_sinir,
++                ku.ad_soyad AS olcen, a.kod AS alet_kod
++           FROM olcum o JOIN karakteristik k ON k.id = o.karakteristik_id
++           LEFT JOIN kullanici ku ON ku.id = o.kullanici_id LEFT JOIN olcum_aleti a ON a.id = o.alet_id
++          WHERE o.is_emri_id = $1 AND o.asama IN ('ILK_PARCA','PROSES')
++            AND ($2::timestamptz IS NULL OR o.zaman >= $2::timestamptz) AND o.zaman <= $3::timestamptz
++          ORDER BY o.zaman, k.sira`,
++        [ie.id, satir.baslangic, satir.bitis],
++      )
++    ).rows.map((x) => ({
++      zaman: x.zaman, asama: x.asama, deneme: x.deneme_no, ad: x.ad, deger: Number(x.deger), birim: x.olcu_birimi,
++      altSinir: x.alt_sinir, ustSinir: x.ust_sinir, uygun: x.sonuc === "UYGUN", olcen: x.olcen, alet: x.alet_kod,
++    }));
+     isEmri = {
+       no: ie.no,
+       durum: ie.durum,
+       makine: ie.makine_kod,
++      ciktiAdi: ie.cikti_adi,
++      olcumler,
+       musteri: ie.musteri,
+       operatorler: ie.operatorler,
+       baslangic: ie.baslangic,
+@@ -312,6 +331,22 @@ async function uretimLotuOzeti(c, F, topId) {
+     } else if (isEmri.bobinler.length) {
+       cumleler.push(`Hammadde: ${tedarik.join(", ")}. İş emri bitmediği için kullanılan miktar henüz kesinleşmedi.`);
+     }
++    if (isEmri.olcumler.length) {
++      // Ayni anda kaydedilen olcumler bir settir (ornek: dis cap + orgu sikligi)
++      const setler = [];
++      for (const o of isEmri.olcumler) {
++        const anahtar = `${new Date(o.zaman).getTime()}|${o.asama}|${o.deneme}`;
++        let st = setler.find((x) => x.anahtar === anahtar);
++        if (!st) setler.push((st = { anahtar, o, satirlar: [] }));
++        st.satirlar.push(`${o.ad} ${sayi(o.deger, 3)}${o.birim ? ` ${o.birim}` : ""} ${o.uygun ? "✓" : "✗ (sınır dışı)"}`);
++      }
++      const ad = (isEmri.ciktiAdi || "top").toLocaleLowerCase("tr");
++      cumleler.push(
++        `Bu ${ad} üretilirken yapılan ölçümler: ${setler
++          .map((st) => `${tarih(st.o.zaman)} ${st.o.asama === "ILK_PARCA" ? "ilk parça" : "proses"}: ${st.satirlar.join(", ")} (${st.o.olcen || "?"}${st.o.alet ? `, ${st.o.alet}` : ""})`)
++          .join("; ")}.`,
++      );
++    }
+     const digerTop = isEmri.ciktilar.filter((x) => x.tip === "FG_LOT" && x.barkod !== satir.top_barkod);
+     const kr = isEmri.ciktilar.filter((x) => x.tip === "KR");
+     if (digerTop.length || kr.length) {
+diff --git a/backend/src/services/makine.js b/backend/src/services/makine.js
+new file mode 100644
+index 00000000..bfefe252
+--- /dev/null
++++ b/backend/src/services/makine.js
+@@ -0,0 +1,71 @@
++// Makine karti ve makine cinsi kurallari (12 Kasim 2026).
++// Her sey makineden gelir: hangi urunu uretir, proses olcumu ne zaman ve kim tarafindan yapilir,
++// makineden cikana ve kesilen parcaya ne denir. Is emrinde bu bilgiler bir daha sorulmaz.
++const { bir } = require("../config/db");
++const { hatalar } = require("../lib/hata");
++const { ROLLER } = require("../lib/sabitler");
++
++// Calisan sayilan is emri durumlari (makinede is var)
++const CALISAN_DURUMLAR = ["ILK_PARCA_BEKLIYOR", "URETIMDE", "OLCUM_BEKLIYOR", "DURAKLATILDI"];
++
++// Makinenin karti + cinsinin kurallari
++async function makineKurali(c, makineId) {
++  const k = await bir(
++    c,
++    `SELECT m.id, m.kod, m.ad, m.urun_id, m.cikti_adi, m.parca_adi, m.aktif,
++            mc.kod AS cins_kod, mc.ad AS cins_ad, mc.olcum_kurali, mc.olcum_her_makara, mc.olcum_araligi_dk,
++            mc.olcum_uyari_dk, mc.olcumu_yapan
++       FROM makine m JOIN makine_cinsi mc ON mc.id = m.cinsi_id
++      WHERE m.id = $1`,
++    [makineId],
++  );
++  if (!k) throw hatalar.bulunamadi("Makine bulunamadi");
++  return k;
++}
++
++const makaraKurali = (kural) => kural === "MAKARA" || kural === "IKISI";
++const sureKurali = (kural) => kural === "SURE" || kural === "IKISI";
++
++// Ilk parca ve makara olcumunu bu kullanici yapabilir mi? (KALITE: yalnizca kalite; IKISI: kalite veya operator/sef)
++function olcumYetkili(kullanici, olcumuYapan) {
++  const r = kullanici?.roller || [];
++  if (r.includes(ROLLER.ADMIN) || r.includes(ROLLER.KALITE)) return true;
++  return olcumuYapan === "IKISI" && (r.includes(ROLLER.OPERATOR) || r.includes(ROLLER.SEF));
++}
++
++// Urun karti uretime hazir mi? Recete (gram/metre) ve kontrol plani olmadan miktar dengesi ve kalite
++// gecitleri calismaz. Makine cinsi proses olcumu istiyorsa urunun proses kontrol plani da olmali.
++async function urunHazirMi(c, urunId, olcumKurali = "YOK") {
++  const r = await bir(
++    c,
++    `SELECT (SELECT count(*) FROM recete WHERE urun_id = $1) AS recete,
++            (SELECT count(*) FROM karakteristik WHERE urun_id = $1 AND asama = 'ILK_PARCA' AND aktif) AS ilk_parca,
++            (SELECT count(*) FROM karakteristik WHERE urun_id = $1 AND asama = 'METRAJ' AND aktif) AS metraj,
++            (SELECT count(*) FROM karakteristik WHERE urun_id = $1 AND asama = 'PROSES' AND aktif) AS proses`,
++    [urunId],
++  );
++  const eksik = [];
++  if (!r.recete) eksik.push("recete (gram/metre)");
++  if (!r.ilk_parca) eksik.push("ilk parca kontrol plani");
++  if (!r.metraj) eksik.push("metraj kontrol plani");
++  if (olcumKurali && olcumKurali !== "YOK" && !r.proses) eksik.push("proses kontrol plani (makine cinsi proses olcumu istiyor)");
++  return eksik;
++}
++
++// Makineye urun atanabilir mi? Urun bu firmanin, aktif ve uretime hazir olmali.
++async function urunAtamaKontrol(c, F, urunId, olcumKurali) {
++  const urun = await bir(c, "SELECT id, kod, aktif FROM urun WHERE id = $1 AND firma_id = $2", [urunId, F]);
++  if (!urun) throw hatalar.gecersiz("Urun bulunamadi");
++  if (!urun.aktif) throw hatalar.gecersiz(`${urun.kod} pasif; makineye atanamaz`);
++  const eksik = await urunHazirMi(c, urun.id, olcumKurali);
++  if (eksik.length) throw hatalar.engel(`${urun.kod} urun kartinda eksik var: ${eksik.join(", ")}. Tanimlar'dan tamamlayin.`, "URUN_KARTI_EKSIK");
++  return urun;
++}
++
++// Makinede calisan is varken urunu degistirilemez
++async function calisanIsKontrol(c, makineId, makineKod) {
++  const is = await bir(c, "SELECT no FROM is_emri WHERE makine_id = $1 AND durum = ANY($2) LIMIT 1", [makineId, CALISAN_DURUMLAR]);
++  if (is) throw hatalar.engel(`${makineKod || "Makine"} uzerinde ${is.no} calisiyor. Is bitmeden ya da duraklatilmis is kapanmadan urun degistirilemez.`, "MAKINE_CALISIYOR");
++}
++
++module.exports = { CALISAN_DURUMLAR, makineKurali, makaraKurali, sureKurali, olcumYetkili, urunHazirMi, urunAtamaKontrol, calisanIsKontrol };
+diff --git a/frontend/src/components/barkod/Etiket.tsx b/frontend/src/components/barkod/Etiket.tsx
+index 2ec32267..acfe7548 100644
+--- a/frontend/src/components/barkod/Etiket.tsx
++++ b/frontend/src/components/barkod/Etiket.tsx
+@@ -45,6 +45,18 @@ const tarih = (s?: string) => (s ? new Date(s).toLocaleDateString("tr-TR") : "-"
+ const tarihSaat = (s?: string) =>
+   s ? new Date(s).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "-";
+ 
++// Makara etiketindeki olcum satiri (backend etiket.js -> olcumSatiri ile ayni kural)
++function olcumSatiri(ozet?: string | null): string | null {
++  if (!ozet) return null;
++  let satir = "Ölçüm:";
++  for (const parca of String(ozet).split("|")) {
++    const aday = `${satir}${satir === "Ölçüm:" ? " " : ", "}${parca}`;
++    if (aday.length > 46) break;
++    satir = aday;
++  }
++  return satir === "Ölçüm:" ? null : satir;
++}
++
+ // Backend'deki zplUret() ile ayni satirlar
+ function satirlar(v: Record<string, any>): { baslik: string; vurgulu?: boolean; satirlar: string[]; kucuk?: boolean } {
+   switch (v.tip) {
+@@ -66,6 +78,7 @@ function satirlar(v: Record<string, any>): { baslik: string; vurgulu?: boolean;
+           `Metraj: ${v.ilkMiktar} ${v.olcuBirimi}`,
+           `Üretim: ${tarihSaat(v.olusturmaZamani)}`,
+           `İş emri: ${v.isEmriNo || "-"}`,
++          ...(olcumSatiri(v.olcumOzeti) ? [olcumSatiri(v.olcumOzeti)!] : []),
+         ],
+       };
+     case "FG":
+diff --git a/frontend/src/lib/sozluk.ts b/frontend/src/lib/sozluk.ts
+index 43ee1520..313e9ff0 100644
+--- a/frontend/src/lib/sozluk.ts
++++ b/frontend/src/lib/sozluk.ts
+@@ -38,6 +38,7 @@ export const DURUM: Record<string, string> = {
+   PLANLANDI: "Planlandı",
+   ILK_PARCA_BEKLIYOR: "İlk parça onayı bekliyor",
+   URETIMDE: "Üretimde",
++  OLCUM_BEKLIYOR: "Ölçüm bekliyor (yeni makara)",
+   DURAKLATILDI: "Duraklatıldı",
+   TAMAMLANDI: "Tamamlandı",
+   TAMAMLANDI_FARK: "Tamamlandı (fark açıklaması bekliyor)",
+@@ -56,6 +57,27 @@ export const DURUM: Record<string, string> = {
+ };
+ export const durumAdi = (d?: string | null) => (d ? DURUM[d] || d : "");
+ 
++// Makine cinsi: proses olcum kurali ve olcumu kimin yaptigi (Tanimlar -> Makine cinsleri)
++export const OLCUM_KURALI: [string, string][] = [
++  ["MAKARA", "Makara (top) değişiminde"],
++  ["SURE", "Süreye göre (en geç X dakikada bir)"],
++  ["IKISI", "İkisi birden (hangisi önce gelirse)"],
++  ["YOK", "Proses ölçümü yok"],
++];
++export const OLCUMU_YAPAN: [string, string][] = [
++  ["KALITE", "Yalnızca kalite"],
++  ["IKISI", "Kalite veya operatör"],
++];
++
++// Turkce cogul eki: Top -> Toplar, Makara -> Makaralar, Bobin -> Bobinler
++export function cogul(s?: string | null) {
++  const k = String(s || "").trim();
++  const sesli = [...k.toLocaleLowerCase("tr")].reverse().find((h) => "aeıioöuü".includes(h));
++  return `${k}${sesli && "eiöü".includes(sesli) ? "ler" : "lar"}`;
++}
++const kucuk = (s?: string | null) => String(s || "").toLocaleLowerCase("tr");
++export { kucuk as kucukHarf };
++
+ // Olay tipleri: ekranda gorunen ad + kategori (renk ve ikon icin)
+ export type OlayKategori = "giris" | "kalite" | "uretim" | "karantina" | "depo" | "sevk" | "uyari" | "diger";
+ export const OLAY: Record<string, { ad: string; kategori: OlayKategori }> = {
+diff --git a/frontend/src/lib/tanimlar.ts b/frontend/src/lib/tanimlar.ts
+index 7d798bc2..f3878d2c 100644
+--- a/frontend/src/lib/tanimlar.ts
++++ b/frontend/src/lib/tanimlar.ts
+@@ -4,7 +4,8 @@ import { api } from "./api";
+ 
+ export type Tanimlar = {
+   urunler: { id: string; kod: string; ad: string; olcuBirimi: string; kesimBoyu: number | null }[];
+-  makineler: { id: string; kod: string; ad: string; tip: string }[];
++  makineler: { id: string; kod: string; ad: string; cinsiId: string; urunId: string | null; ciktiAdi: string; parcaAdi: string }[];
++  "makine-cinsleri": { id: string; kod: string; ad: string; olcumKurali: string; olcumHerMakara: number; olcumAraligiDk: number | null; olcumUyariDk: number; olcumuYapan: string }[];
+   malzemeler: { id: string; kod: string; ad: string; olcuBirimi: string }[];
+   musteriler: { id: string; unvan: string }[];
+   tedarikciler: { id: string; unvan: string; onayDurumu: string }[];
+diff --git a/frontend/src/routes/_panel.depo.tsx b/frontend/src/routes/_panel.depo.tsx
+index a0637a17..e29c6021 100644
+--- a/frontend/src/routes/_panel.depo.tsx
++++ b/frontend/src/routes/_panel.depo.tsx
+@@ -85,7 +85,7 @@ function BarkodGirisi({ deger, onChange, ipucu }: { deger: string; onChange: (v:
+ function Cekis() {
+   const [v, setV] = useState({ barkod: "", miktar: "", isEmriNo: "" });
+   const [etiket, setEtiket] = useState<string[]>([]);
+-  const ieler = useQuery({ queryKey: ["is-emirleri", "acik"], queryFn: () => api<any[]>("/is-emirleri?durum=PLANLANDI,ILK_PARCA_BEKLIYOR,URETIMDE,DURAKLATILDI") });
++  const ieler = useQuery({ queryKey: ["is-emirleri", "acik"], queryFn: () => api<any[]>("/is-emirleri?durum=PLANLANDI,ILK_PARCA_BEKLIYOR,URETIMDE,OLCUM_BEKLIYOR,DURAKLATILDI") });
+   const m = useIslem(
+     () => api<any>("/hammadde/cekis", { govde: { barkod: barkodAyikla(v.barkod), miktar: v.miktar ? nokta(v.miktar) : undefined, isEmriNo: v.isEmriNo } }),
+     {
+diff --git a/frontend/src/routes/_panel.kalite-kontrol.tsx b/frontend/src/routes/_panel.kalite-kontrol.tsx
+index 2dbd8fab..15c8139b 100644
+--- a/frontend/src/routes/_panel.kalite-kontrol.tsx
++++ b/frontend/src/routes/_panel.kalite-kontrol.tsx
+@@ -31,6 +31,7 @@ type Bekleyenler = {
+   karantina: { barkod: string; ilkMiktar: number; olcuBirimi: string; isEmriNo: string; makineKod: string }[];
+   sonKontrol: { lotNo: string; urunKod: string; parca: number; toplam: number }[];
+   hammaddeKontrol: { lotNo: string; malzemeKod: string; tedarikci: string }[];
++  makaraOlcumu: { no: string; urunKod: string; makineKod: string; ciktiAdi: string; bekleyenDk: number | null; uyariDk: number; gecikti: boolean }[];
+ };
+ 
+ const TUR: Record<string, string> = { ILK_PARCA: "İlk parça", METRAJ: "Proses (metraj)", PROSES: "Proses", SON_KONTROL: "Son kontrol" };
+@@ -101,7 +102,7 @@ function KaliteKontrol() {
+ 
+ function Bekleyenler() {
+   const b = useQuery({ queryKey: ["kalite", "bekleyenler"], queryFn: () => api<Bekleyenler>("/kalite/bekleyenler"), refetchInterval: 20_000 });
+-  const kolon = (baslik: string, sayiDegeri: number, ogeler: { anahtar: string; ust: string; alt: string; yol: string }[]) => (
++  const kolon = (baslik: string, sayiDegeri: number, ogeler: { anahtar: string; ust: string; alt: string; yol: string; acil?: boolean }[]) => (
+     <div className="min-w-0 rounded-xl border border-tas-200 bg-white">
+       <div className="flex items-center justify-between border-b border-tas-100 px-4 py-2.5">
+         <span className="text-sm font-semibold text-murekkep">{baslik}</span>
+@@ -113,7 +114,7 @@ function Bekleyenler() {
+             <Link to={o.yol as any} search={{ ac: o.anahtar } as any} className="group flex items-center gap-2 px-4 py-2 hover:bg-tas-50">
+               <span className="min-w-0 flex-1">
+                 <span className="block font-mono text-xs font-semibold text-murekkep">{o.ust}</span>
+-                <span className="block truncate text-[11px] text-tas-400">{o.alt}</span>
++                <span className={cn("block truncate text-[11px]", o.acil ? "font-semibold text-unity" : "text-tas-400")}>{o.alt}</span>
+               </span>
+               <ArrowRight className="h-3.5 w-3.5 text-tas-300 group-hover:text-unity" />
+             </Link>
+@@ -127,7 +128,18 @@ function Bekleyenler() {
+   return (
+     <div>
+       <h2 className="mb-3 font-display text-xl font-bold text-murekkep">Kalitenin bekleyen işleri</h2>
+-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
++      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
++        {kolon(
++          "Makara ölçümü (yeni makara)",
++          d?.makaraOlcumu?.length ?? 0,
++          (d?.makaraOlcumu || []).map((x) => ({
++            anahtar: x.no,
++            ust: `${x.makineKod} · ${x.no}`,
++            alt: `${x.urunKod} · ${x.bekleyenDk !== null ? `${sayi(x.bekleyenDk, 0)} dk'dır bekliyor` : "bekliyor"}${x.gecikti ? " — GECİKTİ" : ""}`,
++            yol: "/tablo/uretim-emri",
++            acil: x.gecikti,
++          })),
++        )}
+         {kolon("Hammadde giriş kontrolü", d?.hammaddeKontrol.length ?? 0, (d?.hammaddeKontrol || []).map((x) => ({ anahtar: x.lotNo, ust: x.lotNo, alt: `${x.malzemeKod} · ${tr(x.tedarikci)}`, yol: "/tablo/hammadde" })))}
+         {kolon("İlk parça onayı", d?.ilkParca.length ?? 0, (d?.ilkParca || []).map((x) => ({ anahtar: x.no, ust: x.no, alt: `${x.urunKod} · ${x.makineKod} · ${tarihSaat(x.baslangic)}`, yol: "/tablo/uretim-emri" })))}
+         {kolon("Son kontrol", d?.sonKontrol.length ?? 0, (d?.sonKontrol || []).map((x) => ({ anahtar: x.lotNo, ust: x.lotNo, alt: `${x.urunKod} · ${x.parca} parça · ${sayi(x.toplam)} m`, yol: "/tablo/uretim-lot" })))}
+diff --git a/frontend/src/routes/_panel.karantina-red.tsx b/frontend/src/routes/_panel.karantina-red.tsx
+index 523b33d5..31d49807 100644
+--- a/frontend/src/routes/_panel.karantina-red.tsx
++++ b/frontend/src/routes/_panel.karantina-red.tsx
+@@ -132,7 +132,7 @@ function KarantinaRed() {
+ function YeniKarantina({ kapat }: { kapat: () => void }) {
+   const qc = useQueryClient();
+   const t = useTanimlar();
+-  const ie = useQuery({ queryKey: ["is-emirleri", "calisan"], queryFn: () => api<{ no: string; urunKod: string; makineKod: string; olcuBirimi: string }[]>("/is-emirleri?durum=URETIMDE,ILK_PARCA_BEKLIYOR") });
++  const ie = useQuery({ queryKey: ["is-emirleri", "calisan"], queryFn: () => api<{ no: string; urunKod: string; makineKod: string; olcuBirimi: string }[]>("/is-emirleri?durum=URETIMDE,ILK_PARCA_BEKLIYOR,OLCUM_BEKLIYOR,DURAKLATILDI") });
+   const [f, setF] = useState({ isEmri: "", hataKodu: "", miktar: "", not: "" });
+   const [sonuc, setSonuc] = useState<string | null>(null);
+   const secili = ie.data?.find((x) => x.no === f.isEmri);
+diff --git a/frontend/src/routes/_panel.makineler.tsx b/frontend/src/routes/_panel.makineler.tsx
+index f5b5568a..bffae111 100644
+--- a/frontend/src/routes/_panel.makineler.tsx
++++ b/frontend/src/routes/_panel.makineler.tsx
+@@ -1,31 +1,43 @@
+ // Makineler: fabrika yerlesim plani. Her makinede o an calisan is emri ve URUN gorunur (durum rengiyle).
+-// Makineye sistemden hukmedilmez; durum is emrinden gelir (uretimde / ilk parca bekliyor / duraklatildi / bos).
+-// Makine karti: su anki is, bakim / ariza kayitlari (elle girilen), son is emirleri, son 7 gun kullanilabilirlik.
+-import { createFileRoute } from "@tanstack/react-router";
++// Makineye sistemden hukmedilmez; durum is emrinden gelir (uretimde / ilk parca bekliyor / olcum bekliyor / duraklatildi / bos).
++// Makine karti: cinsi ve olcum kurali, urettigi urun (sef "Urunu degistir" ile degistirir), su anki is,
++// bakim / ariza kayitlari (elle girilen), son is emirleri, son 7 gun kullanilabilirlik.
++import { createFileRoute, Link } from "@tanstack/react-router";
+ import { useState } from "react";
+-import { useQuery } from "@tanstack/react-query";
++import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
++import { Loader2, Pencil } from "lucide-react";
++import { toast } from "sonner";
+ import { PageHeader } from "@/components/iso/PageHeader";
+-import { BilgiKutulari, Bolum, Yukleniyor } from "@/components/iso/FormParcalari";
++import { Alan, BilgiKutulari, Bolum, PencereBasligi, Yukleniyor, girdi } from "@/components/iso/FormParcalari";
+ import { Tablo } from "@/components/iso/Islem";
+-import { api } from "@/lib/api";
+-import { durumAdi, sayi, tr } from "@/lib/sozluk";
++import { Button } from "@/components/ui/button";
++import { Dialog, DialogContent } from "@/components/ui/dialog";
++import { api, hataMesaji } from "@/lib/api";
++import { rolVar, useOturum } from "@/lib/oturum";
++import { useTanimlar } from "@/lib/tanimlar";
++import { OLCUM_KURALI, OLCUMU_YAPAN, durumAdi, sayi, tr } from "@/lib/sozluk";
+ import { cn } from "@/lib/utils";
+ 
+ export const Route = createFileRoute("/_panel/makineler")({ component: Makineler });
+ 
+ type MakineOzet = {
+-  id: string; kod: string; ad: string; tip: string; planX: number | null; planY: number | null;
++  id: string; kod: string; ad: string; tip: string; cinsAd: string; ciktiAdi: string; planX: number | null; planY: number | null;
++  makineUrunKod: string | null; makineUrunAd: string | null;
+   isEmriNo: string | null; isEmriDurumu: string | null; hedefMiktar: number | null; urunKod: string | null; urunAd: string | null;
+-  uretilen: number; bugunKarantina: number; durum: "CALISIYOR" | "ILK_PARCA" | "DURUYOR" | "BOS";
++  uretilen: number; bugunKarantina: number; durum: "CALISIYOR" | "ILK_PARCA" | "OLCUM" | "DURUYOR" | "BOS";
++  olcumBekleyenDk: number | null; olcumGecikti: boolean;
+ };
+ 
+ const RENK: Record<MakineOzet["durum"], string> = {
+   CALISIYOR: "bg-uygun text-white",
+   ILK_PARCA: "bg-dikkat text-white",
++  OLCUM: "bg-murekkep text-white",
+   DURUYOR: "bg-dikkat-acik text-dikkat border border-dikkat/40",
+   BOS: "bg-white text-tas-500 border border-tas-300",
+ };
+-const DURUM_ADI: Record<MakineOzet["durum"], string> = { CALISIYOR: "Üretimde", ILK_PARCA: "İlk parça bekliyor", DURUYOR: "Duraklatıldı", BOS: "Boş" };
++const DURUM_ADI: Record<MakineOzet["durum"], string> = {
++  CALISIYOR: "Üretimde", ILK_PARCA: "İlk parça bekliyor", OLCUM: "Ölçüm bekliyor (yeni makara)", DURUYOR: "Duraklatıldı", BOS: "Boş",
++};
+ 
+ function Makineler() {
+   const liste = useQuery({ queryKey: ["panel", "makineler"], queryFn: () => api<MakineOzet[]>("/panel/makineler"), refetchInterval: 20_000 });
+@@ -52,11 +64,12 @@ function Makineler() {
+                 key={m.kod}
+                 type="button"
+                 onClick={() => setSecili(m.kod)}
+-                title={`${m.kod} · ${DURUM_ADI[m.durum]}${m.isEmriNo ? ` · ${m.isEmriNo} · ${m.urunKod}` : ""}`}
++                title={`${m.kod} · ${m.cinsAd} · ${DURUM_ADI[m.durum]}${m.isEmriNo ? ` · ${m.isEmriNo} · ${m.urunKod}` : m.makineUrunKod ? ` · ${m.makineUrunKod}` : ""}${m.durum === "OLCUM" && m.olcumBekleyenDk !== null ? ` · ${sayi(m.olcumBekleyenDk, 0)} dk` : ""}`}
+                 style={{ left: `${m.planX}%`, top: `${m.planY}%` }}
+                 className={cn(
+                   "absolute flex h-[70px] w-[8%] min-w-[76px] -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-md px-1 text-xs font-bold leading-tight shadow-sm transition hover:scale-105",
+                   RENK[m.durum],
++                  m.olcumGecikti && "animate-pulse bg-unity ring-2 ring-unity ring-offset-1",
+                   secili === m.kod && "ring-2 ring-murekkep ring-offset-2",
+                 )}
+               >
+@@ -64,15 +77,26 @@ function Makineler() {
+                 {m.isEmriNo ? (
+                   <>
+                     <span className="max-w-full truncate text-[10px] font-semibold">{m.urunKod}</span>
+-                    <span className="text-[10px] font-medium opacity-80">{sayi(m.uretilen, 0)}/{sayi(m.hedefMiktar, 0)}</span>
++                    {m.durum === "OLCUM" ? (
++                      <span className="text-[10px] font-medium opacity-90">ölçüm {m.olcumBekleyenDk !== null ? `${sayi(m.olcumBekleyenDk, 0)} dk` : "bekliyor"}</span>
++                    ) : (
++                      <span className="text-[10px] font-medium opacity-80">{sayi(m.uretilen, 0)}/{sayi(m.hedefMiktar, 0)}</span>
++                    )}
+                   </>
+                 ) : (
+-                  <span className="text-[10px] font-medium opacity-80">boş</span>
++                  <span className="max-w-full truncate text-[10px] font-medium opacity-80">{m.makineUrunKod ? `boş · ${m.makineUrunKod}` : "boş"}</span>
+                 )}
+               </button>
+             ))}
+           </div>
+         )}
++        {(liste.data || []).some((m) => m.olcumGecikti) && (
++          <div className="rounded-lg border border-unity/30 bg-sorun-acik px-4 py-3 text-sm text-unity-koyu">
++            <b>Ölçüm gecikiyor:</b>{" "}
++            {(liste.data || []).filter((m) => m.olcumGecikti).map((m) => `${m.kod} (${sayi(m.olcumBekleyenDk, 0)} dk)`).join(", ")}. Yeni{" "}
++            makaranın ölçümü yapılmadan bir sonraki makara kapatılamaz. Kalite → bekleyen işler.
++          </div>
++        )}
+         {yersiz.length > 0 && (
+           <p className="text-xs text-tas-500">
+             Planda yeri olmayan makineler: {yersiz.map((m) => <button key={m.kod} className="mx-1 font-mono underline" onClick={() => setSecili(m.kod)}>{m.kod}</button>)} (Tanımlar → Makineler'de Plan X / Plan Y girin, 0–100).
+@@ -85,24 +109,51 @@ function Makineler() {
+ }
+ 
+ function MakineKarti({ kod }: { kod: string }) {
++  const oturum = useOturum();
++  const degistirebilir = rolVar(oturum, "SEF");
++  const [urunDegistir, setUrunDegistir] = useState(false);
+   const k = useQuery({ queryKey: ["panel", "makine", kod], queryFn: () => api<any>(`/panel/makineler/${kod}`), refetchInterval: 20_000 });
+   if (!k.data) return <Yukleniyor />;
+   const d = k.data;
+   const s7 = d.son7Gun;
++  const m = d.makine;
++  const kural = OLCUM_KURALI.find((x) => x[0] === m.olcumKurali)?.[1] || m.olcumKurali;
++  const kuralAyrinti = [
++    m.olcumKurali === "MAKARA" || m.olcumKurali === "IKISI" ? (m.olcumHerMakara > 1 ? `${m.olcumHerMakara} ${tr(m.ciktiAdi).toLocaleLowerCase("tr")} değişiminde bir` : `her ${tr(m.ciktiAdi).toLocaleLowerCase("tr")} değişiminde`) : null,
++    m.olcumKurali === "SURE" || m.olcumKurali === "IKISI" ? `en geç ${m.olcumAraligiDk} dk'da bir` : null,
++    m.olcumKurali !== "YOK" ? `ölçen: ${(OLCUMU_YAPAN.find((x) => x[0] === m.olcumuYapan)?.[1] || "").toLocaleLowerCase("tr")}` : null,
++    m.olcumKurali !== "YOK" && m.olcumUyariDk > 0 ? `${m.olcumUyariDk} dk'da ölçülmezse uyarı` : null,
++  ].filter(Boolean);
+   return (
+     <div className="grid gap-6 lg:grid-cols-[1.3fr_1fr]">
+       <div className="space-y-5">
+-        <Bolum baslik={<><span className="font-mono">{d.makine.kod}</span> · {tr(d.makine.ad)}</>} sag={<span className="text-xs text-tas-500">{d.makine.tip}</span>}>
++        <Bolum baslik={<><span className="font-mono">{m.kod}</span> · {tr(m.ad)}</>} sag={<span className="text-xs text-tas-500">{tr(m.cinsAd)}</span>}>
++          <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-tas-200 bg-tas-50 px-4 py-3 text-sm">
++            <div>
++              <div className="text-[11px] uppercase tracking-wider text-tas-400">Ürettiği ürün</div>
++              <b className="text-murekkep">{m.urunKod ? `${m.urunKod} ${tr(m.urunAd)}` : "Ürün atanmamış (iş emri açılamaz)"}</b>
++              <div className="mt-1 text-xs text-tas-500">
++                Makineden çıkan: <b>{tr(m.ciktiAdi)}</b> · kesilen parça: <b>{tr(m.parcaAdi)}</b> · proses ölçümü: <b>{kural}</b>
++                {kuralAyrinti.length > 0 && <> ({kuralAyrinti.join(", ")})</>}
++              </div>
++            </div>
++            {degistirebilir && (
++              <Button variant="outline" size="sm" onClick={() => setUrunDegistir(true)} className="gap-1.5" disabled={!!d.isEmri} title={d.isEmri ? "Makinede iş varken ürün değiştirilemez" : undefined}>
++                <Pencil className="h-3.5 w-3.5" /> Ürünü değiştir
++              </Button>
++            )}
++          </div>
+           <BilgiKutulari
+             kutular={[
+-              ["Şu anki iş", d.isEmri ? `${d.isEmri.no} (${durumAdi(d.isEmri.durum)})` : "—"],
+-              ["Ürün", d.isEmri ? `${d.isEmri.urunKod} ${tr(d.isEmri.urunAd)}` : "—"],
++              ["Şu anki iş", d.isEmri ? <Link to={"/tablo/uretim-emri" as any} search={{ ac: d.isEmri.no } as any} className="hover:text-unity">{`${d.isEmri.no} (${durumAdi(d.isEmri.durum)})`}</Link> : "—"],
++              ["İşin ürünü", d.isEmri ? `${d.isEmri.urunKod} ${tr(d.isEmri.urunAd)}` : "—"],
+               ["Üretilen / hedef", d.isEmri ? `${sayi(d.isEmri.uretilen, 0)} / ${sayi(d.isEmri.hedefMiktar, 0)}` : "—"],
+               ["7 gün kullanılabilirlik", s7.deger === null ? "–" : `%${sayi(s7.deger)}`],
+             ]}
+           />
+           <p className="mt-3 text-[11px] text-tas-400">
+             Son 7 gün: planlı {sayi(s7.planliDk, 0)} dk − planlı bakım {sayi(s7.planliDurusDk, 0)} dk − arıza {sayi(s7.plansizDurusDk, 0)} dk (bakım / arıza kayıtlarından).
++            Cins, adlar ve ölçüm kuralı Tanımlar → Makineler / Makine cinsleri'nden değişir.
+           </p>
+         </Bolum>
+         <Bolum baslik="Bakım ve arıza kayıtları">
+@@ -122,6 +173,62 @@ function MakineKarti({ kod }: { kod: string }) {
+           { baslik: "Durum", hucre: (r) => durumAdi(r.durum) },
+         ]} />
+       </Bolum>
++      {urunDegistir && <UrunDegistir makine={m} kapat={() => setUrunDegistir(false)} />}
+     </div>
+   );
+ }
++
++// Makinenin urununu degistir (sef / yonetici). Acilmis is emirleri kendi urunleriyle kalir.
++function UrunDegistir({ makine, kapat }: { makine: any; kapat: () => void }) {
++  const qc = useQueryClient();
++  const t = useTanimlar();
++  const [urunId, setUrunId] = useState("");
++  const [gerekce, setGerekce] = useState("");
++  const m = useMutation({
++    mutationFn: () => api<any>(`/tanimlar/makineler/${makine.kod}/urun`, { govde: { urunId, gerekce: gerekce.trim() } }),
++    onSuccess: (c) => {
++      toast.success(`${c.kod} artık ${c.yeniUrun} üretiyor.`);
++      if (c.eskiUrunlePlanlanan?.length) toast.warning(`Planlanmış ${c.eskiUrunlePlanlanan.join(", ")} eski ürünle (${c.eskiUrun}) duruyor. Gerekirse iptal edip yeniden açın.`);
++      qc.invalidateQueries();
++      kapat();
++    },
++    onError: (e) => toast.error(hataMesaji(e, "Ürün değiştirilemedi.")),
++  });
++  return (
++    <Dialog open onOpenChange={(o) => !o && !m.isPending && kapat()}>
++      <DialogContent className="max-w-lg p-0">
++        <PencereBasligi ust={`Makineler · ${makine.kod}`} baslik="Ürünü değiştir" aciklama="İş emirleri bu makinenin ürününü kullanır. Açılmış iş emirleri kendi ürünleriyle kalır; değişiklik kayda geçer." />
++        <form
++          onSubmit={(e) => {
++            e.preventDefault();
++            if (urunId && gerekce.trim().length >= 5) m.mutate();
++          }}
++          className="space-y-4 px-6 pb-6"
++        >
++          <Alan etiket="Yeni ürün">
++            <select className={girdi} value={urunId} onChange={(e) => setUrunId(e.target.value)}>
++              <option value="">Seçiniz</option>
++              {t.data?.urunler.filter((u) => u.id !== makine.urunId).map((u) => (
++                <option key={u.id} value={u.id}>
++                  {u.kod} — {tr(u.ad)}
++                </option>
++              ))}
++            </select>
++          </Alan>
++          <Alan etiket="Gerekçe" ipucu="En az 5 karakter; değişiklik izine yazılır">
++            <input className={girdi} value={gerekce} onChange={(e) => setGerekce(e.target.value)} placeholder="Ör. Spiral siparişi için" />
++          </Alan>
++          <div className="flex justify-end gap-2">
++            <Button type="button" variant="outline" onClick={kapat}>
++              Vazgeç
++            </Button>
++            <Button type="submit" disabled={!urunId || gerekce.trim().length < 5 || m.isPending} className="bg-unity font-semibold hover:bg-unity-koyu">
++              {m.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
++              Kaydet
++            </Button>
++          </div>
++        </form>
++      </DialogContent>
++    </Dialog>
++  );
++}
+diff --git a/frontend/src/routes/_panel.panel.tsx b/frontend/src/routes/_panel.panel.tsx
+index b78babd4..941a2029 100644
+--- a/frontend/src/routes/_panel.panel.tsx
++++ b/frontend/src/routes/_panel.panel.tsx
+@@ -23,6 +23,7 @@ type Ozet = {
+   kaliteBekleyen: number;
+   hammaddeKontrolBekleyen: number;
+   aktifIsEmri: number;
++  olcumBekleyen: number;
+   planlananIsEmri: number;
+   farkAciklamasiBekleyen: number;
+ };
+@@ -47,7 +48,7 @@ function GenelBakis() {
+ 
+   const kartlar = [
+     { etiket: "Bugün üretilen", deger: sayi(o?.bugunUretilen), birim: "m", ikon: Factory },
+-    { etiket: "Aktif iş emri", deger: sayi(o?.aktifIsEmri), alt: `${sayi(o?.planlananIsEmri)} planlandı`, ikon: Timer },
++    { etiket: "Aktif iş emri", deger: sayi(o?.aktifIsEmri), alt: `${sayi(o?.planlananIsEmri)} planlandı · ${sayi(o?.olcumBekleyen)} makara ölçümü bekliyor`, ikon: Timer, vurgu: !!o?.olcumBekleyen },
+     { etiket: "Kalite onayı bekleyen", deger: sayi(o?.kaliteBekleyen), ikon: ClipboardCheck, vurgu: !!o?.kaliteBekleyen },
+     { etiket: "Karantina kararı bekleyen", deger: sayi(o?.kararBekleyen), ikon: ShieldAlert, vurgu: !!o?.kararBekleyen },
+     { etiket: "Hammadde kontrolü bekleyen", deger: sayi(o?.hammaddeKontrolBekleyen), ikon: PackageSearch },
+@@ -92,6 +93,7 @@ function GenelBakis() {
+             </div>
+           ))}
+         </div>
++        <OlcumBekleyenler />
+         <Gorevlerim />
+         <SonOlaylar />
+       </div>
+@@ -132,6 +134,47 @@ function SonOlaylar() {
+   );
+ }
+ 
++// Makara degisti, yeni makaranin olcumu bekleniyor (makine cinsi kurali). Gecikenler kirmizi.
++function OlcumBekleyenler() {
++  const q = useQuery({
++    queryKey: ["kalite", "bekleyenler"],
++    queryFn: () => api<{ makaraOlcumu: { no: string; urunKod: string; makineKod: string; bekleyenDk: number | null; uyariDk: number; gecikti: boolean }[] }>("/kalite/bekleyenler"),
++    refetchInterval: 20_000,
++  });
++  const liste = q.data?.makaraOlcumu || [];
++  if (!liste.length) return null;
++  const geciken = liste.filter((x) => x.gecikti).length;
++  return (
++    <section className={geciken ? "overflow-hidden rounded-xl border-2 border-unity/60 bg-white" : "overflow-hidden rounded-xl border border-tas-200 bg-white"}>
++      <div className="flex items-center justify-between border-b border-tas-100 px-5 py-3">
++        <h2 className="flex items-center gap-2 font-display text-xl font-bold text-murekkep">
++          Makara ölçümü bekleyen makineler
++          <span className="rounded-full bg-unity px-2 text-sm font-bold text-white">{liste.length}</span>
++        </h2>
++        <span className="text-xs text-tas-400">{geciken ? `${geciken} tanesi süreyi aştı` : "Yeni makara takıldı; ölçüm uygun çıkmadan sonraki makara kapatılamaz"}</span>
++      </div>
++      <ul className="divide-y divide-tas-100">
++        {liste.map((x) => (
++          <li key={x.no}>
++            <Link to={"/tablo/uretim-emri" as any} search={{ ac: x.no } as any} className="group flex items-center gap-4 px-5 py-3 text-sm transition hover:bg-tas-50">
++              <span className="w-14 shrink-0 font-mono text-xs font-bold text-murekkep">{x.makineKod}</span>
++              <span className="min-w-0 flex-1">
++                <span className="font-mono text-xs font-semibold text-murekkep">{x.no}</span>
++                <span className="ml-2 text-tas-500">{x.urunKod}</span>
++              </span>
++              <span className={x.gecikti ? "text-xs font-bold text-unity" : "text-xs text-tas-500"}>
++                {x.bekleyenDk !== null ? `${x.bekleyenDk.toLocaleString("tr-TR")} dk` : "bekliyor"}
++                {x.gecikti ? ` (sınır ${x.uyariDk} dk)` : ""}
++              </span>
++              <ArrowRight className="h-4 w-4 text-tas-300 transition group-hover:translate-x-0.5 group-hover:text-unity" />
++            </Link>
++          </li>
++        ))}
++      </ul>
++    </section>
++  );
++}
++
+ // Bana atanmis, karar bekleyen onaylar (eski Genel Bakis'taki "Gorevlerim")
+ function Gorevlerim() {
+   const g = useQuery({
+diff --git a/frontend/src/routes/_panel.surec.tsx b/frontend/src/routes/_panel.surec.tsx
+index 01fe1fe8..96317c0c 100644
+--- a/frontend/src/routes/_panel.surec.tsx
++++ b/frontend/src/routes/_panel.surec.tsx
+@@ -53,13 +53,14 @@ const AKISLAR: Akis[] = [
+     adimlar: [
+       { rol: "Depo", ekran: "Hammadde Giriş (F-01)", yol: "/tablo/hammadde", dugme: "Yeni Kayıt", ne: "Gelen malzemeyi, tedarikçiyi, tedarikçinin parti numarasını ve her ambalajın kilosunu girer. Her ambalaja ayrı etiket çıkar; etiketleri ambalajlara yapıştırır.", durdurur: "Askıya alınmış tedarikçiden mal kabul edilemez.", kod: "TEDARIKCI_ASKIDA" },
+       { rol: "Kalite", ekran: "Genel Bakış → bana atanan onaylar", yol: "/panel", ne: "Malzemeyi kontrol eder: kabul, karantina ya da ret.", durdurur: "Malı kabul eden depocu kendi kaydını onaylayamaz (dört göz kuralı)." },
+-      { rol: "Üretim şefi", ekran: "Üretim Emri (F-02)", yol: "/tablo/uretim-emri", dugme: "Yeni Kayıt", ne: "Hangi makinede, hangi üründen, kaç metre üretileceğini girer ve onaylayacak kaliteciyi seçer. Sistem reçeteden ne kadar hammadde gerektiğini hemen hesaplar.", durdurur: "Ürünün reçetesi ve kontrol planı tanımlı değilse iş emri açılamaz.", kod: "URUN_KARTI_EKSIK" },
++      { rol: "Üretim şefi", ekran: "Üretim Emri (F-02)", yol: "/tablo/uretim-emri", dugme: "Yeni Kayıt", ne: "Makineyi seçer, kaç metre üretileceğini girer ve onaylayacak kaliteciyi seçer. Ürün seçilmez: makinenin kartından gelir (Tanımlar → Makineler). Sistem reçeteden ne kadar hammadde gerektiğini hemen hesaplar.", durdurur: "Makineye ürün atanmamışsa ya da ürünün reçetesi / kontrol planı eksikse iş emri açılamaz.", kod: "URUN_KARTI_EKSIK" },
+       { rol: "Kalite", ekran: "Genel Bakış → bana atanan onaylar", yol: "/panel", ne: "İş emrini onaylar.", durdurur: "Onaylanmamış iş emri başlatılamaz. Onaydan sonra miktar ya da makine değişirse onay sıfırlanır.", kod: "ONAY_BEKLIYOR" },
+       { rol: "Depo", ekran: "Depo İşlemleri → Depodan çekiş", yol: "/depo", ne: "Bobini depodan alıp hatta götürür ve hangi iş için çektiğini okutur. Bobinin bir kısmı alınırsa sistem bobini böler, alınan kısma yeni etiket çıkar.", durdurur: "Kalitenin kabul etmediği malzeme depodan çekilemez.", kod: "ONAYSIZ_MALZEME" },
+       { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emrini aç", yol: "/tablo/uretim-emri", dugme: "Başlat, sonra Hammadde okut", ne: "İşi başlatır, makineye taktığı bobinleri okutur.", durdurur: "Makinede başka bir iş çalışıyorsa ikinci iş başlatılamaz.", kod: "MAKINE_DOLU" },
+       { rol: "Kalite", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "İlk parça kontrolü", ne: "Makineden çıkan ilk ürünü kontrol planındaki değerlerle ölçer. Uygunsa seri üretim başlar; değilse ayar düzeltilip tekrar ölçülür. İlk parça sadece işin başında istenir.", durdurur: "Kalibrasyonu geçmiş aletle ölçüm girilemez.", kod: "KALIBRASYON_GECMIS" },
+-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Proses ölçümü / Karantinaya ayır", ne: "Üretim sürerken en geç 120 dakikada bir ölçüm girer. Sorunlu kısım çıkarsa keser, hata kodunu ve metresini yazıp karantina etiketi yapıştırır.", durdurur: "Ölçüm 120 dakikayı geçtiyse top kapatılamaz.", kod: "PROSES_OLCUM_GECIKTI" },
+-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Topu bitir", ne: "Biten topun metresini yazar; sistem topa lot numarası verir ve etiketini çıkarır.", durdurur: "Makinedeki hammadde sonradan karantinaya alındıysa top kapatılamaz.", kod: "HAMMADDE_ONAYSIZ" },
++      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Karantinaya ayır", ne: "Sorunlu kısım çıkarsa keser, hata kodunu ve metresini yazıp karantina etiketi yapıştırır. Makine cinsinde 'süreye göre' seçildiyse en geç o kadar dakikada bir proses ölçümü de girer.", durdurur: "Süreye göre ölçüm gecikmişse makara (top) kapatılamaz.", kod: "PROSES_OLCUM_GECIKTI" },
++      { rol: "Operatör", ekran: "Üretim Lot (F-03) ya da Üretim Emri (F-02)", yol: "/tablo/uretim-lot", dugme: "Makara bitti", ne: "Dolan makaranın (topun) metresini yazar; sistem lot numarası verir, etiketini çıkarır. Yeni makarayı takar.", durdurur: "Makinedeki hammadde sonradan karantinaya alındıysa makara kapatılamaz.", kod: "HAMMADDE_ONAYSIZ" },
++      { rol: "Kalite", ekran: "Kalite Kontrol (F-05) → bekleyen işler → Makara ölçümü", yol: "/tablo/kalite-kontrol", dugme: "Yeni makara ölçümü", ne: "Makine cinsinde 'makara değişiminde' seçildiyse iş kaliteye paslanır: kalite yeni makaranın başından ölçer. Uygunsa üretim sürer; sınır dışıysa iş durur, ayar düzeltilip yeniden ölçülür. Her makaranın ölçümü ayrıdır; ölçüm makaranın etiketine ve Ürün Hikâyesi'ne yazılır.", durdurur: "Yeni makara ölçülmeden bir sonraki makara kapatılamaz. Kalite belirlenen sürede ölçmezse makine kırmızı yanar.", kod: "MAKARA_OLCUMU_BEKLIYOR" },
+       { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "İşi bitir", ne: "Artan malzemeyi tartıp yazar, depoya geri gönderir. Sistem harcanan hammaddeyi reçeteyle karşılaştırır: fark %3'ü geçerse şeften açıklama ister." },
+       { rol: "Kalite", ekran: "Üretim Lot (F-03)", yol: "/tablo/uretim-lot", dugme: "Numune al", ne: "Topun kendisinden şahit numune alır ve numune dolabına koyar. Yıllar sonra şikâyet gelirse bu numuneye bakılır.", durdurur: "Numune alınmadan top kesilemez.", kod: "NUMUNE_YOK" },
+       { rol: "Operatör", ekran: "Üretim Lot (F-03)", yol: "/tablo/uretim-lot", dugme: "Kes ve etiket bas", ne: "Topu müşterinin istediği boylarda keser (örneğin 100'er metre). Her parça aynı lotun -01, -02 diye numaralanan bir parçası olur.", durdurur: "Parçaların toplamı topu aşamaz; ölçüm sınır dışıysa top kesilmez, karantinaya gider.", kod: "KESIM_FAZLA" },
+@@ -107,10 +108,10 @@ const AKISLAR: Akis[] = [
+     demo: "proses",
+     demoAciklama: "Ölçü kaçtığı için kendiliğinden duran iş",
+     adimlar: [
+-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Proses ölçümü", ne: "Ölçümü girer; bir değer sınır dışı (örneğin dış çap 10,5 mm, sınır 10,3)." },
++      { rol: "Kalite", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Yeni makara ölçümü / Proses ölçümü", ne: "Ölçümü girer; bir değer sınır dışı (örneğin dış çap 10,5 mm, sınır 10,3). Makara kuralında ölçümü makine cinsinde seçilen kişi (yalnızca kalite ya da kalite veya operatör) yapar." },
+       { rol: "Sistem", ne: "İş emri kendiliğinden duraklatılır. Son uygun ölçümden bu yana üretilenler şüpheli olarak bildirilir." },
+       { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Karantinaya ayır", ne: "Şüpheli kısmı keser ve karantinaya ayırır." },
+-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Devam et, sonra Proses ölçümü", ne: "Ayarı düzeltir, işi sürdürür ve yeni bir ölçüm yapar.", durdurur: "Uygun bir ölçüm girilmeden top kapatılamaz.", kod: "PROSES_UYGUN_DEGIL" },
++      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Devam et", ne: "Ayarı düzeltir ve işi sürdürür. Makara kuralında iş yeniden kaliteye paslanır ve kalite tekrar ölçer; süre kuralında operatör yeni bir proses ölçümü yapar.", durdurur: "Uygun bir ölçüm girilmeden makara (top) kapatılamaz.", kod: "PROSES_UYGUN_DEGIL" },
+     ],
+   },
+   {
+diff --git a/frontend/src/routes/_panel.tanimlar.tsx b/frontend/src/routes/_panel.tanimlar.tsx
+index c33922b2..a2f4c531 100644
+--- a/frontend/src/routes/_panel.tanimlar.tsx
++++ b/frontend/src/routes/_panel.tanimlar.tsx
+@@ -1,4 +1,6 @@
+-// Tanimlar: makine, malzeme, tedarikci, musteri, urun, recete, kontrol plani, hata kodu, depo yeri, kullanici.
++// Tanimlar: makine cinsi, makine, malzeme, tedarikci, musteri, urun, recete, kontrol plani, hata kodu, depo yeri, kullanici.
++// Makine karti merkezdir: cinsi (olcum kurali), urettigi urun, makineden cikanin ve kesilen parcanin adi buradan secilir;
++// is emri ve uretim ekranlari bu bilgileri buradan alir, bir daha sormaz.
+ // HICBIR TANIM SILINMEZ. Yonetici "Pasife al" der: secim listelerinden duser, eski kayitlarda gorunmeye devam eder.
+ // Her degisiklik kim/ne zaman/gerekce ile degisiklik izine yazilir. Degistirme yetkisi yalnizca yoneticide.
+ import { createFileRoute } from "@tanstack/react-router";
+@@ -14,7 +16,7 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
+ import { Textarea } from "@/components/ui/textarea";
+ import { api, hataMesaji } from "@/lib/api";
+ import { ROL_ADLARI, rolVar, useOturum, type Rol } from "@/lib/oturum";
+-import { sayi, tarihSaat, tr } from "@/lib/sozluk";
++import { OLCUM_KURALI, OLCUMU_YAPAN, sayi, tarihSaat, tr } from "@/lib/sozluk";
+ import { cn } from "@/lib/utils";
+ 
+ export const Route = createFileRoute("/_panel/tanimlar")({ component: TanimlarSayfasi });
+@@ -24,20 +26,35 @@ type AlanTanimi = {
+   etiket: string;
+   tip?: "metin" | "kod" | "sayi" | "secim" | "baglanti";
+   secenekler?: [string, string][];
+-  baglanti?: string; // baglanti listesi: "urunler" | "malzemeler"
++  baglanti?: string; // baglanti listesi: "urunler" | "malzemeler" | "makine-cinsleri"
+   zorunlu?: boolean;
++  ipucu?: string;
+   kilitli?: boolean; // duzenlerken degismez (barkod/kod butunlugu)
+ };
+ type Tur = { id: string; ad: string; tekil: string; alanlar: AlanTanimi[]; aktifYok?: boolean; aciklama?: string };
+ 
+-const MAKINE_TIPI: [string, string][] = [["ORGU", "Örgü"], ["EKSTRUZYON", "Ekstrüzyon"], ["METRAJ", "Metraj"], ["MASURA", "Masura"], ["DIGER", "Diğer"]];
+ const ASAMA: [string, string][] = [["ILK_PARCA", "İlk parça"], ["PROSES", "Proses"], ["METRAJ", "Metraj"], ["SON_KONTROL", "Son kontrol"]];
+ 
+ const TURLER: Tur[] = [
+-  { id: "makineler", ad: "Makineler", tekil: "makine", alanlar: [
++  { id: "makine-cinsleri", ad: "Makine cinsleri", tekil: "makine cinsi",
++    aciklama: "Örgü, ekstrüder, bobinoz… Proses ölçümünün ne zaman ve kim tarafından yapılacağı cinse göre belirlenir.", alanlar: [
+     { ad: "kod", etiket: "Kod", tip: "kod", zorunlu: true, kilitli: true },
+     { ad: "ad", etiket: "Ad", zorunlu: true },
+-    { ad: "tip", etiket: "Tip", tip: "secim", secenekler: MAKINE_TIPI, zorunlu: true },
++    { ad: "olcumKurali", etiket: "Proses ölçümü ne zaman", tip: "secim", secenekler: OLCUM_KURALI, zorunlu: true,
++      ipucu: "Makara değişiminde: makara dolup yenisi takılınca iş kaliteye paslanır; ölçüm uygun çıkmadan sonraki makara kapatılamaz." },
++    { ad: "olcumHerMakara", etiket: "Kaç makarada bir", tip: "sayi", ipucu: "Boş bırakılırsa 1 (her makarada)" },
++    { ad: "olcumAraligiDk", etiket: "En geç kaç dakikada bir", tip: "sayi", ipucu: "Süreye göre ve İkisi birden için zorunlu" },
++    { ad: "olcumUyariDk", etiket: "Ölçüm bekleme uyarısı (dk)", tip: "sayi", ipucu: "Kalite bu süre içinde ölçmezse kırmızı uyarı. Boş: 15, 0: uyarı yok" },
++    { ad: "olcumuYapan", etiket: "İlk parça ve makara ölçümünü kim yapar", tip: "secim", secenekler: OLCUMU_YAPAN, zorunlu: true },
++  ] },
++  { id: "makineler", ad: "Makineler", tekil: "makine",
++    aciklama: "Makine kartı: cinsi, ürettiği ürün ve adlandırma. İş emrinde ürün seçilmez, buradan gelir.", alanlar: [
++    { ad: "kod", etiket: "Kod", tip: "kod", zorunlu: true, kilitli: true },
++    { ad: "ad", etiket: "Ad", zorunlu: true },
++    { ad: "cinsiId", etiket: "Cinsi", tip: "baglanti", baglanti: "makine-cinsleri", zorunlu: true, ipucu: "Ölçüm kuralı cinsten gelir (Tanımlar → Makine cinsleri)" },
++    { ad: "urunId", etiket: "Ürettiği ürün", tip: "baglanti", baglanti: "urunler", ipucu: "Üretim yapmayan makinede boş kalabilir. Makinede iş varken değiştirilemez." },
++    { ad: "ciktiAdi", etiket: "Makineden çıkanın adı", ipucu: "Top, Makara, Bobin… Boş: Top" },
++    { ad: "parcaAdi", etiket: "Kesilen parçanın adı", ipucu: "Makara, Kangal, Paket… Boş: Makara" },
+     { ad: "planX", etiket: "Plan X (0-100)", tip: "sayi" },
+     { ad: "planY", etiket: "Plan Y (0-100)", tip: "sayi" },
+   ] },
+@@ -94,7 +111,7 @@ type Satir = Record<string, any> & { id: string; aktif?: boolean };
+ function TanimlarSayfasi() {
+   const oturum = useOturum();
+   const yonetici = rolVar(oturum, "ADMIN");
+-  const [secili, setSecili] = useState("makineler");
++  const [secili, setSecili] = useState("makine-cinsleri");
+ 
+   const sekmeler = [
+     ...TURLER.map((t) => ({ id: t.id, ad: t.ad })),
+@@ -151,12 +168,14 @@ function TanimTablosu({ tur, yonetici }: { tur: Tur; yonetici: boolean }) {
+   const liste = useListe(tur.id);
+   const urunler = useListe("urunler");
+   const malzemeler = useListe("malzemeler");
++  const cinsler = useListe("makine-cinsleri");
++  const listeler: Record<string, Satir[] | undefined> = { urunler: urunler.data, malzemeler: malzemeler.data, "makine-cinsleri": cinsler.data };
+   const [q, setQ] = useState("");
+   const [duzenle, setDuzenle] = useState<Satir | "yeni" | null>(null);
+   const [pasif, setPasif] = useState<Satir | null>(null);
+ 
+   const ad = (baglanti: string, id: string) => {
+-    const l = baglanti === "urunler" ? urunler.data : malzemeler.data;
++    const l = listeler[baglanti];
+     const x = l?.find((y) => y.id === id);
+     return x ? `${x.kod} ${tr(x.ad)}` : "—";
+   };
+@@ -174,7 +193,7 @@ function TanimTablosu({ tur, yonetici }: { tur: Tur; yonetici: boolean }) {
+     return (liste.data || [])
+       .filter((r) => !ql || tur.alanlar.map((a) => goster(a, r)).join(" ").toLocaleLowerCase("tr").includes(ql))
+       .sort((a, b) => Number(b.aktif !== false) - Number(a.aktif !== false));
+-  }, [liste.data, q, urunler.data, malzemeler.data]);
++  }, [liste.data, q, urunler.data, malzemeler.data, cinsler.data]);
+ 
+   const pasifSayisi = (liste.data || []).filter((r) => r.aktif === false).length;
+ 
+@@ -282,7 +301,7 @@ function TanimTablosu({ tur, yonetici }: { tur: Tur; yonetici: boolean }) {
+           </tbody>
+         </table>
+       </div>
+-      {duzenle && <TanimPenceresi tur={tur} satir={duzenle === "yeni" ? null : duzenle} kapat={() => setDuzenle(null)} urunler={urunler.data} malzemeler={malzemeler.data} />}
++      {duzenle && <TanimPenceresi tur={tur} satir={duzenle === "yeni" ? null : duzenle} kapat={() => setDuzenle(null)} listeler={listeler} />}
+       {pasif && (
+         <PasifPenceresi
+           baslik={`${tur.alanlar.map((a) => goster(a, pasif)).slice(0, 2).join(" · ")}`}
+@@ -295,12 +314,11 @@ function TanimTablosu({ tur, yonetici }: { tur: Tur; yonetici: boolean }) {
+   );
+ }
+ 
+-function TanimPenceresi({ tur, satir, kapat, urunler, malzemeler }: {
++function TanimPenceresi({ tur, satir, kapat, listeler }: {
+   tur: Tur;
+   satir: Satir | null;
+   kapat: () => void;
+-  urunler?: Satir[];
+-  malzemeler?: Satir[];
++  listeler: Record<string, Satir[] | undefined>;
+ }) {
+   const qc = useQueryClient();
+   const [v, setV] = useState<Record<string, string>>(() =>
+@@ -350,7 +368,7 @@ function TanimPenceresi({ tur, satir, kapat, urunler, malzemeler }: {
+             const kilitli = !!satir && a.kilitli;
+             const ortak = { value: v[a.ad], disabled: kilitli, onChange: (e: any) => setV({ ...v, [a.ad]: e.target.value }), className: girdi };
+             return (
+-              <Alan key={a.ad} etiket={`${a.etiket}${a.zorunlu ? "" : " (isteğe bağlı)"}`} ipucu={a.tip === "kod" && !kilitli ? "Büyük harf, rakam ve tire; Türkçe karakter yok" : undefined}>
++              <Alan key={a.ad} etiket={`${a.etiket}${a.zorunlu ? "" : " (isteğe bağlı)"}`} ipucu={a.tip === "kod" && !kilitli ? "Büyük harf, rakam ve tire; Türkçe karakter yok" : a.ipucu}>
+                 {a.tip === "secim" ? (
+                   <select {...ortak}>
+                     <option value="">Seçiniz</option>
+@@ -363,7 +381,7 @@ function TanimPenceresi({ tur, satir, kapat, urunler, malzemeler }: {
+                 ) : a.tip === "baglanti" ? (
+                   <select {...ortak}>
+                     <option value="">Seçiniz</option>
+-                    {(a.baglanti === "urunler" ? urunler : malzemeler)
++                    {listeler[a.baglanti!]
+                       ?.filter((x) => x.aktif !== false || x.id === v[a.ad])
+                       .map((x) => (
+                         <option key={x.id} value={x.id}>
+@@ -614,14 +632,12 @@ const AYAR_SAYI: [string, string, string][] = [
+   ["dengeToleransiYuzde", "İş emri miktar dengesi toleransı (%)", "Aşılırsa iş emri 'fark açıklaması bekliyor' olur"],
+   ["kesimToleransiYuzde", "Kesim ölçüm toleransı (%)", "Parçalar topu bu kadar aşabilir (ölçüm farkı)"],
+   ["numuneSaklamaYil", "Şahit numune saklama (yıl)", "İmha tarihi = alınma + bu süre"],
+-  ["prosesOlcumAraligiDk", "Proses ölçüm aralığı (dk)", "Geçerse top kapatılamaz; 0 = kontrol yok"],
+ ];
+ const AYAR_BOOL: [string, string][] = [
+   ["isEmriOnayZorunlu", "Onaylanmamış iş emri başlatılamaz"],
+   ["sevkiyatOnayZorunlu", "Onaylanmamış sevkiyat sevk edilemez"],
+   ["numuneZorunlu", "Şahit numune alınmadan top kesilemez"],
+   ["olcumAletiZorunlu", "Her ölçümde kalibrasyonu geçerli alet seçilmeli"],
+-  ["ilkParcaOperatorOnaylayabilir", "Operatör ilk parça onayı verebilir"],
+ ];
+ const KPI_AD: [string, string][] = [
+   ["ilkParcaIlkSeferde", "İlk parça ilk seferde ≥ %"],
+@@ -666,6 +682,10 @@ function FirmaAyarFormu({ ayar }: { ayar: Record<string, any> }) {
+   });
+   return (
+     <div className="space-y-5">
++      <p className="rounded-lg border border-tas-200 bg-tas-50 px-4 py-2.5 text-xs text-tas-600">
++        Proses ölçümünün ne zaman yapılacağı (makara değişiminde / süreye göre) ve ilk parça ile makara ölçümünü kimin yapacağı artık
++        <b className="text-murekkep"> Tanımlar → Makine cinsleri</b>'nde, her makine cinsi için ayrı ayrı belirlenir.
++      </p>
+       <Bolum baslik="Kurallar">
+         <div className="space-y-2">
+           {AYAR_BOOL.map(([k, ad]) => (
+diff --git a/frontend/src/routes/_panel.uretim-emri.tsx b/frontend/src/routes/_panel.uretim-emri.tsx
+index da88b0d4..adb13ba7 100644
+--- a/frontend/src/routes/_panel.uretim-emri.tsx
++++ b/frontend/src/routes/_panel.uretim-emri.tsx
+@@ -1,6 +1,9 @@
+ // F-02 Uretim Emri: sef is emrini acar ve onaya gonderir. Onaylanan is emri uretime alinir.
+ // Uretimin tum adimlari bu sayfadan yapilir (makine basi ekrani gelene kadar):
+-// hammadde okutma -> ilk parca -> karantinaya ayirma -> top bitirme -> isi bitirme (miktar dengesi).
++// hammadde okutma -> ilk parca -> karantinaya ayirma -> top (makara) bitirme -> isi bitirme (miktar dengesi).
++// Urun is emrinde secilmez: makinenin kartindan gelir (Tanimlar -> Makineler).
++// Makara kurali (makine cinsi): makara bitince is "Olcum bekliyor" olur ve kaliteye paslanir; yeni makaranin
++// basindan olcum uygun cikmadan sonraki makara kapatilamaz. Makineden cikanin adi (Top / Makara / Bobin) makineden gelir.
+ // Kayit silinmez; yalnizca baslamamis is emri gerekceyle iptal edilir.
+ import { createFileRoute } from "@tanstack/react-router";
+ import { useEffect, useMemo, useRef, useState } from "react";
+@@ -23,7 +26,7 @@ import { useTanimlar } from "@/lib/tanimlar";
+ import { api, hataMesaji } from "@/lib/api";
+ import { rolVar, useOturum } from "@/lib/oturum";
+ import { useKisiler, type OnayDurum } from "@/lib/onay";
+-import { durumAdi, sayi, tarihSaat, tr } from "@/lib/sozluk";
++import { cogul, durumAdi, sayi, tarihSaat, tr } from "@/lib/sozluk";
+ import { useAletler } from "@/lib/kys";
+ import { barkodAyikla } from "@/components/izle/BarkodArama";
+ import { cn } from "@/lib/utils";
+@@ -33,7 +36,7 @@ export const Route = createFileRoute("/_panel/uretim-emri")({ component: UretimE
+ type IsEmriSatiri = {
+   no: string; durum: string; hedefMiktar: number; planlananTarih: string | null; siparisNo: string | null; aciklama: string | null;
+   baslangic: string | null; bitis: string | null; olusturmaZamani: string;
+-  urunKod: string; urunAd: string; olcuBirimi: string; makineKod: string; musteri: string | null;
++  urunKod: string; urunAd: string; olcuBirimi: string; makineKod: string; ciktiAdi: string | null; musteri: string | null;
+   uretilen: number; karantina: number; olusturanAd: string | null;
+   iptalEdenAd: string | null; iptalZamani: string | null; iptalGerekcesi: string | null;
+   onayId: string | null; onayDurum: OnayDurum | null; onayAtananId: string | null; onayAtananAd: string | null;
+@@ -44,6 +47,7 @@ const DURUM_RENGI: Record<string, string> = {
+   PLANLANDI: "bg-tas-100 text-tas-600",
+   ILK_PARCA_BEKLIYOR: "bg-dikkat-acik text-dikkat",
+   URETIMDE: "bg-uygun-acik text-uygun",
++  OLCUM_BEKLIYOR: "bg-murekkep text-white",
+   DURAKLATILDI: "bg-dikkat-acik text-dikkat",
+   TAMAMLANDI: "bg-murekkep text-white",
+   TAMAMLANDI_FARK: "bg-sorun-acik text-unity-koyu",
+@@ -129,8 +133,12 @@ function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string)
+   const qc = useQueryClient();
+   const t = useTanimlar();
+   const kisiler = useKisiler(undefined, "IS_EMRI");
+-  const [f, setF] = useState({ urunId: "", makineId: "", hedefMiktar: "", planlananTarih: new Date().toISOString().slice(0, 10), musteriId: "", siparisNo: "", aciklama: "", atananId: "" });
+-  const urun = t.data?.urunler.find((u) => u.id === f.urunId);
++  const [f, setF] = useState({ makineId: "", hedefMiktar: "", planlananTarih: new Date().toISOString().slice(0, 10), musteriId: "", siparisNo: "", aciklama: "", atananId: "" });
++  // Urun makinenin kartindan gelir; urunu atanmamis makineler listede gorunmez
++  const makineler = (t.data?.makineler || []).filter((x) => x.urunId);
++  const urunsuz = (t.data?.makineler || []).filter((x) => !x.urunId);
++  const makine = makineler.find((x) => x.id === f.makineId);
++  const urun = t.data?.urunler.find((u) => u.id === makine?.urunId);
+   const m = useMutation({
+     mutationFn: () =>
+       api<{ isEmri: { no: string }; hammaddeIhtiyaci: { kod: string; ad: string; ihtiyacKg: number }[] }>("/is-emirleri", {
+@@ -145,7 +153,7 @@ function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string)
+     },
+     onError: (e) => toast.error(hataMesaji(e, "İş emri açılamadı.")),
+   });
+-  const eksik = !f.urunId || !f.makineId || !(Number(f.hedefMiktar.replace(",", ".")) > 0) || !f.atananId;
++  const eksik = !f.makineId || !(Number(f.hedefMiktar.replace(",", ".")) > 0) || !f.atananId;
+   return (
+     <Dialog open onOpenChange={(o) => !o && !m.isPending && kapat()}>
+       <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto p-0">
+@@ -157,28 +165,22 @@ function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string)
+           }}
+           className="grid gap-4 px-6 pb-6 sm:grid-cols-2"
+         >
+-          <Alan etiket="Ürün">
+-            <select className={girdi} value={f.urunId} onChange={(e) => setF({ ...f, urunId: e.target.value })}>
+-              <option value="">Seçiniz</option>
+-              {t.data?.urunler.map((u) => (
+-                <option key={u.id} value={u.id}>
+-                  {u.kod} — {tr(u.ad)}
+-                </option>
+-              ))}
+-            </select>
+-          </Alan>
+-          <Alan etiket="Makine">
++          <Alan etiket="Makine" ipucu={urunsuz.length ? `Ürünü atanmamış makineler listede yok: ${urunsuz.map((x) => x.kod).join(", ")}` : undefined}>
+             <select className={girdi} value={f.makineId} onChange={(e) => setF({ ...f, makineId: e.target.value })}>
+               <option value="">Seçiniz</option>
+-              {t.data?.makineler
+-                .filter((x) => x.tip !== "METRAJ")
+-                .map((x) => (
++              {makineler.map((x) => {
++                const u = t.data?.urunler.find((y) => y.id === x.urunId);
++                return (
+                   <option key={x.id} value={x.id}>
+-                    {x.kod} — {tr(x.ad)}
++                    {x.kod} — {tr(x.ad)}{u ? ` · ${u.kod}` : ""}
+                   </option>
+-                ))}
++                );
++              })}
+             </select>
+           </Alan>
++          <Alan etiket="Ürün (makineden gelir)" ipucu="Değiştirmek için: Makineler ekranı → Ürünü değiştir">
++            <div className={cn(girdi, "flex items-center bg-tas-50 text-tas-600")}>{urun ? `${urun.kod} — ${tr(urun.ad)}` : "Önce makineyi seçin"}</div>
++          </Alan>
+           <Alan etiket={`Planlanan miktar (${urun?.olcuBirimi || "m"})`}>
+             <input className={girdi} inputMode="decimal" value={f.hedefMiktar} onChange={(e) => setF({ ...f, hedefMiktar: e.target.value })} />
+           </Alan>
+@@ -224,12 +226,17 @@ function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string)
+ // ---------------------------------------------------------------------------------
+ type Ayrinti = {
+   isEmri: { no: string; durum: string; hedefMiktar: number; urunKod: string; urunAd: string; urunBirimi: string; makineKod: string; baslangic: string | null; bitis: string | null; denge: any };
+-  prosesDurumu: { planVar: boolean; aralikDk: number; sonOlcum: string | null; gecenDk: number | null; gecikti: boolean; duzeltmeBekliyor: boolean };
++  makine: { kod: string; ad: string; cinsAd: string; ciktiAdi: string; parcaAdi: string; olcumKurali: string; olcumHerMakara: number; olcumAraligiDk: number | null; olcumUyariDk: number; olcumuYapan: string };
++  prosesDurumu: {
++    planVar: boolean; kural: string; aralikDk: number | null; herMakara: number; uyariDk: number; sonOlcum: string | null; gecenDk: number | null;
++    gecikti: boolean; duzeltmeBekliyor: boolean; olcumsuzMakara: number; makaraOlcumuGerekli: boolean;
++    beklemeBaslangic: string | null; bekleyenDk: number | null; beklemeGecikti: boolean;
++  };
+   sayaclar: { uretilen: number; karantina: number; karantinaSayisi: number; topSayisi: number };
+   baglamalar: { id: number; barkod: string; lotNo: string; malzemeKod: string; baglamaMiktari: number; guncelMiktar: number; olcuBirimi: string; baglamaZamani: string; cikarmaZamani: string | null; tuketilen: number | null }[];
+-  toplar: { barkod: string; ilkMiktar: number; durum: string; olusturmaZamani: string }[];
++  toplar: { barkod: string; ilkMiktar: number; durum: string; ek: any; olusturmaZamani: string }[];
+   karantinalar: { barkod: string; ilkMiktar: number; olcuBirimi: string; durum: string; ek: any; olusturmaZamani: string }[];
+-  olcumler: { id: number; asama: string; karakteristik: string; deger: number; sonuc: string; denemeNo: number; zaman: string; altSinir: number | null; ustSinir: number | null; olcuBirimi: string | null }[];
++  olcumler: { id: number; asama: string; karakteristik: string; deger: number; sonuc: string; denemeNo: number; zaman: string; altSinir: number | null; ustSinir: number | null; olcuBirimi: string | null; kullaniciId: string | null }[];
+   karakteristikler: { id: string; asama: string; ad: string; nominal: number | null; altSinir: number | null; ustSinir: number | null; olcuBirimi: string | null }[];
+ };
+ 
+@@ -246,10 +253,12 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
+   const uretici = rolVar(oturum, "OPERATOR", "SEF");
+   const kalite = rolVar(oturum, "KALITE");
+   const sef = rolVar(oturum, "SEF");
+-  const tanim = useTanimlar();
+-  // Ilk parca onayini kalite verir; firma ayarinda izin verildiyse operator de verebilir
+-  const ilkParcaYetkili = kalite || (rolVar(oturum, "OPERATOR") && !!(tanim.data as any)?.firma?.ayarlar?.ilkParcaOperatorOnaylayabilir);
+   const d = a.data;
++  // Ilk parca ve makara olcumunu kim yapar: makine cinsinde belirlenir (yalnizca kalite / kalite veya operator)
++  const olcumYetkili = kalite || (uretici && d?.makine?.olcumuYapan === "IKISI");
++  const ilkParcaYetkili = kalite || (rolVar(oturum, "OPERATOR") && d?.makine?.olcumuYapan === "IKISI");
++  const ad = d?.makine?.ciktiAdi || satir?.ciktiAdi || "Top";
++  const adK = ad.toLocaleLowerCase("tr");
+   const durum = d?.isEmri.durum || satir?.durum || "";
+   const onay = satir ? onayOzeti(satir) : null;
+   const onayBekliyor = !!onay && onay.durum !== "ONAYLANDI";
+@@ -260,6 +269,9 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
+       if (c?.durum === "URETIMDE") {
+         toast.success(`${no} devam ediyor.`);
+         setIslem(null);
++      } else if (c?.durum === "OLCUM_BEKLIYOR") {
++        toast.info(`${no}: yeni ${adK} ölçümü bekleniyor. İş kaliteye paslandı; ölçüm uygun çıkınca üretim sürer.`);
++        setIslem(null);
+       } else {
+         toast.success(`${no} başlatıldı. Hammaddeleri okutun; kalite ilk parça onayını verecek.`);
+         setIslem("bagla");
+@@ -281,7 +293,7 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
+       </Button>
+     );
+ 
+-  const calisiyor = ["ILK_PARCA_BEKLIYOR", "URETIMDE", "DURAKLATILDI"].includes(durum);
++  const calisiyor = ["ILK_PARCA_BEKLIYOR", "URETIMDE", "OLCUM_BEKLIYOR", "DURAKLATILDI"].includes(durum);
+ 
+   return (
+     <Dialog open onOpenChange={(o) => !o && kapat()}>
+@@ -307,11 +319,12 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
+           )}
+           {calisiyor && dugme("bagla", "Hammadde okut", ScanBarcode, uretici)}
+           {durum === "ILK_PARCA_BEKLIYOR" && dugme("ilk", "İlk parça kontrolü", Ruler, ilkParcaYetkili, true)}
++          {durum === "OLCUM_BEKLIYOR" && dugme("proses", `Yeni ${adK} ölçümü`, Ruler, olcumYetkili, true)}
+           {durum === "URETIMDE" && d?.prosesDurumu.planVar && dugme("proses", "Proses ölçümü", Activity, uretici || kalite, !!(d?.prosesDurumu.gecikti || d?.prosesDurumu.duzeltmeBekliyor))}
+           {calisiyor && dugme("karantina", "Karantinaya ayır", ShieldAlert, rolVar(oturum, "OPERATOR", "SEF", "KALITE"))}
+-          {durum === "URETIMDE" && dugme("top", "Topu bitir", Flag, uretici, true)}
+-          {["URETIMDE", "ILK_PARCA_BEKLIYOR"].includes(durum) && dugme("duraklat", "Duraklat", Pause, uretici)}
+-          {["URETIMDE", "DURAKLATILDI"].includes(durum) && dugme("bitir", "İşi bitir", CheckCircle2, uretici)}
++          {durum === "URETIMDE" && dugme("top", `${ad} bitti`, Flag, uretici, true)}
++          {["URETIMDE", "ILK_PARCA_BEKLIYOR", "OLCUM_BEKLIYOR"].includes(durum) && dugme("duraklat", "Duraklat", Pause, uretici)}
++          {["URETIMDE", "OLCUM_BEKLIYOR", "DURAKLATILDI"].includes(durum) && dugme("bitir", "İşi bitir", CheckCircle2, uretici)}
+           {durum === "TAMAMLANDI_FARK" && dugme("fark", "Farkı açıkla", AlertTriangle, sef, true)}
+           {durum === "PLANLANDI" && iptalEt && (
+             <Button variant="outline" onClick={() => iptalEt(no)} className="gap-1.5 text-unity">
+@@ -341,14 +354,26 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
+                   İlk parça onayı bekleniyor. Hammaddeleri okutun; kalite ilk parçayı ölçüp onaylayınca üretim başlar.
+                 </div>
+               )}
++              {durum === "OLCUM_BEKLIYOR" && (
++                <div className={cn("rounded-lg border px-4 py-3 text-sm", d.prosesDurumu.beklemeGecikti ? "border-unity/40 bg-sorun-acik text-unity-koyu" : "border-murekkep/20 bg-tas-100 text-murekkep")}>
++                  <b>{ad} değişti: yeni {adK} ölçümü bekleniyor.</b>{" "}
++                  {d.makine.olcumuYapan === "KALITE" ? `İş kaliteye paslandı; kalite yeni ${adK} başından ölçüm alacak.` : `Kalite ya da operatör yeni ${adK} başından ölçüm alacak.`}{" "}
++                  Ölçüm uygun çıkmadan bir sonraki {adK} kapatılamaz.
++                  {d.prosesDurumu.bekleyenDk !== null && (
++                    <span className="mt-1 block text-xs">
++                      {sayi(d.prosesDurumu.bekleyenDk, 0)} dakikadır bekliyor{d.prosesDurumu.beklemeGecikti ? ` — ${d.prosesDurumu.uyariDk} dk sınırı aşıldı!` : d.prosesDurumu.uyariDk ? ` (uyarı ${d.prosesDurumu.uyariDk} dk'da)` : ""}.
++                    </span>
++                  )}
++                </div>
++              )}
+               {durum === "URETIMDE" && d.prosesDurumu.duzeltmeBekliyor && (
+                 <div className="rounded-lg border border-unity/30 bg-sorun-acik px-4 py-3 text-sm text-unity-koyu">
+-                  Son proses ölçümü uygun değildi. Ayarı düzeltip yeni bir proses ölçümü yapın; uygun çıkmadan top bitirilemez.
++                  Son proses ölçümü uygun değildi. Ayarı düzeltip yeni bir proses ölçümü yapın; uygun çıkmadan {adK} bitirilemez.
+                 </div>
+               )}
+               {durum === "URETIMDE" && d.prosesDurumu.gecikti && (
+                 <div className="rounded-lg border border-unity/30 bg-sorun-acik px-4 py-3 text-sm text-unity-koyu">
+-                  Periyodik proses ölçümü gecikti: son uygun ölçüm {sayi(d.prosesDurumu.gecenDk, 0)} dk önce (aralık {d.prosesDurumu.aralikDk} dk). Ölçüm yapılmadan top bitirilemez.
++                  Periyodik proses ölçümü gecikti: son uygun ölçüm {sayi(d.prosesDurumu.gecenDk, 0)} dk önce (aralık {d.prosesDurumu.aralikDk} dk). Ölçüm yapılmadan {adK} bitirilemez.
+                 </div>
+               )}
+               {durum === "DURAKLATILDI" && (
+@@ -374,9 +399,9 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
+               <BilgiKutulari
+                 kutular={[
+                   ["Hedef", `${sayi(d.isEmri.hedefMiktar)} ${d.isEmri.urunBirimi}`],
+-                  ["Üretilen (top)", `${sayi(d.sayaclar.uretilen)} ${d.isEmri.urunBirimi}`],
++                  [`Üretilen (${adK})`, `${sayi(d.sayaclar.uretilen)} ${d.isEmri.urunBirimi}`],
+                   ["Karantina", `${sayi(d.sayaclar.karantina)} ${d.isEmri.urunBirimi}`],
+-                  ["Top sayısı", String(d.sayaclar.topSayisi)],
++                  [`${ad} sayısı`, String(d.sayaclar.topSayisi)],
+                 ]}
+               />
+               {d.isEmri.denge && <Denge denge={d.isEmri.denge} />}
+@@ -407,19 +432,33 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
+               </Bolum>
+ 
+               <div className="grid gap-5 md:grid-cols-2">
+-                <Bolum baslik="Toplar (üretim lotları)">
++                <Bolum baslik={`${cogul(ad)} (üretim lotları)`}>
+                   {d.toplar.length ? (
+-                    <ul className="space-y-1.5 text-sm">
+-                      {d.toplar.map((t) => (
+-                        <li key={t.barkod} className="flex items-center justify-between gap-2">
+-                          <BarkodLink barkod={t.barkod} />
+-                          <span className="sayi">{sayi(t.ilkMiktar)} {d.isEmri.urunBirimi}</span>
+-                          <span className="text-xs text-tas-500">{durumAdi(t.durum)}</span>
+-                        </li>
+-                      ))}
++                    <ul className="space-y-2 text-sm">
++                      {d.toplar.map((t) => {
++                        // Bu makaranin olcumleri: makaranin baslangici ile kapanisi arasi
++                        const bas = t.ek?.baslangic ? new Date(t.ek.baslangic).getTime() : -Infinity;
++                        const son = new Date(t.olusturmaZamani).getTime();
++                        const o = d.olcumler.filter((x) => (x.asama === "PROSES" || x.asama === "ILK_PARCA") && new Date(x.zaman).getTime() >= bas && new Date(x.zaman).getTime() <= son);
++                        const sonSet = o.length ? o.filter((x) => x.zaman === o[o.length - 1].zaman) : [];
++                        return (
++                          <li key={t.barkod}>
++                            <div className="flex items-center justify-between gap-2">
++                              <BarkodLink barkod={t.barkod} />
++                              <span className="sayi">{sayi(t.ilkMiktar)} {d.isEmri.urunBirimi}</span>
++                              <span className="text-xs text-tas-500">{durumAdi(t.durum)}</span>
++                            </div>
++                            <div className={cn("text-[11px]", !o.length ? "text-tas-400" : sonSet.every((x) => x.sonuc === "UYGUN") ? "text-uygun" : "text-unity")}>
++                              {o.length
++                                ? `Ölçüm: ${sonSet.map((x) => `${tr(x.karakteristik)} ${sayi(x.deger, 3)}${x.sonuc === "UYGUN" ? " ✓" : " ✗"}`).join(", ")}${o.some((x) => x.sonuc !== "UYGUN") ? ` · ${new Set(o.filter((x) => x.sonuc !== "UYGUN").map((x) => x.zaman)).size} sınır dışı ölçüm` : ""}`
++                                : "Bu sırada ölçüm yapılmadı"}
++                            </div>
++                          </li>
++                        );
++                      })}
+                     </ul>
+                   ) : (
+-                    <p className="text-sm text-tas-400">Henüz top bitirilmedi.</p>
++                    <p className="text-sm text-tas-400">Henüz {adK} bitirilmedi.</p>
+                   )}
+                 </Bolum>
+                 <Bolum baslik="Karantinaya ayrılanlar">
+@@ -548,6 +587,9 @@ function Denge({ denge }: { denge: any }) {
+ function IslemPaneli({ islem, no, d, bitti }: { islem: Exclude<Islem, null>; no: string; d: Ayrinti; bitti: (etiketler?: string[]) => void }) {
+   const t = useTanimlar();
+   const birim = d.isEmri.urunBirimi;
++  const ad = d.makine?.ciktiAdi || "Top";
++  const adK = ad.toLocaleLowerCase("tr");
++  const makaraOlcumu = islem === "proses" && d.isEmri.durum === "OLCUM_BEKLIYOR";
+   const [v, setV] = useState<Record<string, string>>({});
+   const [ilkSonuc, setIlkSonuc] = useState<any>(null);
+   const okutRef = useRef<HTMLInputElement>(null);
+@@ -595,8 +637,8 @@ function IslemPaneli({ islem, no, d, bitti }: { islem: Exclude<Islem, null>; no:
+       }
+       if (islem === "proses") {
+         setIlkSonuc(c);
+-        if (c.uygun) toast.success("Proses ölçümü uygun. Üretim devam ediyor.");
+-        else toast.error("Tolerans dışı! İş emri durduruldu. Şüpheli üretimi karantinaya ayırın, ayarı düzeltip yeniden başlatın.");
++        if (c.uygun) toast.success(c.makaraOlcumu ? `Yeni ${adK} ölçümü uygun. Üretim devam ediyor.` : "Proses ölçümü uygun. Üretim devam ediyor.");
++        else toast.error(`Tolerans dışı! İş emri durduruldu. Şüpheli kısmı karantinaya ayırın, ayarı düzeltip Devam et deyin; yeniden ölçülecek.`);
+         return bitti();
+       }
+       if (islem === "duraklat") {
+@@ -609,7 +651,8 @@ function IslemPaneli({ islem, no, d, bitti }: { islem: Exclude<Islem, null>; no:
+         return bitti([c.karantina.barkod]);
+       }
+       if (islem === "top") {
+-        toast.success(`${c.lot.no} topu bitirildi (${sayi(c.top.ilkMiktar)} ${birim}).`);
++        toast.success(`${c.lot.no} kapatıldı (${sayi(c.top.ilkMiktar)} ${birim}), etiketi hazır.`);
++        if (c.olcumBekleniyor) toast.info(`Yeni ${adK} takılınca kalite ölçecek. İş kaliteye paslandı; ölçüm uygun çıkmadan sonraki ${adK} kapatılamaz.`);
+         if (c.uyari) toast.warning(c.uyari);
+         return bitti([c.top.barkod]);
+       }
+@@ -670,8 +713,9 @@ function IslemPaneli({ islem, no, d, bitti }: { islem: Exclude<Islem, null>; no:
+ 
+       {(islem === "ilk" || islem === "proses") && (
+         <>
+-          <div className="font-display text-lg font-bold text-murekkep">{islem === "ilk" ? "İlk parça kontrolü" : "Periyodik proses ölçümü"}</div>
+-          {islem === "proses" && <p className="text-sm text-tas-500">Bir değer bile tolerans dışıysa iş emri otomatik durur. Ayarı düzeltip Devam et deyin; top bitirmeden önce uygun bir proses ölçümü gerekir.</p>}
++          <div className="font-display text-lg font-bold text-murekkep">{islem === "ilk" ? "İlk parça kontrolü" : makaraOlcumu ? `Yeni ${adK} ölçümü` : "Proses ölçümü"}</div>
++          {makaraOlcumu && <p className="text-sm text-tas-500">Yeni {adK} takıldı: başından ölçüm alın. Uygunsa üretim sürer; bir değer bile tolerans dışıysa iş durur, ayar düzeltilince yeniden ölçülür. Sorun yalnızca bu {adK} için geçerlidir.</p>}
++          {islem === "proses" && !makaraOlcumu && <p className="text-sm text-tas-500">Bir değer bile tolerans dışıysa iş emri otomatik durur. Ayarı düzeltip Devam et deyin; {adK} bitirmeden önce uygun bir proses ölçümü gerekir.</p>}
+           {!kars.length && <p className="text-sm text-unity">Bu ürün için kontrol planında {islem === "ilk" ? "ilk parça" : "proses"} maddesi yok. Tanımlar → Kontrol planı.</p>}
+           <Alan etiket="Ölçüm aleti" ipucu="Yalnızca kalibrasyonu geçerli aletler listelenir">
+             <select className={girdi} value={v.aletKod || ""} onChange={(e) => setV({ ...v, aletKod: e.target.value })}>
+@@ -692,7 +736,7 @@ function IslemPaneli({ islem, no, d, bitti }: { islem: Exclude<Islem, null>; no:
+           </div>
+           {ilkSonuc && (
+             <div className={cn("rounded-lg px-3 py-2 text-sm", (ilkSonuc.onaylandi ?? ilkSonuc.uygun) ? "bg-uygun-acik text-uygun" : "bg-sorun-acik text-unity-koyu")}>
+-              {ilkSonuc.deneme}. ölçüm: {(ilkSonuc.onaylandi ?? ilkSonuc.uygun) ? (islem === "ilk" ? "uygun, üretim başladı" : "uygun") : islem === "ilk" ? "uygun değil" : "tolerans dışı, iş emri durdu"} —{" "}
++              {ilkSonuc.deneme}. ölçüm: {(ilkSonuc.onaylandi ?? ilkSonuc.uygun) ? (islem === "ilk" ? "uygun, üretim başladı" : ilkSonuc.makaraOlcumu ? "uygun, üretim sürüyor" : "uygun") : islem === "ilk" ? "uygun değil" : "tolerans dışı, iş emri durdu"} —{" "}
+               {ilkSonuc.sonuclar.map((s: any) => `${s.karakteristik} ${s.deger}${s.uygun ? " ✓" : " ✗"}`).join(", ")}
+             </div>
+           )}
+@@ -726,22 +770,27 @@ function IslemPaneli({ islem, no, d, bitti }: { islem: Exclude<Islem, null>; no:
+ 
+       {islem === "top" && (
+         <>
+-          <div className="font-display text-lg font-bold text-murekkep">Topu bitir</div>
+-          <p className="text-sm text-tas-500">Biten top bir üretim lotu olur ve etiketlenir. Bu topa ait karantina parçaları lota bağlanır.</p>
++          <div className="font-display text-lg font-bold text-murekkep">{ad} bitti</div>
++          <p className="text-sm text-tas-500">
++            Dolan {adK} bir üretim lotu olur ve etiketlenir. Bu sırada ayrılan karantina parçaları lota bağlanır.
++            {(d.prosesDurumu.kural === "MAKARA" || d.prosesDurumu.kural === "IKISI") && d.prosesDurumu.planVar && d.prosesDurumu.olcumsuzMakara + 1 >= d.prosesDurumu.herMakara && (
++              <> Kaydedince iş kaliteye paslanır: yeni {adK} ölçülmeden sonraki {adK} kapatılamaz.</>
++            )}
++          </p>
+           <div className="grid gap-3 sm:grid-cols-2">
+             <Alan etiket={`Metraj (${birim})`}>{sayiGir("metraj", "1000", true)}</Alan>
+             <Alan etiket="Ağırlık kg (isteğe bağlı)" ipucu="Girilirse reçeteye göre metrajla karşılaştırılır">
+               {sayiGir("agirlik")}
+             </Alan>
+           </div>
+-          {kaydetDugmesi("Topu bitir ve etiket bas", !(Number((v.metraj || "").replace(",", ".")) > 0))}
++          {kaydetDugmesi(`${ad} bitti, etiket bas`, !(Number((v.metraj || "").replace(",", ".")) > 0))}
+         </>
+       )}
+ 
+       {islem === "duraklat" && (
+         <>
+           <div className="font-display text-lg font-bold text-murekkep">Duraklat</div>
+-          <p className="text-sm text-tas-500">İş durur; Devam et ile kaldığı yerden sürer (ilk parça yeniden istenmez). Arıza ya da bakım olduysa KYS Kayıtları → Bakım / arıza'ya kaydedin.</p>
++          <p className="text-sm text-tas-500">İş durur; Devam et ile kaldığı yerden sürer (ilk parça yeniden istenmez; bekleyen {adK} ölçümü varsa yine istenir). Arıza ya da bakım olduysa KYS Kayıtları → Bakım / arıza'ya kaydedin.</p>
+           <Alan etiket="Açıklama (isteğe bağlı)">
+             <input className={girdi} autoFocus value={v.gerekce || ""} onChange={(e) => setV({ ...v, gerekce: e.target.value })} placeholder="Mola, malzeme bekleniyor, arıza…" />
+           </Alan>
+diff --git a/frontend/src/routes/_panel.uretim-lot.tsx b/frontend/src/routes/_panel.uretim-lot.tsx
+index 8de61827..16b77ce4 100644
+--- a/frontend/src/routes/_panel.uretim-lot.tsx
++++ b/frontend/src/routes/_panel.uretim-lot.tsx
+@@ -1,11 +1,12 @@
+-// F-03 Uretim Lot: her top bir uretim lotudur (F-02'de "Topu bitir" ile olusur).
++// F-03 Uretim Lot: her top (makara) bir uretim lotudur. Makara dolunca operator burada "Makara bitti" der
++// (ya da F-02'de): metraj girilir, lot numarasi verilir, etiket basilir. Makara kuralinda is kaliteye paslanir.
+ // Metraj/kesim (tire 1, tire 2...), sahit numune ve son kontrol buradan yapilir.
+ // Miktar dokumu: Toplam = top metraji + karantinaya ayrilan; Uygun + Karantina (karar bekleyen) + Red/Hurda.
+ // Sira: topu bitir -> SAHIT NUMUNE (toptan kesilir) -> kesim (metraj olcumu) -> son kontrol.
+ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+ import { useEffect, useMemo, useState } from "react";
+ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+-import { Archive, ClipboardCheck, Loader2, Printer, Scissors } from "lucide-react";
++import { Archive, ClipboardCheck, Flag, Loader2, Printer, Scissors } from "lucide-react";
+ import { toast } from "sonner";
+ import { PageHeader } from "@/components/iso/PageHeader";
+ import { KayitTablosu, type KayitSatiri } from "@/components/iso/KayitTablosu";
+@@ -31,6 +32,8 @@ function UretimLot() {
+   const kalite = rolVar(oturum, "KALITE");
+   const kesebilir = rolVar(oturum, "OPERATOR", "SEF", "KALITE");
+   const numuneAlabilir = rolVar(oturum, "KALITE", "OPERATOR");
++  const uretici = rolVar(oturum, "OPERATOR", "SEF");
++  const [makaraBitti, setMakaraBitti] = useState(false);
+   const nav = useNavigate();
+   const arama = Route.useSearch() as { ac?: string };
+   const [secili, setSecili] = useState<{ no: string; islem?: Panel } | null>(arama.ac ? { no: arama.ac } : null);
+@@ -83,7 +86,14 @@ function UretimLot() {
+           onayTuru="URETIM_LOT"
+           yukleniyor={liste.isLoading}
+           hata={liste.isError ? hataMesaji(liste.error, "Liste yüklenemedi.") : null}
+-          bosMesaj="Henüz üretim lotu yok. Lotlar F-02 Üretim Emri'nde “Topu bitir” ile oluşur."
++          bosMesaj="Henüz üretim lotu yok. Makara (top) dolunca sağ üstteki “Makara bitti” ile ya da F-02 Üretim Emri'nden oluşur."
++          araclar={
++            uretici && (
++              <Button onClick={() => setMakaraBitti(true)} className="h-10 gap-2 bg-unity px-4 font-semibold hover:bg-unity-koyu">
++                <Flag className="h-4 w-4" /> Makara bitti (etiket)
++              </Button>
++            )
++          }
+           onSatir={(s) => setSecili({ no: s.anahtar })}
+           sorumluHucre={() => <span className="text-tas-500">Kalite</span>}
+           onayHucre={(s) => {
+@@ -125,10 +135,85 @@ function UretimLot() {
+         />
+       </div>
+       {secili && <LotAyrinti no={secili.no} ilkIslem={secili.islem} kapat={() => setSecili(null)} />}
++      {makaraBitti && <MakaraBitti kapat={() => setMakaraBitti(false)} />}
+     </div>
+   );
+ }
+ 
++// ---------------------------------------------------------------------------------
++// Makara (top) bitti: calisan is emrini sec, metraji yaz, lot numarasi verilsin ve etiket basilsin.
++// F-02'deki "... bitti" ile ayni islemdir. Makara kuralinda is kaliteye paslanir (yeni makaranin olcumu).
++type CalisanIs = { no: string; durum: string; makineKod: string; urunKod: string; urunAd: string; olcuBirimi: string; ciktiAdi: string | null; uretilen: number; hedefMiktar: number };
++
++function MakaraBitti({ kapat }: { kapat: () => void }) {
++  const qc = useQueryClient();
++  const isler = useQuery({ queryKey: ["is-emirleri", "makara"], queryFn: () => api<CalisanIs[]>("/is-emirleri?durum=URETIMDE,OLCUM_BEKLIYOR") });
++  const [no, setNo] = useState("");
++  const [metraj, setMetraj] = useState("");
++  const [agirlik, setAgirlik] = useState("");
++  const [etiket, setEtiket] = useState<string | null>(null);
++  const secilen = isler.data?.find((x) => x.no === no);
++  const ad = secilen?.ciktiAdi || "Makara";
++  const m = useMutation({
++    mutationFn: () =>
++      api<any>(`/is-emirleri/${no}/top-bitir`, { govde: { metraj: metraj.replace(",", "."), agirlik: agirlik ? agirlik.replace(",", ".") : undefined } }),
++    onSuccess: (c) => {
++      toast.success(`${c.lot.no} kapatıldı (${sayi(c.top.ilkMiktar)} ${secilen?.olcuBirimi || "m"}), etiketi hazır.`);
++      if (c.olcumBekleniyor) toast.info(`${secilen?.makineKod}: iş kaliteye paslandı. Yeni ${ad.toLocaleLowerCase("tr")} ölçülmeden sonraki kapatılamaz.`);
++      if (c.uyari) toast.warning(c.uyari);
++      setEtiket(c.top.barkod);
++      setMetraj("");
++      setAgirlik("");
++      qc.invalidateQueries();
++    },
++    onError: (e) => toast.error(hataMesaji(e, "Kaydedilemedi.")),
++  });
++  return (
++    <Dialog open onOpenChange={(o) => !o && !m.isPending && kapat()}>
++      <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto p-0">
++        <PencereBasligi ust="F-03 · Üretim Lot" baslik="Makara bitti" aciklama="Dolan makaranın (topun) metresini yazın. Lot numarası verilir ve etiket basılır; makara kuralında iş kaliteye paslanır." />
++        <form
++          onSubmit={(e) => {
++            e.preventDefault();
++            if (no && Number(metraj.replace(",", ".")) > 0 && !m.isPending) m.mutate();
++          }}
++          className="space-y-4 px-6 pb-6"
++        >
++          <Alan etiket="Makine / iş emri" ipucu="Yalnızca üretimdeki işler. Ölçüm bekleyen iş, kalite ölçene kadar kapatılamaz.">
++            <select className={girdi} value={no} onChange={(e) => setNo(e.target.value)} autoFocus>
++              <option value="">Seçiniz</option>
++              {(isler.data || []).map((x) => (
++                <option key={x.no} value={x.no} disabled={x.durum !== "URETIMDE"}>
++                  {x.makineKod} · {x.no} · {x.urunKod} · {sayi(x.uretilen, 0)}/{sayi(x.hedefMiktar, 0)} {x.olcuBirimi}
++                  {x.durum === "OLCUM_BEKLIYOR" ? " — ölçüm bekliyor" : ""}
++                </option>
++              ))}
++            </select>
++          </Alan>
++          <div className="grid gap-3 sm:grid-cols-2">
++            <Alan etiket={`Metraj (${secilen?.olcuBirimi || "m"})`}>
++              <input className={girdi} inputMode="decimal" value={metraj} onChange={(e) => setMetraj(e.target.value)} placeholder="300" />
++            </Alan>
++            <Alan etiket="Ağırlık kg (isteğe bağlı)" ipucu="Girilirse reçeteye göre metrajla karşılaştırılır">
++              <input className={girdi} inputMode="decimal" value={agirlik} onChange={(e) => setAgirlik(e.target.value)} />
++            </Alan>
++          </div>
++          <div className="flex justify-end gap-2">
++            <Button type="button" variant="outline" onClick={kapat}>
++              Kapat
++            </Button>
++            <Button type="submit" disabled={!no || !(Number(metraj.replace(",", ".")) > 0) || m.isPending || secilen?.durum !== "URETIMDE"} className="bg-unity font-semibold hover:bg-unity-koyu">
++              {m.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
++              {ad} bitti, etiket bas
++            </Button>
++          </div>
++          {etiket && <EtiketListesi barkodlar={[etiket]} key={etiket} />}
++        </form>
++      </DialogContent>
++    </Dialog>
++  );
++}
++
+ // ---------------------------------------------------------------------------------
+ type Panel = "kesim" | "numune" | "son";
+ type Birim = { barkod: string; tip: string; ilkMiktar: number; miktar: number; olcuBirimi: string; durum: string; bloke: boolean; yer: string | null; ek: any; olusturmaZamani: string; kaynakBirimId: string | null; olusturanAd: string | null };
+diff --git a/sunucu/MAKARA_OLCUMU_KURULUM.md b/sunucu/MAKARA_OLCUMU_KURULUM.md
+new file mode 100644
+index 00000000..c1214e21
+--- /dev/null
++++ b/sunucu/MAKARA_OLCUMU_KURULUM.md
+@@ -0,0 +1,46 @@
++# Makara ölçümü güncellemesi: kurulum ve geri alma (12 Kasım 2026)
++
++Bu güncelleme şunları getirir:
++
++- **Makine cinsleri** (Tanımlar → Makine cinsleri): Her fabrika kendi cinslerini tanımlar. Proses ölçümünün ne zaman yapılacağı (makara değişiminde, süreye göre, ikisi birden, yok) ve ilk parça ile makara ölçümünü kimin yapacağı cinse göre belirlenir.
++- **Makine kartı**: cinsi, ürettiği ürün, makineden çıkanın adı (Top, Makara, Bobin) ve kesilen parçanın adı.
++- **İş emri**: Ürün seçilmez, makineden gelir.
++- **Makara değişimi**: Makara bitince iş "Ölçüm bekliyor" olur ve kaliteye paslanır. Yeni makaranın ölçümü uygun çıkmadan sonraki makara kapatılamaz. Kalite gecikirse uyarı verilir.
++- **Ekranlar**: F-03'te "Makara bitti" düğmesi. Makineler ekranından ürün değiştirilebilir. Makara etiketine ve Ürün Hikâyesi'ne o makaranın ölçümü yazılır.
++
++Veritabanında `006_makine_cinsi_makara_olcumu.sql` çalışır. API açılırken bu işlem kendiliğinden yapılır. Mevcut makineler eski tiplerinin adıyla cinslere taşınır ve kural bugünkü gibi "süreye göre, 120 dk" olarak kalır. Makara kuralını açmak için Tanımlar → Makine cinsleri ekranından Örgü ve Ekstrüzyon'u "Makara değişiminde" yapın. Demo yenilenirse bu ayar kendiliğinden yapılır.
++
++## Kurulum (sunucuda, `/opt/iso-kys`)
++
++```bash
++cd /opt/iso-kys/sunucu
++ZAMAN=$(date +%Y%m%d_%H%M)
++docker compose exec -T yedek sh -c "pg_dump -Fc -f /yedekler/guncelleme_oncesi_$ZAMAN.dump && pg_restore --list /yedekler/guncelleme_oncesi_$ZAMAN.dump >/dev/null" && echo "VERITABANI YEDEGI TAMAM: guncelleme_oncesi_$ZAMAN.dump"
++cd /opt/iso-kys && git diff > sunucu/yedekler/kod_oncesi_$ZAMAN.diff && echo "KOD DURUMU KAYDEDILDI"
++git apply --check iso-kys-makara-olcumu.patch && echo "PATCH UYGULANABILIR"
++git apply iso-kys-makara-olcumu.patch && echo "PATCH UYGULANDI"
++cd sunucu && docker compose up -d --build
++docker compose logs --tail 30 api | grep -E "006|API calisiyor|HATA"
++```
++
++## Geri alma
++
++Bu işlemde kayıtlar silinmez. "Ölçüm bekliyor" durumundaki işler "Üretimde"ye döner.
++
++```bash
++cd /opt/iso-kys/sunucu
++ZAMAN=$(date +%Y%m%d_%H%M)
++docker compose exec -T yedek sh -c "pg_dump -Fc -f /yedekler/geri_alma_oncesi_$ZAMAN.dump" && echo "SU ANKI DURUM YEDEKLENDI"
++docker compose stop api
++docker compose exec -T yedek psql -v ON_ERROR_STOP=1 < geri-al-006.sql && echo "VERITABANI GERI ALINDI"
++cd /opt/iso-kys && git apply -R iso-kys-makara-olcumu.patch && echo "KOD GERI ALINDI"
++cd sunucu && docker compose up -d --build
++```
++
++Güncellemeden önceki veriye birebir dönmek isterseniz, `geri-al-006.sql` çalıştırıldıktan sonra ve API durmuşken şunu çalıştırın:
++
++```bash
++docker compose exec -T yedek pg_restore --clean --if-exists --no-owner --single-transaction -d iso_db /yedekler/guncelleme_oncesi_XXXXXXXX_XXXX.dump
++```
++
++Bu durumda güncellemeden sonra girilen kayıtlar gider. Bu yedek, 006 uygulanmış bir şemanın üstüne doğrudan **yüklenemez**. Yeni bağlantılar yüzünden işlem iptal olur (veri bozulmaz). Bu yüzden önce `geri-al-006.sql` çalıştırılmalı.
+diff --git a/sunucu/geri-al-006.sql b/sunucu/geri-al-006.sql
+new file mode 100644
+index 00000000..598f9cb1
+--- /dev/null
++++ b/sunucu/geri-al-006.sql
+@@ -0,0 +1,51 @@
++-- =====================================================================
++-- GERI ALMA: 006_makine_cinsi_makara_olcumu.sql oncesine doner (12 Kasim 2026)
++-- YALNIZCA bu projenin veritabaninda (iso_db) calistirin. Girilen kayitlar SILINMEZ; yalnizca
++-- 006'nin ekledigi tablo / kolon / durum geri alinir. Tek transaction: hata olursa hicbir sey degismez.
++--
++-- Sunucuda (once API durdurulur, sonra kod geri alinir; README: sunucu/MAKARA_OLCUMU_KURULUM.md):
++--   cd /opt/iso-kys/sunucu && docker compose stop api
++--   docker compose exec -T db psql -U iso -d iso_db -v ON_ERROR_STOP=1 < geri-al-006.sql
++-- =====================================================================
++BEGIN;
++
++-- 006 uygulanmamissa dokunma
++DO $$
++BEGIN
++  IF NOT EXISTS (SELECT 1 FROM _migration WHERE ad = '006_makine_cinsi_makara_olcumu.sql') THEN
++    RAISE EXCEPTION '006 uygulanmamis; geri alinacak bir sey yok.';
++  END IF;
++END $$;
++
++-- 1) Makine tipi kolonu geri gelir (cins kodu eski listedeyse o, degilse DIGER)
++ALTER TABLE makine ADD COLUMN tip text;
++UPDATE makine m SET tip = CASE WHEN mc.kod IN ('ORGU','EKSTRUZYON','METRAJ','MASURA') THEN mc.kod ELSE 'DIGER' END
++  FROM makine_cinsi mc WHERE mc.id = m.cinsi_id;
++UPDATE makine SET tip = 'DIGER' WHERE tip IS NULL;
++ALTER TABLE makine ALTER COLUMN tip SET NOT NULL;
++ALTER TABLE makine ADD CONSTRAINT makine_tip_check CHECK (tip IN ('ORGU','EKSTRUZYON','METRAJ','MASURA','DIGER'));
++
++-- 2) Firma ayarlari geri gelir: orgu cinsinin (yoksa ilk cinsin) suresi ve ilk parca yetkisi
++UPDATE firma f SET ayarlar = f.ayarlar
++    || jsonb_build_object('prosesOlcumAraligiDk', COALESCE(
++         (SELECT CASE WHEN mc.olcum_kurali = 'YOK' THEN 0 ELSE COALESCE(mc.olcum_araligi_dk, 120) END
++            FROM makine_cinsi mc WHERE mc.firma_id = f.id ORDER BY (mc.kod = 'ORGU') DESC, mc.kod LIMIT 1), 120))
++    || jsonb_build_object('ilkParcaOperatorOnaylayabilir', COALESCE(
++         (SELECT mc.olcumu_yapan = 'IKISI' FROM makine_cinsi mc WHERE mc.firma_id = f.id ORDER BY (mc.kod = 'ORGU') DESC, mc.kod LIMIT 1), false));
++
++-- 3) Yeni makine kolonlari ve makine_cinsi tablosu kalkar
++ALTER TABLE makine DROP COLUMN cinsi_id, DROP COLUMN urun_id, DROP COLUMN cikti_adi, DROP COLUMN parca_adi;
++DROP TABLE makine_cinsi;
++
++-- 4) "Olcum bekliyor" durumundaki isler "Uretimde"ye doner; eski durum listesi geri gelir
++UPDATE is_emri SET durum = 'URETIMDE' WHERE durum = 'OLCUM_BEKLIYOR';
++ALTER TABLE is_emri DROP CONSTRAINT is_emri_durum_check;
++ALTER TABLE is_emri ADD CONSTRAINT is_emri_durum_check CHECK (durum IN
++  ('PLANLANDI','ILK_PARCA_BEKLIYOR','URETIMDE','DURAKLATILDI','TAMAMLANDI','TAMAMLANDI_FARK','IPTAL'));
++
++DROP INDEX IF EXISTS olcum_is_emri_zaman;
++
++-- 5) Migration kaydi silinir (eski kod 006'yi bilmez; yeniden kurulursa tekrar uygulanir)
++DELETE FROM _migration WHERE ad = '006_makine_cinsi_makara_olcumu.sql';
++
++COMMIT;

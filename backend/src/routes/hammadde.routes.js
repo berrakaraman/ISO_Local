@@ -121,7 +121,7 @@ router.post(
       if (req.body.isEmriNo) {
         isEmri = await bir(c, "SELECT * FROM is_emri WHERE firma_id = $1 AND no = $2", [F, String(req.body.isEmriNo).toUpperCase()]);
         if (!isEmri) throw hatalar.bulunamadi("Is emri bulunamadi");
-        if (!["PLANLANDI", "ILK_PARCA_BEKLIYOR", "URETIMDE", "DURAKLATILDI"].includes(isEmri.durum)) {
+        if (!["PLANLANDI", "ILK_PARCA_BEKLIYOR", "URETIMDE", "OLCUM_BEKLIYOR", "DURAKLATILDI"].includes(isEmri.durum)) {
           throw hatalar.engel(`${isEmri.no} kapanmis bir is emri (durum: ${isEmri.durum}), malzeme cekilemez`, "YANLIS_DURUM");
         }
         makine = await bir(c, "SELECT * FROM makine WHERE id = $1", [isEmri.makine_id]);

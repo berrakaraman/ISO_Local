@@ -51,6 +51,18 @@ function kucukEtiket({ barkod, satir1, satir2, kopyaNo }) {
   ].join("\n");
 }
 
+// Makara etiketindeki olcum satiri: "Olcum: Dis cap 10,05, Orgu sikligi 12" (etikete sigacak kadar)
+function olcumSatiri(ozet) {
+  if (!ozet) return null;
+  let satir = "Olcum:";
+  for (const parca of String(ozet).split("|")) {
+    const aday = `${satir}${satir === "Olcum:" ? " " : ", "}${parca}`;
+    if (aday.length > 46) break;
+    satir = aday;
+  }
+  return satir === "Olcum:" ? null : satir;
+}
+
 // b: etiketVerisi() sorgusunun dondurdugu satir
 function zplUret(b, kopyaNo = 1) {
   switch (b.tip) {
@@ -76,6 +88,7 @@ function zplUret(b, kopyaNo = 1) {
           `Metraj: ${b.ilk_miktar} ${b.olcu_birimi}`,
           `Uretim: ${tarihSaat(b.olusturma_zamani)}`,
           `Is emri: ${b.is_emri_no || "-"}`,
+          olcumSatiri(b.olcum_ozeti),
         ],
       });
     case "FG":
@@ -122,7 +135,18 @@ async function etiketVerisi(client, firmaId, birimId) {
             u.kod AS urun_kod, u.ad AS urun_ad,
             t.unvan AS tedarikci, mk.kod AS makine_kod, ie.no AS is_emri_no,
             k.sicil_no AS operator_sicil,
-            (SELECT count(*) FROM birim x WHERE x.lot_id = b.lot_id AND x.tip = 'FG') AS lot_parca_sayisi
+            (SELECT count(*) FROM birim x WHERE x.lot_id = b.lot_id AND x.tip = 'FG') AS lot_parca_sayisi,
+            -- Makara (top) etiketinde bu makaranin son uygun olcumu (makaranin baslangici ile kapanisi arasi).
+            -- Ayni olcu (ornek: dis cap) ilk parcada ve proseste ayri karakteristiktir, ada gore en son deger alinir.
+            CASE WHEN b.tip = 'FG_LOT' THEN (
+              SELECT string_agg(x.ad || ' ' || replace(rtrim(to_char(x.deger, 'FM9999990.999'), '.'), '.', ','), '|' ORDER BY x.sira, x.ad)
+                FROM (SELECT DISTINCT ON (k.ad) k.ad, k.sira, o.deger
+                        FROM olcum o JOIN karakteristik k ON k.id = o.karakteristik_id
+                       WHERE o.is_emri_id = b.is_emri_id AND o.asama IN ('ILK_PARCA','PROSES') AND o.sonuc = 'UYGUN'
+                         AND o.zaman >= COALESCE((b.ek->>'baslangic')::timestamptz, '-infinity'::timestamptz)
+                         AND o.zaman <= b.olusturma_zamani
+                       ORDER BY k.ad, o.zaman DESC) x
+            ) END AS olcum_ozeti
        FROM birim b
        LEFT JOIN lot l ON l.id = b.lot_id
        LEFT JOIN malzeme m ON m.id = b.malzeme_id
@@ -158,4 +182,4 @@ async function etiketBas(client, ctx, birimId, neden) {
   };
 }
 
-module.exports = { etiketBas, etiketVerisi, zplUret };
+module.exports = { etiketBas, etiketVerisi, zplUret, olcumSatiri };

@@ -19,7 +19,7 @@ router.get(
   "/bekleyenler",
   sar(async (req, res) => {
     const F = req.ctx.firmaId;
-    const [ilkParca, karantina, sonKontrol, hammadde, parcaKarantina] = await Promise.all([
+    const [ilkParca, karantina, sonKontrol, hammadde, parcaKarantina, makaraOlcumu] = await Promise.all([
       pool.query(
         `SELECT ie.no, ie.baslangic, u.kod AS urun_kod, u.ad AS urun_ad, m.kod AS makine_kod
            FROM is_emri ie JOIN urun u ON u.id = ie.urun_id JOIN makine m ON m.id = ie.makine_id
@@ -57,6 +57,17 @@ router.get(
           WHERE b.firma_id = $1 AND b.tip = 'FG' AND b.durum = 'KARANTINA' ORDER BY b.guncelleme_zamani`,
         [F],
       ),
+      // Makara (top) degisti: yeni makaranin olcumu bekleniyor. Uyari suresi makine cinsinden.
+      pool.query(
+        `SELECT ie.no, u.kod AS urun_kod, m.kod AS makine_kod, m.cikti_adi, mc.olcum_uyari_dk AS uyari_dk, mc.olcumu_yapan,
+                b.t AS bekleme_baslangic, round((extract(epoch FROM now() - b.t) / 60)::numeric, 0) AS bekleyen_dk
+           FROM is_emri ie JOIN urun u ON u.id = ie.urun_id JOIN makine m ON m.id = ie.makine_id
+           JOIN makine_cinsi mc ON mc.id = m.cinsi_id
+           LEFT JOIN LATERAL (SELECT max(o.zaman) AS t FROM olay o
+                               WHERE o.is_emri_id = ie.id AND o.tip = 'IS_EMRI_DURUM' AND o.veri->>'yeni' = 'OLCUM_BEKLIYOR') b ON true
+          WHERE ie.firma_id = $1 AND ie.durum = 'OLCUM_BEKLIYOR' ORDER BY b.t NULLS LAST`,
+        [F],
+      ),
     ]);
     res.json({
       ilkParca: ilkParca.rows,
@@ -64,6 +75,7 @@ router.get(
       sonKontrol: sonKontrol.rows,
       hammaddeKontrol: hammadde.rows,
       parcaKarantina: parcaKarantina.rows,
+      makaraOlcumu: makaraOlcumu.rows.map((x) => ({ ...x, gecikti: x.uyari_dk > 0 && x.bekleyen_dk !== null && Number(x.bekleyen_dk) > x.uyari_dk })),
     });
   }),
 );

@@ -31,6 +31,7 @@ type Bekleyenler = {
   karantina: { barkod: string; ilkMiktar: number; olcuBirimi: string; isEmriNo: string; makineKod: string }[];
   sonKontrol: { lotNo: string; urunKod: string; parca: number; toplam: number }[];
   hammaddeKontrol: { lotNo: string; malzemeKod: string; tedarikci: string }[];
+  makaraOlcumu: { no: string; urunKod: string; makineKod: string; ciktiAdi: string; bekleyenDk: number | null; uyariDk: number; gecikti: boolean }[];
 };
 
 const TUR: Record<string, string> = { ILK_PARCA: "İlk parça", METRAJ: "Proses (metraj)", PROSES: "Proses", SON_KONTROL: "Son kontrol" };
@@ -101,7 +102,7 @@ function KaliteKontrol() {
 
 function Bekleyenler() {
   const b = useQuery({ queryKey: ["kalite", "bekleyenler"], queryFn: () => api<Bekleyenler>("/kalite/bekleyenler"), refetchInterval: 20_000 });
-  const kolon = (baslik: string, sayiDegeri: number, ogeler: { anahtar: string; ust: string; alt: string; yol: string }[]) => (
+  const kolon = (baslik: string, sayiDegeri: number, ogeler: { anahtar: string; ust: string; alt: string; yol: string; acil?: boolean }[]) => (
     <div className="min-w-0 rounded-xl border border-tas-200 bg-white">
       <div className="flex items-center justify-between border-b border-tas-100 px-4 py-2.5">
         <span className="text-sm font-semibold text-murekkep">{baslik}</span>
@@ -113,7 +114,7 @@ function Bekleyenler() {
             <Link to={o.yol as any} search={{ ac: o.anahtar } as any} className="group flex items-center gap-2 px-4 py-2 hover:bg-tas-50">
               <span className="min-w-0 flex-1">
                 <span className="block font-mono text-xs font-semibold text-murekkep">{o.ust}</span>
-                <span className="block truncate text-[11px] text-tas-400">{o.alt}</span>
+                <span className={cn("block truncate text-[11px]", o.acil ? "font-semibold text-unity" : "text-tas-400")}>{o.alt}</span>
               </span>
               <ArrowRight className="h-3.5 w-3.5 text-tas-300 group-hover:text-unity" />
             </Link>
@@ -127,7 +128,18 @@ function Bekleyenler() {
   return (
     <div>
       <h2 className="mb-3 font-display text-xl font-bold text-murekkep">Kalitenin bekleyen işleri</h2>
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
+        {kolon(
+          "Makara ölçümü (yeni makara)",
+          d?.makaraOlcumu?.length ?? 0,
+          (d?.makaraOlcumu || []).map((x) => ({
+            anahtar: x.no,
+            ust: `${x.makineKod} · ${x.no}`,
+            alt: `${x.urunKod} · ${x.bekleyenDk !== null ? `${sayi(x.bekleyenDk, 0)} dk'dır bekliyor` : "bekliyor"}${x.gecikti ? " — GECİKTİ" : ""}`,
+            yol: "/tablo/uretim-emri",
+            acil: x.gecikti,
+          })),
+        )}
         {kolon("Hammadde giriş kontrolü", d?.hammaddeKontrol.length ?? 0, (d?.hammaddeKontrol || []).map((x) => ({ anahtar: x.lotNo, ust: x.lotNo, alt: `${x.malzemeKod} · ${tr(x.tedarikci)}`, yol: "/tablo/hammadde" })))}
         {kolon("İlk parça onayı", d?.ilkParca.length ?? 0, (d?.ilkParca || []).map((x) => ({ anahtar: x.no, ust: x.no, alt: `${x.urunKod} · ${x.makineKod} · ${tarihSaat(x.baslangic)}`, yol: "/tablo/uretim-emri" })))}
         {kolon("Son kontrol", d?.sonKontrol.length ?? 0, (d?.sonKontrol || []).map((x) => ({ anahtar: x.lotNo, ust: x.lotNo, alt: `${x.urunKod} · ${x.parca} parça · ${sayi(x.toplam)} m`, yol: "/tablo/uretim-lot" })))}

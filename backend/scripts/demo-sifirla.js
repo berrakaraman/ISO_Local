@@ -26,6 +26,7 @@ const sql = async (q, p) => (await pool.query(q, p)).rows;
 // Ornek tanimlar (seed ve demo bunlari olusturur). Bunlarin disinda bir kayit varsa gercek veri girilmis demektir.
 const ORNEK = {
   makine: { alan: "kod", degerler: [...Array.from({ length: 16 }, (_, i) => `OR${String(i + 1).padStart(2, "0")}`), "MS01", "EX01", "MT01"] },
+  makine_cinsi: { alan: "kod", degerler: ["ORGU", "EKSTRUZYON", "MASURA", "METRAJ", "DIGER"] },
   malzeme: { alan: "kod", degerler: ["PET-025", "PA6-GR", "MB-SYH"] },
   urun: { alan: "kod", degerler: ["KTS-PET-010", "PS-PA6-012"] },
   depo_yeri: { alan: "kod", degerler: ["YR-D1-R01", "YR-D1-R02", "YR-KAR", "YR-NUM-01"] },

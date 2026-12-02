@@ -26,7 +26,8 @@ router.get(
          (SELECT count(DISTINCT lot_id) FROM birim WHERE firma_id = $1 AND bloke) AS bloke_lot,
          (SELECT count(*) FROM birim WHERE firma_id = $1 AND tip = 'FG' AND durum = 'KALITE_BEKLIYOR') AS kalite_bekleyen,
          (SELECT count(*) FROM lot WHERE firma_id = $1 AND tip = 'RM' AND durum = 'KONTROL_BEKLIYOR') AS hammadde_kontrol_bekleyen,
-         (SELECT count(*) FROM is_emri WHERE firma_id = $1 AND durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR')) AS aktif_is_emri,
+         (SELECT count(*) FROM is_emri WHERE firma_id = $1 AND durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR','OLCUM_BEKLIYOR')) AS aktif_is_emri,
+         (SELECT count(*) FROM is_emri WHERE firma_id = $1 AND durum = 'OLCUM_BEKLIYOR') AS olcum_bekleyen,
          (SELECT count(*) FROM is_emri WHERE firma_id = $1 AND durum = 'PLANLANDI') AS planlanan_is_emri,
          (SELECT count(*) FROM is_emri WHERE firma_id = $1 AND durum = 'TAMAMLANDI_FARK') AS fark_aciklamasi_bekleyen
        FROM firma f WHERE f.id = $1`,
@@ -41,7 +42,8 @@ router.get(
   "/makineler",
   sar(async (req, res) => {
     const r = await pool.query(
-      `SELECT m.id, m.kod, m.ad, m.tip, m.plan_x, m.plan_y,
+      `SELECT m.id, m.kod, m.ad, mc.ad AS tip, mc.ad AS cins_ad, m.cikti_adi, m.plan_x, m.plan_y,
+              mu.kod AS makine_urun_kod, mu.ad AS makine_urun_ad, mc.olcum_uyari_dk AS uyari_dk,
               ie.no AS is_emri_no, ie.durum AS is_emri_durumu, ie.hedef_miktar, u.kod AS urun_kod,
               (SELECT COALESCE(sum(ilk_miktar),0) FROM birim WHERE is_emri_id = ie.id AND tip = 'FG_LOT' AND durum <> 'IPTAL') AS uretilen,
               (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim WHERE makine_id = m.id AND tip = 'KR'
@@ -51,18 +53,24 @@ router.get(
               u.ad AS urun_ad,
               CASE WHEN ie.durum = 'URETIMDE' THEN 'CALISIYOR'
                    WHEN ie.durum = 'ILK_PARCA_BEKLIYOR' THEN 'ILK_PARCA'
+                   WHEN ie.durum = 'OLCUM_BEKLIYOR' THEN 'OLCUM'
                    WHEN ie.durum = 'DURAKLATILDI' THEN 'DURUYOR'
-                   ELSE 'BOS' END AS durum
+                   ELSE 'BOS' END AS durum,
+              CASE WHEN ie.durum = 'OLCUM_BEKLIYOR' THEN
+                (SELECT round((extract(epoch FROM now() - max(o.zaman)) / 60)::numeric, 0) FROM olay o
+                  WHERE o.is_emri_id = ie.id AND o.tip = 'IS_EMRI_DURUM' AND o.veri->>'yeni' = 'OLCUM_BEKLIYOR') END AS olcum_bekleyen_dk
          FROM makine m
          JOIN firma f ON f.id = m.firma_id
+         JOIN makine_cinsi mc ON mc.id = m.cinsi_id
+         LEFT JOIN urun mu ON mu.id = m.urun_id
          LEFT JOIN LATERAL (
-           SELECT * FROM is_emri WHERE makine_id = m.id AND durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR','DURAKLATILDI')
+           SELECT * FROM is_emri WHERE makine_id = m.id AND durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR','OLCUM_BEKLIYOR','DURAKLATILDI')
            ORDER BY baslangic DESC NULLS LAST LIMIT 1) ie ON true
          LEFT JOIN urun u ON u.id = ie.urun_id
         WHERE m.firma_id = $1 AND m.aktif ORDER BY m.kod`,
       [req.ctx.firmaId],
     );
-    res.json(r.rows);
+    res.json(r.rows.map((x) => ({ ...x, olcumGecikti: x.durum === "OLCUM" && x.uyari_dk > 0 && x.olcum_bekleyen_dk !== null && Number(x.olcum_bekleyen_dk) > x.uyari_dk })));
   }),
 );
 
@@ -199,7 +207,13 @@ router.get(
   sar(async (req, res) => {
     const F = req.ctx.firmaId;
     const kod = String(req.params.kod).toUpperCase();
-    const m = (await pool.query("SELECT * FROM makine WHERE firma_id = $1 AND kod = $2", [F, kod])).rows[0];
+    const m = (await pool.query(
+      `SELECT m.*, mc.kod AS cins_kod, mc.ad AS cins_ad, mc.olcum_kurali, mc.olcum_her_makara, mc.olcum_araligi_dk,
+              mc.olcum_uyari_dk, mc.olcumu_yapan, u.kod AS urun_kod, u.ad AS urun_ad
+         FROM makine m JOIN makine_cinsi mc ON mc.id = m.cinsi_id LEFT JOIN urun u ON u.id = m.urun_id
+        WHERE m.firma_id = $1 AND m.kod = $2`,
+      [F, kod],
+    )).rows[0];
     if (!m) return res.status(404).json({ hata: { kod: "BULUNAMADI", mesaj: "Makine bulunamadi" } });
     const [ie, bakimlar, isEmirleri, gunler] = await Promise.all([
       pool.query(
@@ -207,7 +221,7 @@ router.get(
                 (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim WHERE is_emri_id = ie.id AND tip = 'FG_LOT' AND durum <> 'IPTAL') AS uretilen,
                 (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim WHERE is_emri_id = ie.id AND tip = 'KR' AND durum <> 'IPTAL') AS karantina
            FROM is_emri ie JOIN urun u ON u.id = ie.urun_id
-          WHERE ie.makine_id = $1 AND ie.durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR','DURAKLATILDI') ORDER BY ie.baslangic DESC NULLS LAST LIMIT 1`,
+          WHERE ie.makine_id = $1 AND ie.durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR','OLCUM_BEKLIYOR','DURAKLATILDI') ORDER BY ie.baslangic DESC NULLS LAST LIMIT 1`,
         [m.id]),
       pool.query(
         `SELECT bk.*, k.ad_soyad AS kaydeden_ad FROM bakim bk LEFT JOIN kullanici k ON k.id = bk.kaydeden

@@ -1,81 +1,87 @@
-// Makineler: fabrika yerlesim plani. Her makinede o an calisan is emri ve URUN gorunur (durum rengiyle).
-// Makineye sistemden hukmedilmez; durum is emrinden gelir (uretimde / ilk parca bekliyor / duraklatildi / bos).
-// Makine karti: su anki is, bakim / ariza kayitlari (elle girilen), son is emirleri, son 7 gun kullanilabilirlik.
-import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+// Makineler: fabrikanin 3D plani (components/fabrika3d). Her makinede o an calisan is emri ve durum gorunur.
+// Makineye sistemden hukmedilmez; durum is emrinden gelir (uretimde / ilk parca bekliyor / olcum bekliyor / duraklatildi / bos).
+// Makinenin plandaki yeri kodundan bulunur (ORnn -> Orgu nn, MSnn -> İSn, MT01 -> MT): fabrika3d/yerlesim.ts.
+// Makine karti: cinsi ve olcum kurali, urettigi urun (sef "Urunu degistir" ile degistirir), su anki is,
+// bakim / ariza kayitlari (elle girilen), son is emirleri, son 7 gun kullanilabilirlik.
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { lazy, Suspense, useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Loader2, Pencil } from "lucide-react";
+import { toast } from "sonner";
 import { PageHeader } from "@/components/iso/PageHeader";
-import { BilgiKutulari, Bolum, Yukleniyor } from "@/components/iso/FormParcalari";
+import { Alan, BilgiKutulari, Bolum, PencereBasligi, Yukleniyor, girdi } from "@/components/iso/FormParcalari";
 import { Tablo } from "@/components/iso/Islem";
-import { api } from "@/lib/api";
-import { durumAdi, sayi, tr } from "@/lib/sozluk";
-import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { api, hataMesaji } from "@/lib/api";
+import { rolVar, useOturum } from "@/lib/oturum";
+import { useTanimlar } from "@/lib/tanimlar";
+import { OLCUM_KURALI, OLCUMU_YAPAN, durumAdi, sayi, tr } from "@/lib/sozluk";
+import { DURUM_STIL, yerBul } from "@/components/fabrika3d/yerlesim";
+
+// 3D sahne (three.js) ayri parca olarak yalnizca bu sayfada yuklenir
+const Fabrika3D = lazy(() => import("@/components/fabrika3d/Fabrika3D"));
 
 export const Route = createFileRoute("/_panel/makineler")({ component: Makineler });
 
 type MakineOzet = {
-  id: string; kod: string; ad: string; tip: string; planX: number | null; planY: number | null;
+  id: string; kod: string; ad: string; tip: string; cinsAd: string; ciktiAdi: string; planX: number | null; planY: number | null;
+  makineUrunKod: string | null; makineUrunAd: string | null;
   isEmriNo: string | null; isEmriDurumu: string | null; hedefMiktar: number | null; urunKod: string | null; urunAd: string | null;
-  uretilen: number; bugunKarantina: number; durum: "CALISIYOR" | "ILK_PARCA" | "DURUYOR" | "BOS";
+  uretilen: number; bugunKarantina: number; durum: "CALISIYOR" | "ILK_PARCA" | "OLCUM" | "DURUYOR" | "BOS";
+  olcumBekleyenDk: number | null; olcumGecikti: boolean;
 };
 
-const RENK: Record<MakineOzet["durum"], string> = {
-  CALISIYOR: "bg-uygun text-white",
-  ILK_PARCA: "bg-dikkat text-white",
-  DURUYOR: "bg-dikkat-acik text-dikkat border border-dikkat/40",
-  BOS: "bg-white text-tas-500 border border-tas-300",
-};
-const DURUM_ADI: Record<MakineOzet["durum"], string> = { CALISIYOR: "Üretimde", ILK_PARCA: "İlk parça bekliyor", DURUYOR: "Duraklatıldı", BOS: "Boş" };
+const DURUMLAR: MakineOzet["durum"][] = ["CALISIYOR", "ILK_PARCA", "OLCUM", "DURUYOR", "BOS"];
 
 function Makineler() {
   const liste = useQuery({ queryKey: ["panel", "makineler"], queryFn: () => api<MakineOzet[]>("/panel/makineler"), refetchInterval: 20_000 });
   const [secili, setSecili] = useState<string | null>(null);
-  const yerlesik = (liste.data || []).filter((m) => m.planX !== null && m.planY !== null);
-  const yersiz = (liste.data || []).filter((m) => m.planX === null || m.planY === null);
+  const yersiz = (liste.data || []).filter((m) => !yerBul(m.kod));
+  // 3D sahneye giden veri (react-query ayni veriyi ayni nesneyle dondurdugu icin sahne bosuna yenilenmez)
+  const sahneVerisi = useMemo(
+    () =>
+      (liste.data || []).map((m) => ({
+        kod: m.kod, ad: m.ad, cinsAd: m.cinsAd,
+        durum: m.olcumGecikti ? "OLCUM_GECIKTI" : m.durum,
+        isEmriNo: m.isEmriNo, urunKod: m.urunKod, uretilen: m.uretilen, hedefMiktar: m.hedefMiktar,
+        makineUrunKod: m.makineUrunKod, olcumBekleyenDk: m.olcumBekleyenDk,
+      })),
+    [liste.data],
+  );
   return (
     <div>
-      <PageHeader eyebrow="Üretim" title="Makineler" description="Yerleşim planı: her makinede o an çalışan iş emri ve ürün. Ekran 20 saniyede bir yenilenir." />
+      <PageHeader eyebrow="Üretim" title="Makineler" description="Fabrikanın canlı 3D planı: her makinede o an çalışan iş emri ve durumu. Ekran 20 saniyede bir yenilenir." />
       <div className="space-y-6 p-8">
-        <div className="flex flex-wrap gap-3 text-xs">
-          {(Object.keys(RENK) as MakineOzet["durum"][]).map((d) => (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+          {DURUMLAR.map((d) => (
             <span key={d} className="flex items-center gap-1.5">
-              <span className={cn("inline-block h-3 w-5 rounded", RENK[d])} /> {DURUM_ADI[d]} ({(liste.data || []).filter((m) => m.durum === d).length})
+              <span className="inline-block h-3 w-5 rounded" style={{ background: DURUM_STIL[d].renk }} /> {DURUM_STIL[d].ad} ({(liste.data || []).filter((m) => m.durum === d).length})
             </span>
           ))}
+          {(liste.data || []).some((m) => m.olcumGecikti) && (
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-3 w-5 animate-pulse rounded" style={{ background: DURUM_STIL.OLCUM_GECIKTI.renk }} /> {DURUM_STIL.OLCUM_GECIKTI.ad} ({(liste.data || []).filter((m) => m.olcumGecikti).length})
+            </span>
+          )}
         </div>
         {!liste.data ? (
           <Yukleniyor />
         ) : (
-          <div className="relative h-[420px] overflow-hidden rounded-xl border border-tas-200 bg-[linear-gradient(0deg,transparent_24px,#eceae6_25px),linear-gradient(90deg,transparent_24px,#eceae6_25px)] bg-[size:25px_25px]">
-            {yerlesik.map((m) => (
-              <button
-                key={m.kod}
-                type="button"
-                onClick={() => setSecili(m.kod)}
-                title={`${m.kod} · ${DURUM_ADI[m.durum]}${m.isEmriNo ? ` · ${m.isEmriNo} · ${m.urunKod}` : ""}`}
-                style={{ left: `${m.planX}%`, top: `${m.planY}%` }}
-                className={cn(
-                  "absolute flex h-[70px] w-[8%] min-w-[76px] -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-md px-1 text-xs font-bold leading-tight shadow-sm transition hover:scale-105",
-                  RENK[m.durum],
-                  secili === m.kod && "ring-2 ring-murekkep ring-offset-2",
-                )}
-              >
-                <span className="font-mono">{m.kod}</span>
-                {m.isEmriNo ? (
-                  <>
-                    <span className="max-w-full truncate text-[10px] font-semibold">{m.urunKod}</span>
-                    <span className="text-[10px] font-medium opacity-80">{sayi(m.uretilen, 0)}/{sayi(m.hedefMiktar, 0)}</span>
-                  </>
-                ) : (
-                  <span className="text-[10px] font-medium opacity-80">boş</span>
-                )}
-              </button>
-            ))}
+          <Suspense fallback={<div className="grid h-[calc(100vh-280px)] min-h-[520px] place-items-center rounded-xl bg-[#0e0f12] text-sm text-white/60">3D plan yükleniyor…</div>}>
+            <Fabrika3D makineler={sahneVerisi} secili={secili} onSec={setSecili} />
+          </Suspense>
+        )}
+        {(liste.data || []).some((m) => m.olcumGecikti) && (
+          <div className="rounded-lg border border-unity/30 bg-sorun-acik px-4 py-3 text-sm text-unity-koyu">
+            <b>Ölçüm gecikiyor:</b>{" "}
+            {(liste.data || []).filter((m) => m.olcumGecikti).map((m) => `${m.kod} (${sayi(m.olcumBekleyenDk, 0)} dk)`).join(", ")}. Yeni{" "}
+            makaranın ölçümü yapılmadan bir sonraki makara kapatılamaz. Kalite → bekleyen işler.
           </div>
         )}
         {yersiz.length > 0 && (
           <p className="text-xs text-tas-500">
-            Planda yeri olmayan makineler: {yersiz.map((m) => <button key={m.kod} className="mx-1 font-mono underline" onClick={() => setSecili(m.kod)}>{m.kod}</button>)} (Tanımlar → Makineler'de Plan X / Plan Y girin, 0–100).
+            3D planda yeri olmayan makineler: {yersiz.map((m) => <button key={m.kod} className="mx-1 font-mono underline" onClick={() => setSecili(m.kod)}>{m.kod}</button>)} (kartını açmak için tıklayın).
           </p>
         )}
         {secili && <MakineKarti kod={secili} />}
@@ -85,24 +91,51 @@ function Makineler() {
 }
 
 function MakineKarti({ kod }: { kod: string }) {
+  const oturum = useOturum();
+  const degistirebilir = rolVar(oturum, "SEF");
+  const [urunDegistir, setUrunDegistir] = useState(false);
   const k = useQuery({ queryKey: ["panel", "makine", kod], queryFn: () => api<any>(`/panel/makineler/${kod}`), refetchInterval: 20_000 });
   if (!k.data) return <Yukleniyor />;
   const d = k.data;
   const s7 = d.son7Gun;
+  const m = d.makine;
+  const kural = OLCUM_KURALI.find((x) => x[0] === m.olcumKurali)?.[1] || m.olcumKurali;
+  const kuralAyrinti = [
+    m.olcumKurali === "MAKARA" || m.olcumKurali === "IKISI" ? (m.olcumHerMakara > 1 ? `${m.olcumHerMakara} ${tr(m.ciktiAdi).toLocaleLowerCase("tr")} değişiminde bir` : `her ${tr(m.ciktiAdi).toLocaleLowerCase("tr")} değişiminde`) : null,
+    m.olcumKurali === "SURE" || m.olcumKurali === "IKISI" ? `en geç ${m.olcumAraligiDk} dk'da bir` : null,
+    m.olcumKurali !== "YOK" ? `ölçen: ${(OLCUMU_YAPAN.find((x) => x[0] === m.olcumuYapan)?.[1] || "").toLocaleLowerCase("tr")}` : null,
+    m.olcumKurali !== "YOK" && m.olcumUyariDk > 0 ? `${m.olcumUyariDk} dk'da ölçülmezse uyarı` : null,
+  ].filter(Boolean);
   return (
     <div className="grid gap-6 lg:grid-cols-[1.3fr_1fr]">
       <div className="space-y-5">
-        <Bolum baslik={<><span className="font-mono">{d.makine.kod}</span> · {tr(d.makine.ad)}</>} sag={<span className="text-xs text-tas-500">{d.makine.tip}</span>}>
+        <Bolum baslik={<><span className="font-mono">{m.kod}</span> · {tr(m.ad)}</>} sag={<span className="text-xs text-tas-500">{tr(m.cinsAd)}</span>}>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-tas-200 bg-tas-50 px-4 py-3 text-sm">
+            <div>
+              <div className="text-[11px] uppercase tracking-wider text-tas-400">Ürettiği ürün</div>
+              <b className="text-murekkep">{m.urunKod ? `${m.urunKod} ${tr(m.urunAd)}` : "Ürün atanmamış (iş emri açılamaz)"}</b>
+              <div className="mt-1 text-xs text-tas-500">
+                Makineden çıkan: <b>{tr(m.ciktiAdi)}</b> · kesilen parça: <b>{tr(m.parcaAdi)}</b> · proses ölçümü: <b>{kural}</b>
+                {kuralAyrinti.length > 0 && <> ({kuralAyrinti.join(", ")})</>}
+              </div>
+            </div>
+            {degistirebilir && (
+              <Button variant="outline" size="sm" onClick={() => setUrunDegistir(true)} className="gap-1.5" disabled={!!d.isEmri} title={d.isEmri ? "Makinede iş varken ürün değiştirilemez" : undefined}>
+                <Pencil className="h-3.5 w-3.5" /> Ürünü değiştir
+              </Button>
+            )}
+          </div>
           <BilgiKutulari
             kutular={[
-              ["Şu anki iş", d.isEmri ? `${d.isEmri.no} (${durumAdi(d.isEmri.durum)})` : "—"],
-              ["Ürün", d.isEmri ? `${d.isEmri.urunKod} ${tr(d.isEmri.urunAd)}` : "—"],
+              ["Şu anki iş", d.isEmri ? <Link to={"/tablo/uretim-emri" as any} search={{ ac: d.isEmri.no } as any} className="hover:text-unity">{`${d.isEmri.no} (${durumAdi(d.isEmri.durum)})`}</Link> : "—"],
+              ["İşin ürünü", d.isEmri ? `${d.isEmri.urunKod} ${tr(d.isEmri.urunAd)}` : "—"],
               ["Üretilen / hedef", d.isEmri ? `${sayi(d.isEmri.uretilen, 0)} / ${sayi(d.isEmri.hedefMiktar, 0)}` : "—"],
               ["7 gün kullanılabilirlik", s7.deger === null ? "–" : `%${sayi(s7.deger)}`],
             ]}
           />
           <p className="mt-3 text-[11px] text-tas-400">
             Son 7 gün: planlı {sayi(s7.planliDk, 0)} dk − planlı bakım {sayi(s7.planliDurusDk, 0)} dk − arıza {sayi(s7.plansizDurusDk, 0)} dk (bakım / arıza kayıtlarından).
+            Cins, adlar ve ölçüm kuralı Tanımlar → Makineler / Makine cinsleri'nden değişir.
           </p>
         </Bolum>
         <Bolum baslik="Bakım ve arıza kayıtları">
@@ -122,6 +155,62 @@ function MakineKarti({ kod }: { kod: string }) {
           { baslik: "Durum", hucre: (r) => durumAdi(r.durum) },
         ]} />
       </Bolum>
+      {urunDegistir && <UrunDegistir makine={m} kapat={() => setUrunDegistir(false)} />}
     </div>
+  );
+}
+
+// Makinenin urununu degistir (sef / yonetici). Acilmis is emirleri kendi urunleriyle kalir.
+function UrunDegistir({ makine, kapat }: { makine: any; kapat: () => void }) {
+  const qc = useQueryClient();
+  const t = useTanimlar();
+  const [urunId, setUrunId] = useState("");
+  const [gerekce, setGerekce] = useState("");
+  const m = useMutation({
+    mutationFn: () => api<any>(`/tanimlar/makineler/${makine.kod}/urun`, { govde: { urunId, gerekce: gerekce.trim() } }),
+    onSuccess: (c) => {
+      toast.success(`${c.kod} artık ${c.yeniUrun} üretiyor.`);
+      if (c.eskiUrunlePlanlanan?.length) toast.warning(`Planlanmış ${c.eskiUrunlePlanlanan.join(", ")} eski ürünle (${c.eskiUrun}) duruyor. Gerekirse iptal edip yeniden açın.`);
+      qc.invalidateQueries();
+      kapat();
+    },
+    onError: (e) => toast.error(hataMesaji(e, "Ürün değiştirilemedi.")),
+  });
+  return (
+    <Dialog open onOpenChange={(o) => !o && !m.isPending && kapat()}>
+      <DialogContent className="max-w-lg p-0">
+        <PencereBasligi ust={`Makineler · ${makine.kod}`} baslik="Ürünü değiştir" aciklama="İş emirleri bu makinenin ürününü kullanır. Açılmış iş emirleri kendi ürünleriyle kalır; değişiklik kayda geçer." />
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (urunId && gerekce.trim().length >= 5) m.mutate();
+          }}
+          className="space-y-4 px-6 pb-6"
+        >
+          <Alan etiket="Yeni ürün">
+            <select className={girdi} value={urunId} onChange={(e) => setUrunId(e.target.value)}>
+              <option value="">Seçiniz</option>
+              {t.data?.urunler.filter((u) => u.id !== makine.urunId).map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.kod} — {tr(u.ad)}
+                </option>
+              ))}
+            </select>
+          </Alan>
+          <Alan etiket="Gerekçe" ipucu="En az 5 karakter; değişiklik izine yazılır">
+            <input className={girdi} value={gerekce} onChange={(e) => setGerekce(e.target.value)} placeholder="Ör. Spiral siparişi için" />
+          </Alan>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={kapat}>
+              Vazgeç
+            </Button>
+            <Button type="submit" disabled={!urunId || gerekce.trim().length < 5 || m.isPending} className="bg-unity font-semibold hover:bg-unity-koyu">
+              {m.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+              Kaydet
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

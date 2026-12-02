@@ -8,16 +8,33 @@ const d = require("../lib/dogrula");
 const { ROLLER } = require("../lib/sabitler");
 const { rol } = require("../middleware/auth");
 const { izYaz, farklar } = require("../services/iz");
+const { urunAtamaKontrol, calisanIsKontrol, urunHazirMi } = require("../services/makine");
 
 const router = express.Router();
 
 // Her tanim turu: tablo, alanlar (istek adi -> kolon + tip), siralama
 // Tip: 'kod' | 'metin' | 'sayi' | 'uuid' | dizi (secenekler). Sonu '?' ise zorunlu degil.
 const TURLER = {
+  // Makine cinsi: her firma kendisi tanimlar (Orgu, Ekstruder, Bobinoz...). Proses olcum kurali ve
+  // ilk parca / makara olcumunu kimin yaptigi cinse gore belirlenir.
+  "makine-cinsleri": {
+    tablo: "makine_cinsi",
+    sirala: "kod",
+    alanlar: {
+      kod: "kod",
+      ad: "metin",
+      olcumKurali: ["MAKARA", "SURE", "IKISI", "YOK"],
+      olcumHerMakara: "sayi?",
+      olcumAraligiDk: "sayi?",
+      olcumUyariDk: "sayi?",
+      olcumuYapan: ["KALITE", "IKISI"],
+    },
+  },
+  // Makine karti: cinsi, urettigi urun, makineden cikanin ve kesilen parcanin adi. Is emri bunlari buradan alir.
   makineler: {
     tablo: "makine",
     sirala: "kod",
-    alanlar: { kod: "kod", ad: "metin", tip: ["ORGU", "EKSTRUZYON", "METRAJ", "MASURA", "DIGER"], planX: "sayi?", planY: "sayi?" },
+    alanlar: { kod: "kod", ad: "metin", cinsiId: "uuid", urunId: "uuid?", ciktiAdi: "metin?", parcaAdi: "metin?", planX: "sayi?", planY: "sayi?" },
   },
   malzemeler: {
     tablo: "malzeme",
@@ -66,7 +83,7 @@ function alanlariOku(tur, govde, kismi) {
     if (Array.isArray(t)) deger = d.secim(v, ad, t, { zorunlu: !kismi });
     else if (t === "kod") deger = v === undefined && kismi ? undefined : d.kod(v, ad);
     else if (t === "sayi") deger = d.sayi(v, ad, { zorunlu: !istege && !kismi });
-    else if (t === "uuid") deger = d.metin(v, ad, { zorunlu: !kismi, max: 40 });
+    else if (t === "uuid") deger = d.metin(v, ad, { zorunlu: !istege && !kismi, max: 40 });
     else if (t === "bool") deger = v === undefined || v === null || v === "" ? (kismi ? undefined : null) : d.bool(v);
     else deger = d.metin(v, ad, { zorunlu: !istege && !kismi });
     // Yeni kayitta bos birakilan istege bagli alan gonderilmez: veritabanindaki varsayilan (ornek: olcu birimi 'm') kullanilir
@@ -192,8 +209,8 @@ router.patch(
   }),
 );
 
-// Tanimlarin mantik kontrolu (kayit birlesik haliyle kontrol edilir: PATCH'te eski + yeni)
-async function tanimKontrol(c, tabloAdi, F, k) {
+// Tanimlarin mantik kontrolu (kayit birlesik haliyle kontrol edilir: PATCH'te eski + yeni; eski: PATCH'te onceki hali)
+async function tanimKontrol(c, tabloAdi, F, k, eski = null) {
   const sahip = async (tablo, id, ad) => {
     if (!id) return;
     const r = await bir(c, `SELECT 1 FROM ${tablo} WHERE id = $1 AND firma_id = $2`, [id, F]);
@@ -216,6 +233,41 @@ async function tanimKontrol(c, tabloAdi, F, k) {
     for (const [ad, x] of [["Plan X", num(k.plan_x)], ["Plan Y", num(k.plan_y)]]) {
       if (x !== null && (x < 0 || x > 100)) throw hatalar.gecersiz(`${ad} 0 ile 100 arasinda olmali (yerlesim planinda yuzde)`);
     }
+    if (!k.cinsi_id) throw hatalar.gecersiz("Makine cinsi zorunlu (Tanimlar -> Makine cinsleri)");
+    const cins = await bir(c, "SELECT * FROM makine_cinsi WHERE id = $1 AND firma_id = $2", [k.cinsi_id, F]);
+    if (!cins) throw hatalar.gecersiz("Makine cinsi bulunamadi");
+    if (!cins.aktif && (!eski || eski.cinsi_id !== k.cinsi_id)) throw hatalar.gecersiz(`${cins.ad} cinsi pasif; makineye secilemez`);
+    for (const [ad, alan] of [["Makineden cikanin adi", "cikti_adi"], ["Kesilen parcanin adi", "parca_adi"]]) {
+      if (!eski && k[alan] === undefined) continue; // yeni kayitta bos: varsayilan (Top / Makara)
+      const v = k[alan] === null || k[alan] === undefined ? "" : String(k[alan]).trim();
+      if (!v) throw hatalar.gecersiz(`${ad} bos olamaz (ornek: Top, Makara, Bobin)`);
+      if (v.length > 30) throw hatalar.gecersiz(`${ad} en fazla 30 karakter olabilir`);
+    }
+    const urunDegisti = !eski ? !!k.urun_id : eski.urun_id !== (k.urun_id || null);
+    if (eski && urunDegisti) await calisanIsKontrol(c, eski.id, eski.kod);
+    // Urun yeni atandiysa ya da cins degistiyse (olcum kurali degisebilir) urun karti bu cinse uygun olmali
+    if (k.urun_id && (urunDegisti || (eski && eski.cinsi_id !== k.cinsi_id))) await urunAtamaKontrol(c, F, k.urun_id, cins.olcum_kurali);
+  }
+  if (tabloAdi === "makine_cinsi") {
+    const tam = (v, ad, min, max) => {
+      if (v === null || v === undefined) return;
+      const n = Number(v);
+      if (!Number.isInteger(n) || n < min || n > max) throw hatalar.gecersiz(`${ad} ${min} ile ${max} arasinda tam sayi olmali`);
+    };
+    tam(k.olcum_her_makara, "Kac makarada bir olcum", 1, 100);
+    tam(k.olcum_araligi_dk, "Olcum araligi (dk)", 1, 1440);
+    tam(k.olcum_uyari_dk, "Olcum bekleme uyarisi (dk)", 0, 1440);
+    if (["SURE", "IKISI"].includes(k.olcum_kurali) && (k.olcum_araligi_dk === null || k.olcum_araligi_dk === undefined)) {
+      throw hatalar.gecersiz("Sureye gore olcumde 'en gec kac dakikada bir' girilmeli");
+    }
+    // Cinsin kurali proses olcumu istiyorsa, bu cinsteki makinelerin urunlerinin proses kontrol plani olmali
+    if (eski && k.olcum_kurali !== "YOK" && eski.olcum_kurali !== k.olcum_kurali) {
+      const mk = await c.query("SELECT kod, urun_id FROM makine WHERE cinsi_id = $1 AND aktif AND urun_id IS NOT NULL", [eski.id]);
+      for (const m of mk.rows) {
+        const eksik = await urunHazirMi(c, m.urun_id, k.olcum_kurali);
+        if (eksik.length) throw hatalar.engel(`${m.kod} makinesinin urununde eksik var: ${eksik.join(", ")}. Once urun kartini tamamlayin.`, "URUN_KARTI_EKSIK");
+      }
+    }
   }
   if (tabloAdi === "urun") {
     if (k.kesim_boyu !== null && k.kesim_boyu !== undefined && !(num(k.kesim_boyu) > 0)) throw hatalar.gecersiz("Kesim boyu sifirdan buyuk olmali");
@@ -225,16 +277,15 @@ async function tanimKontrol(c, tabloAdi, F, k) {
 
 // ---- Firma ayarlari (yalnizca ADMIN) ----
 // Her anahtar dogrulanir; bilinmeyen anahtar kabul edilmez. Her degisiklik izlenir.
+// Proses olcum araligi ve ilk parcayi kimin onaylayacagi artik makine cinsindedir (Tanimlar -> Makine cinsleri).
 const AYAR_TURU = {
   dengeToleransiYuzde: ["sayi", 0, 50],
   kesimToleransiYuzde: ["sayi", 0, 10],
   numuneSaklamaYil: ["sayi", 0, 30],
-  prosesOlcumAraligiDk: ["sayi", 0, 1440],
   isEmriOnayZorunlu: ["bool"],
   sevkiyatOnayZorunlu: ["bool"],
   numuneZorunlu: ["bool"],
   olcumAletiZorunlu: ["bool"],
-  ilkParcaOperatorOnaylayabilir: ["bool"],
   vardiyalar: ["vardiya"],
   kpiHedefleri: ["kpi"],
 };
@@ -303,6 +354,46 @@ router.patch(
   }),
 );
 
+// ---- Makinenin urununu degistir (Makineler ekrani; sef ve yonetici) ----
+// POST /api/tanimlar/makineler/:kod/urun  { urunId, gerekce }
+// Makinede calisan is varken degistirilemez. Acilmis is emirleri kendi urunleriyle kalir (kayitlari degismez).
+router.post(
+  "/makineler/:kod/urun",
+  rol(ROLLER.SEF),
+  sar(async (req, res) => {
+    const urunId = d.metin(req.body.urunId, "Urun", { max: 40 });
+    const gerekce = d.metin(req.body.gerekce, "Gerekce", { max: 500 });
+    if (gerekce.length < 5) throw hatalar.gecersiz("Gerekce en az 5 karakter olmali");
+    const sonuc = await tx(async (c) => {
+      const F = req.ctx.firmaId;
+      const m = await bir(
+        c,
+        `SELECT m.*, mc.olcum_kurali, u.kod AS urun_kod FROM makine m JOIN makine_cinsi mc ON mc.id = m.cinsi_id
+           LEFT JOIN urun u ON u.id = m.urun_id
+          WHERE m.firma_id = $1 AND m.kod = $2 FOR UPDATE OF m`,
+        [F, String(req.params.kod).toUpperCase()],
+      );
+      if (!m) throw hatalar.bulunamadi("Makine bulunamadi");
+      if (!m.aktif) throw hatalar.engel(`${m.kod} pasif`, "YANLIS_DURUM");
+      if (m.urun_id === urunId) throw hatalar.gecersiz(`${m.kod} zaten bu urunu uretiyor`);
+      await calisanIsKontrol(c, m.id, m.kod);
+      const urun = await urunAtamaKontrol(c, F, urunId, m.olcum_kurali);
+      await c.query("UPDATE makine SET urun_id = $1 WHERE id = $2", [urun.id, m.id]);
+      await izYaz(c, req.ctx, {
+        tablo: "makine", kayitId: m.id, islem: "GUNCELLEME",
+        degisiklikler: [{ alan: "urun", eski: m.urun_kod || null, yeni: urun.kod }],
+        gerekce,
+      });
+      const planli = await c.query(
+        "SELECT no FROM is_emri WHERE makine_id = $1 AND durum = 'PLANLANDI' AND urun_id <> $2 ORDER BY olusturma_zamani",
+        [m.id, urun.id],
+      );
+      return { kod: m.kod, eskiUrun: m.urun_kod || null, yeniUrun: urun.kod, eskiUrunlePlanlanan: planli.rows.map((x) => x.no) };
+    });
+    res.json(sonuc);
+  }),
+);
+
 // ---- Genel tanim uclari ----
 
 // GET /api/tanimlar/:tur?hepsi=1  (hepsi=1 pasifleri de getirir)
@@ -350,7 +441,7 @@ router.patch(
     const guncel = await tx(async (c) => {
       const eski = await bir(c, `SELECT * FROM ${tur.tablo} WHERE id = $1 AND firma_id = $2 FOR UPDATE`, [req.params.id, req.ctx.firmaId]);
       if (!eski) throw hatalar.bulunamadi();
-      await tanimKontrol(c, tur.tablo, req.ctx.firmaId, { ...eski, ...alanlar });
+      await tanimKontrol(c, tur.tablo, req.ctx.firmaId, { ...eski, ...alanlar }, eski);
       const set = kolonlar.map((k, i) => `${k} = $${i + 3}`).join(", ");
       const r = await bir(c, `UPDATE ${tur.tablo} SET ${set} WHERE id = $1 AND firma_id = $2 RETURNING *`, [
         eski.id,

@@ -13,30 +13,17 @@ const { birimBul, birimOlustur, bagla, birimGuncelle, blokeKontrol, firmaAyarlar
 const { onayOlustur, onayKontrol, onaySifirla, onayEsitle } = require("../services/onay");
 const { yuvarla, sifirMi } = require("../lib/miktar");
 const { aletKontrol } = require("../services/alet");
+const { makineKurali, makaraKurali, sureKurali, olcumYetkili, urunHazirMi } = require("../services/makine");
 
 const router = express.Router();
 
-// Urun karti uretime hazir mi? Recete (gram/metre) ve kontrol plani olmadan
-// miktar dengesi ve kalite gecitleri calismaz; is emri acilmaz (bolum 6.3, 11).
-async function urunHazirMi(c, urunId) {
-  const r = await bir(
-    c,
-    `SELECT (SELECT count(*) FROM recete WHERE urun_id = $1) AS recete,
-            (SELECT count(*) FROM karakteristik WHERE urun_id = $1 AND asama = 'ILK_PARCA' AND aktif) AS ilk_parca,
-            (SELECT count(*) FROM karakteristik WHERE urun_id = $1 AND asama = 'METRAJ' AND aktif) AS metraj`,
-    [urunId],
-  );
-  const eksik = [];
-  if (!r.recete) eksik.push("recete (gram/metre)");
-  if (!r.ilk_parca) eksik.push("ilk parca kontrol plani");
-  if (!r.metraj) eksik.push("metraj kontrol plani");
-  return eksik;
-}
+// Urun karti uretime hazir mi? (services/makine.js -> urunHazirMi). Hazir degilse is emri acilmaz (bolum 6.3, 11).
 
 async function isEmriBul(c, F, no, { kilit = true } = {}) {
   const ie = await bir(
     c,
-    `SELECT ie.*, u.kod AS urun_kod, u.ad AS urun_ad, u.olcu_birimi AS urun_birimi, m.kod AS makine_kod
+    `SELECT ie.*, u.kod AS urun_kod, u.ad AS urun_ad, u.olcu_birimi AS urun_birimi, m.kod AS makine_kod,
+            m.cikti_adi, m.parca_adi
        FROM is_emri ie JOIN urun u ON u.id = ie.urun_id JOIN makine m ON m.id = ie.makine_id
       WHERE ie.firma_id = $1 AND ie.no = $2 ${kilit ? "FOR UPDATE OF ie" : ""}`,
     [F, String(no).toUpperCase()],
@@ -71,23 +58,32 @@ async function sayaclar(c, ieId) {
   return r;
 }
 
-// POST /api/is-emirleri  { urunId, makineId, hedefMiktar, planlananTarih?, oncelik?, musteriId?, siparisNo?, aciklama? }
+// POST /api/is-emirleri  { makineId, hedefMiktar, planlananTarih?, oncelik?, musteriId?, siparisNo?, aciklama?, atananId }
+// Urun SECILMEZ: makinenin kartindaki urun kullanilir (Tanimlar -> Makineler / Makineler ekrani).
+// urunId gonderilirse makinenin urunuyle ayni olmalidir (eski istemciler icin).
 router.post(
   "/",
   rol(ROLLER.SEF),
   sar(async (req, res) => {
     const b = req.body;
-    const urunId = d.metin(b.urunId, "Urun", { max: 40 });
+    const istenenUrunId = d.metin(b.urunId, "Urun", { zorunlu: false, max: 40 });
     const makineId = d.metin(b.makineId, "Makine", { max: 40 });
     const hedef = d.sayi(b.hedefMiktar, "Hedef miktar", { pozitif: true });
     const oncelik = d.sayi(b.oncelik, "Oncelik", { zorunlu: false, min: 1, max: 5 }) ?? 3;
     const sonuc = await tx(async (c) => {
       const F = req.ctx.firmaId;
-      const urun = await bir(c, "SELECT * FROM urun WHERE id = $1 AND firma_id = $2 AND aktif", [urunId, F]);
-      if (!urun) throw hatalar.gecersiz("Urun bulunamadi veya pasif");
       const makine = await bir(c, "SELECT * FROM makine WHERE id = $1 AND firma_id = $2 AND aktif", [makineId, F]);
       if (!makine) throw hatalar.gecersiz("Makine bulunamadi veya pasif");
-      const eksik = await urunHazirMi(c, urun.id);
+      const kural = await makineKurali(c, makine.id);
+      if (!makine.urun_id) {
+        throw hatalar.engel(`${makine.kod} makinesine urun atanmamis. Tanimlar -> Makineler ya da Makineler ekranindan urunu secin.`, "MAKINEDE_URUN_YOK");
+      }
+      if (istenenUrunId && istenenUrunId !== makine.urun_id) {
+        throw hatalar.engel(`${makine.kod} baska bir urun uretiyor. Urun is emrinde secilmez, makinenin kartindan gelir.`, "URUN_MAKINEYE_UYMUYOR");
+      }
+      const urun = await bir(c, "SELECT * FROM urun WHERE id = $1 AND firma_id = $2 AND aktif", [makine.urun_id, F]);
+      if (!urun) throw hatalar.engel(`${makine.kod} makinesinin urunu pasif. Makineye aktif bir urun secin.`, "URUN_PASIF");
+      const eksik = await urunHazirMi(c, urun.id, kural.olcum_kurali);
       if (eksik.length) throw hatalar.engel(`${urun.kod} urun kartinda eksik var: ${eksik.join(", ")}. Tanimlar'dan tamamlayin.`, "URUN_KARTI_EKSIK");
       if (b.musteriId) {
         const mu = await bir(c, "SELECT 1 FROM musteri WHERE id = $1 AND firma_id = $2 AND aktif", [b.musteriId, F]);
@@ -131,7 +127,7 @@ router.get(
     const r = await pool.query(
       `SELECT ie.id, ie.no, ie.durum, ie.hedef_miktar, ie.planlanan_tarih, ie.oncelik, ie.siparis_no, ie.aciklama,
               ie.baslangic, ie.bitis, ie.olusturma_zamani, ie.denge,
-              u.kod AS urun_kod, u.ad AS urun_ad, u.olcu_birimi, m.kod AS makine_kod, mu.unvan AS musteri,
+              u.kod AS urun_kod, u.ad AS urun_ad, u.olcu_birimi, m.kod AS makine_kod, m.cikti_adi, mu.unvan AS musteri,
               COALESCE(s.uretilen, 0) AS uretilen, COALESCE(s.karantina, 0) AS karantina,
               ko.ad_soyad AS olusturan_ad, ki.ad_soyad AS iptal_eden_ad, ie.iptal_zamani, ie.iptal_gerekcesi,
               o.id AS onay_id, o.durum AS onay_durum, o.atanan AS onay_atanan_id, ka.ad_soyad AS onay_atanan_ad,
@@ -193,8 +189,14 @@ router.get(
       sayaclar(pool, ie.id),
     ]);
     const proses = await prosesDurumu(pool, ie);
+    const k = await makineKurali(pool, ie.makine_id);
     res.json({
       isEmri: ie,
+      makine: {
+        kod: k.kod, ad: k.ad, cinsAd: k.cins_ad, ciktiAdi: k.cikti_adi, parcaAdi: k.parca_adi,
+        olcumKurali: k.olcum_kurali, olcumHerMakara: k.olcum_her_makara, olcumAraligiDk: k.olcum_araligi_dk,
+        olcumUyariDk: k.olcum_uyari_dk, olcumuYapan: k.olcumu_yapan,
+      },
       prosesDurumu: proses,
       sayaclar: sayac,
       baglamalar: baglamalar.rows,
@@ -219,15 +221,25 @@ router.post(
       await onayKontrol(c, req.ctx.firmaId, "IS_EMRI", ie.no, { zorunlu: ayar.isEmriOnayZorunlu !== false, islem: "uretime baslanamaz" });
       const baska = await bir(
         c,
-        `SELECT no FROM is_emri WHERE makine_id = $1 AND id <> $2 AND durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR')`,
+        `SELECT no FROM is_emri WHERE makine_id = $1 AND id <> $2 AND durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR','OLCUM_BEKLIYOR')`,
         [ie.makine_id, ie.id],
       );
       if (baska) throw hatalar.engel(`${ie.makine_kod} makinesinde ${baska.no} zaten calisiyor`, "MAKINE_DOLU");
       // Ilk parca onayi yalnizca isin en basinda istenir. Bir kez onaylandiysa duraklatmadan donuste
       // dogrudan uretime gecilir (proses olcumu tolerans disiysa top, uygun proses olcumu olmadan kapanmaz).
       const ilkParcaVar = await bir(c, "SELECT 1 FROM olcum WHERE is_emri_id = $1 AND asama = 'ILK_PARCA' AND sonuc = 'UYGUN' LIMIT 1", [ie.id]);
-      const yeni = ilkParcaVar ? S.URETIMDE : S.ILK_PARCA_BEKLIYOR;
-      await durumDegistir(c, req.ctx, ie, yeni);
+      let yeni = ilkParcaVar ? S.URETIMDE : S.ILK_PARCA_BEKLIYOR;
+      let gerekce;
+      if (ilkParcaVar) {
+        // Makara kurali: yeni makaranin olcumu yapilmadan ya da tolerans disi olcumden sonra
+        // uretime donulmez; is tekrar kaliteye paslanir ("Olcum bekliyor").
+        const pd = await prosesDurumu(c, ie);
+        if (pd.planVar && makaraKurali(pd.kural) && (pd.makaraOlcumuGerekli || pd.duzeltmeBekliyor)) {
+          yeni = S.OLCUM_BEKLIYOR;
+          gerekce = pd.duzeltmeBekliyor ? "Ayar duzeltildi, yeniden olcum bekleniyor" : `Yeni ${pd.ciktiAdi} olcumu bekleniyor`;
+        }
+      }
+      await durumDegistir(c, req.ctx, ie, yeni, gerekce);
       if (!ie.baslangic) {
         await c.query("UPDATE is_emri SET baslangic = now() WHERE id = $1", [ie.id]);
         await olayYaz(c, req.ctx, { tip: OLAY.IS_EMRI_BASLADI, isEmriId: ie.id, aciklama: ie.makine_kod });
@@ -246,7 +258,7 @@ router.post(
     const sonuc = await tx(async (c) => {
       const F = req.ctx.firmaId;
       const ie = await isEmriBul(c, F, req.params.no);
-      durumBekle(ie, [S.ILK_PARCA_BEKLIYOR, S.URETIMDE, S.DURAKLATILDI], "hammadde baglama");
+      durumBekle(ie, [S.ILK_PARCA_BEKLIYOR, S.URETIMDE, S.OLCUM_BEKLIYOR, S.DURAKLATILDI], "hammadde baglama");
       const birim = await birimBul(c, F, req.body.barkod, { tipler: ["RM", "WIP"] });
       blokeKontrol(birim);
       if (birim.durum !== D.KABUL) {
@@ -312,7 +324,7 @@ router.post(
     const sonuc = await tx(async (c) => {
       const F = req.ctx.firmaId;
       const ie = await isEmriBul(c, F, req.params.no);
-      durumBekle(ie, [S.ILK_PARCA_BEKLIYOR, S.URETIMDE, S.DURAKLATILDI], "hammadde cikarma");
+      durumBekle(ie, [S.ILK_PARCA_BEKLIYOR, S.URETIMDE, S.OLCUM_BEKLIYOR, S.DURAKLATILDI], "hammadde cikarma");
       if (req.body.kalanMiktar === undefined || req.body.kalanMiktar === "") throw hatalar.gecersiz("Kalan miktar zorunlu (bitmisse 0 girin)");
       const birim = await birimBul(c, F, req.body.barkod, { kilit: false });
       const g = await bir(c, "SELECT * FROM is_emri_baglama WHERE is_emri_id = $1 AND birim_id = $2 AND cikarma_zamani IS NULL FOR UPDATE", [ie.id, birim.id]);
@@ -336,7 +348,9 @@ router.post(
       const ayar = await firmaAyarlari(c, F);
       const alet = await aletKontrol(c, F, req.body.aletKod, { zorunlu: ayar.olcumAletiZorunlu === true });
       const kalite = req.kullanici.roller.some((r) => r === ROLLER.KALITE || r === ROLLER.ADMIN);
-      if (!kalite && !ayar.ilkParcaOperatorOnaylayabilir) throw hatalar.yasak("Ilk parca onayini kalite verir");
+      // Kim onaylar: makine cinsinde belirlenir (Tanimlar -> Makine cinsleri -> "Ilk parca ve makara olcumunu kim yapar")
+      const mk = await makineKurali(c, ie.makine_id);
+      if (!olcumYetkili(req.kullanici, mk.olcumu_yapan)) throw hatalar.yasak("Ilk parca onayini kalite verir");
 
       const kars = await c.query("SELECT * FROM karakteristik WHERE urun_id = $1 AND asama = 'ILK_PARCA' AND aktif", [ie.urun_id]);
       const eksik = kars.rows.filter((k) => !olcumler.some((o) => o.karakteristikId === k.id));
@@ -377,7 +391,7 @@ router.post(
     const sonuc = await tx(async (c) => {
       const F = req.ctx.firmaId;
       const ie = await isEmriBul(c, F, req.params.no);
-      durumBekle(ie, [S.URETIMDE, S.ILK_PARCA_BEKLIYOR, S.DURAKLATILDI], "karantina kaydi");
+      durumBekle(ie, [S.URETIMDE, S.ILK_PARCA_BEKLIYOR, S.OLCUM_BEKLIYOR, S.DURAKLATILDI], "karantina kaydi");
       const hata = await bir(c, "SELECT * FROM hata_kodu WHERE firma_id = $1 AND kod = $2 AND aktif", [F, String(req.body.hataKodu || "").toUpperCase()]);
       if (!hata) throw hatalar.gecersiz("Hata kodu bulunamadi");
       const ayar = await firmaAyarlari(c, F);
@@ -419,6 +433,9 @@ router.post(
           `Periyodik proses olcumu gecikti (son uygun olcum ${pd.gecenDk} dk once, aralik ${pd.aralikDk} dk). Once proses olcumu yapin.`,
           "PROSES_OLCUM_GECIKTI",
         );
+      }
+      if (pd.makaraOlcumuGerekli) {
+        throw hatalar.engel(`Yeni ${pd.ciktiAdi} olcumu yapilmadan ${pd.ciktiAdi} kapatilamaz. Kalitenin olcmesini bekleyin.`, "MAKARA_OLCUMU_BEKLIYOR");
       }
       // Bu topun baslangici: onceki topun bitisi ya da is emrinin baslangici
       const onceki = await bir(c, "SELECT max(olusturma_zamani) AS t FROM birim WHERE is_emri_id = $1 AND tip = 'FG_LOT'", [ie.id]);
@@ -475,7 +492,14 @@ router.post(
           if (fark > 0.05) uyari = `Agirlik metrajla uyumsuz: beklenen ~${yuvarla(beklenen, 2)} kg, girilen ${agirlik} kg. Metraji kontrol edin.`;
         }
       }
-      return { lot, top, etiket, uyari, karantinaBaglanan: kr.rows.length, sayaclar: await sayaclar(c, ie.id) };
+      // Makara kurali: bu degisimde olcum gerekiyorsa is kaliteye paslanir; olcum uygun cikmadan sonraki makara kapatilamaz
+      const sonra = await prosesDurumu(c, ie);
+      let durum = S.URETIMDE;
+      if (sonra.makaraOlcumuGerekli) {
+        await durumDegistir(c, req.ctx, ie, S.OLCUM_BEKLIYOR, `${ie.cikti_adi} degisti (${lotNo}); yeni ${ie.cikti_adi} olcumu bekleniyor`);
+        durum = S.OLCUM_BEKLIYOR;
+      }
+      return { lot, top, etiket, uyari, karantinaBaglanan: kr.rows.length, sayaclar: await sayaclar(c, ie.id), durum, olcumBekleniyor: durum === S.OLCUM_BEKLIYOR };
     });
     res.status(201).json(sonuc);
   }),
@@ -490,7 +514,7 @@ router.post(
     const gerekce = d.metin(req.body.gerekce, "Aciklama", { zorunlu: false, max: 1000 });
     const sonuc = await tx(async (c) => {
       const ie = await isEmriBul(c, req.ctx.firmaId, req.params.no);
-      durumBekle(ie, [S.URETIMDE, S.ILK_PARCA_BEKLIYOR], "duraklatma");
+      durumBekle(ie, [S.URETIMDE, S.ILK_PARCA_BEKLIYOR, S.OLCUM_BEKLIYOR], "duraklatma");
       await durumDegistir(c, req.ctx, ie, S.DURAKLATILDI, gerekce);
       return { no: ie.no, durum: S.DURAKLATILDI };
     });
@@ -498,11 +522,14 @@ router.post(
   }),
 );
 
-// Periyodik proses olcumu durumu: son uygun olcumden (ilk parca ya da proses) bu yana gecen sure
+// Proses olcumu durumu. Kural makine cinsinden gelir (Tanimlar -> Makine cinsleri):
+//   SURE   : son uygun olcumden (ilk parca ya da proses) bu yana gecen sure araligi asarsa makara kapatilamaz
+//   MAKARA : son uygun olcumden sonra kapatilan makara sayisi "kac makarada bir" degerine ulasinca
+//            is "Olcum bekliyor" olur; yeni makaranin basindan olcum yapilmadan sonraki makara kapatilamaz
+//   IKISI  : ikisi birden;  YOK: proses olcumu istenmez
 async function prosesDurumu(c, ie) {
-  const ayar = await firmaAyarlari(c, ie.firma_id);
+  const k = await makineKurali(c, ie.makine_id);
   const plan = await bir(c, "SELECT count(*) AS n FROM karakteristik WHERE urun_id = $1 AND asama = 'PROSES' AND aktif", [ie.urun_id]);
-  const aralikDk = Number(ayar.prosesOlcumAraligiDk ?? 120);
   const son = await bir(
     c,
     `SELECT max(zaman) AS t, round((extract(epoch FROM now() - max(zaman)) / 60)::numeric, 1) AS gecen
@@ -510,7 +537,7 @@ async function prosesDurumu(c, ie) {
     [ie.id],
   );
   // En son olcum seti (ayni anda kaydedilen satirlar) proses olcumu ve icinde uygun olmayan varsa:
-  // ayar duzeltilip uygun bir proses olcumu yapilmadan top kapatilamaz.
+  // ayar duzeltilip uygun bir proses olcumu yapilmadan makara kapatilamaz.
   const sonSet = await bir(
     c,
     `SELECT bool_or(sonuc = 'UYGUN_DEGIL') AS kotu, bool_and(asama = 'PROSES') AS proses FROM olcum
@@ -518,20 +545,55 @@ async function prosesDurumu(c, ie) {
         AND zaman = (SELECT max(zaman) FROM olcum WHERE is_emri_id = $1 AND asama IN ('ILK_PARCA','PROSES'))`,
     [ie.id],
   );
+  // Son uygun olcumden sonra kapatilan makaralar (bunlarin ardindan gelen makaranin olcumu yapilmadi)
+  const olcumsuz = await bir(
+    c,
+    `SELECT count(*) AS n FROM birim
+      WHERE is_emri_id = $1 AND tip = 'FG_LOT' AND durum <> 'IPTAL' AND ($2::timestamptz IS NULL OR olusturma_zamani > $2::timestamptz)`,
+    [ie.id, son.t],
+  );
+  // "Olcum bekliyor" ne zamandan beri? (gecikme uyarisi icin)
+  const bekleme = ie.durum === S.OLCUM_BEKLIYOR
+    ? await bir(
+        c,
+        `SELECT max(zaman) AS t, round((extract(epoch FROM now() - max(zaman)) / 60)::numeric, 0) AS dk
+           FROM olay WHERE is_emri_id = $1 AND tip = 'IS_EMRI_DURUM' AND veri->>'yeni' = 'OLCUM_BEKLIYOR'`,
+        [ie.id],
+      )
+    : null;
   const planVar = plan.n > 0;
+  const aralikDk = sureKurali(k.olcum_kurali) ? Number(k.olcum_araligi_dk) || 0 : 0;
+  const herMakara = Number(k.olcum_her_makara) || 1;
+  const bekleyenDk = bekleme && bekleme.t ? Number(bekleme.dk) : null;
+  const uyariDk = Number(k.olcum_uyari_dk) || 0;
   return {
     planVar,
-    aralikDk,
+    kural: k.olcum_kurali,
+    cinsAd: k.cins_ad,
+    ciktiAdi: k.cikti_adi,
+    olcumuYapan: k.olcumu_yapan,
+    aralikDk: aralikDk || null,
+    herMakara,
+    uyariDk,
     sonOlcum: son.t,
     gecenDk: son.gecen,
     duzeltmeBekliyor: !!(sonSet && sonSet.proses && sonSet.kotu),
     gecikti: planVar && ie.durum === S.URETIMDE && aralikDk > 0 && son.t !== null && Number(son.gecen) > aralikDk,
+    olcumsuzMakara: Number(olcumsuz.n),
+    makaraOlcumuGerekli: planVar && makaraKurali(k.olcum_kurali) && Number(olcumsuz.n) >= herMakara,
+    beklemeBaslangic: bekleme ? bekleme.t : null,
+    bekleyenDk,
+    beklemeGecikti: bekleyenDk !== null && uyariDk > 0 && bekleyenDk > uyariDk,
   };
 }
 
 // POST /api/is-emirleri/:no/proses-olcum  { olcumler: [{ karakteristikId, deger }], aletKod? }
-// Uretim sirasinda periyodik kontrol. Bir deger bile tolerans disiysa is emri otomatik DURAKLATILDI olur,
-// Operator ayari duzeltip "Devam et" der; top kapatilmadan once uygun bir proses olcumu yapilmalidir.
+// Uretim sirasinda proses kontrolu. Iki durumda yapilir:
+//  - "Olcum bekliyor" (makara degisti): yeni makaranin basindan olcum. Kimin yapacagi makine cinsinde
+//    belirlenir (yalnizca kalite ya da kalite veya operator). Uygunsa is "Uretimde"ye doner.
+//  - "Uretimde": periyodik (sureye gore) ya da istege bagli olcum.
+// Bir deger bile tolerans disiysa is emri otomatik DURAKLATILDI olur. Ayar duzeltilip "Devam et" denince
+// makara kuralinda is yeniden "Olcum bekliyor"a doner; uygun olcum olmadan makara kapatilamaz.
 router.post(
   "/:no/proses-olcum",
   rol(ROLLER.OPERATOR, ROLLER.KALITE, ROLLER.SEF),
@@ -540,7 +602,12 @@ router.post(
     const sonuc = await tx(async (c) => {
       const F = req.ctx.firmaId;
       const ie = await isEmriBul(c, F, req.params.no);
-      durumBekle(ie, [S.URETIMDE], "proses olcumu");
+      durumBekle(ie, [S.URETIMDE, S.OLCUM_BEKLIYOR], "proses olcumu");
+      const mk = await makineKurali(c, ie.makine_id);
+      const makaraOlcumu = ie.durum === S.OLCUM_BEKLIYOR;
+      if (makaraOlcumu && !olcumYetkili(req.kullanici, mk.olcumu_yapan)) {
+        throw hatalar.yasak(`Yeni ${mk.cikti_adi} olcumunu kalite yapar`);
+      }
       const ayar = await firmaAyarlari(c, F);
       const alet = await aletKontrol(c, F, req.body.aletKod, { zorunlu: ayar.olcumAletiZorunlu === true });
       const kars = (await c.query("SELECT * FROM karakteristik WHERE urun_id = $1 AND asama = 'PROSES' AND aktif ORDER BY sira", [ie.urun_id])).rows;
@@ -570,15 +637,21 @@ router.post(
       );
       await olayYaz(c, req.ctx, {
         tip: OLAY.PROSES_OLCUM, isEmriId: ie.id,
-        aciklama: hepsiUygun ? "Proses olcumu uygun" : "Proses olcumu tolerans disi - is emri durduruldu",
-        veri: { deneme, sonuclar },
+        aciklama: makaraOlcumu
+          ? (hepsiUygun ? `Yeni ${mk.cikti_adi} olcumu uygun` : `Yeni ${mk.cikti_adi} olcumu tolerans disi - is emri durduruldu`)
+          : (hepsiUygun ? "Proses olcumu uygun" : "Proses olcumu tolerans disi - is emri durduruldu"),
+        veri: { deneme, sonuclar, makaraOlcumu },
       });
+      if (hepsiUygun && makaraOlcumu) {
+        await durumDegistir(c, req.ctx, ie, S.URETIMDE, `Yeni ${mk.cikti_adi} olcumu uygun`);
+      }
       if (!hepsiUygun) {
         await durumDegistir(c, req.ctx, ie, S.DURAKLATILDI,
           `Proses olcumu tolerans disi: ${sonuclar.filter((x) => !x.uygun).map((x) => `${x.karakteristik} ${x.deger}`).join(", ")}`);
       }
       return {
         uygun: hepsiUygun,
+        makaraOlcumu,
         deneme,
         sonuclar,
         durum: hepsiUygun ? S.URETIMDE : S.DURAKLATILDI,
@@ -649,9 +722,9 @@ router.post(
     const sonuc = await tx(async (c) => {
       const F = req.ctx.firmaId;
       const ie = await isEmriBul(c, F, req.params.no);
-      durumBekle(ie, [S.URETIMDE, S.DURAKLATILDI], "bitirme");
+      durumBekle(ie, [S.URETIMDE, S.OLCUM_BEKLIYOR, S.DURAKLATILDI], "bitirme");
       const acikKr = await bir(c, "SELECT count(*) AS n FROM birim WHERE is_emri_id = $1 AND tip = 'KR' AND lot_id IS NULL", [ie.id]);
-      if (acikKr.n) throw hatalar.engel("Son toptan sonra ayrilan karantina parcalari var. Once 'Topu Bitir' ile son topu kapatin.", "ACIK_KARANTINA");
+      if (acikKr.n) throw hatalar.engel(`Son ${ie.cikti_adi.toLocaleLowerCase("tr")} kapatildiktan sonra ayrilan karantina parcalari var. Once son ${ie.cikti_adi.toLocaleLowerCase("tr")} kapatilmali.`, "ACIK_KARANTINA");
 
       const aktifler = await c.query("SELECT * FROM is_emri_baglama WHERE is_emri_id = $1 AND cikarma_zamani IS NULL FOR UPDATE", [ie.id]);
       const kapanan = [];
@@ -704,8 +777,10 @@ router.patch(
       if ("planlananTarih" in b) yeni.planlanan_tarih = b.planlananTarih || null;
       if ("makineId" in b) {
         if (ie.durum !== S.PLANLANDI) throw hatalar.engel("Makine yalnizca baslamamis is emrinde degistirilebilir", "YANLIS_DURUM");
-        const mk = await bir(c, "SELECT id FROM makine WHERE id = $1 AND firma_id = $2 AND aktif", [d.metin(b.makineId, "Makine", { max: 40 }), req.ctx.firmaId]);
+        const mk = await bir(c, "SELECT id, kod, urun_id FROM makine WHERE id = $1 AND firma_id = $2 AND aktif", [d.metin(b.makineId, "Makine", { max: 40 }), req.ctx.firmaId]);
         if (!mk) throw hatalar.gecersiz("Makine bulunamadi veya pasif");
+        // Is emrinin urunu acildigi andaki makineden gelir; yalnizca ayni urunu ureten makineye aktarilabilir
+        if (mk.urun_id !== ie.urun_id) throw hatalar.engel(`${mk.kod} bu is emrinin urununu (${ie.urun_kod}) uretmiyor`, "URUN_MAKINEYE_UYMUYOR");
         yeni.makine_id = mk.id;
       }
       if ("planlananTarih" in b && b.planlananTarih && !/^\d{4}-\d{2}-\d{2}$/.test(String(b.planlananTarih))) throw hatalar.gecersiz("Planlanan tarih YYYY-AA-GG olmali");

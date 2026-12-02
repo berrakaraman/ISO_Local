@@ -38,6 +38,7 @@ export const DURUM: Record<string, string> = {
   PLANLANDI: "Planlandı",
   ILK_PARCA_BEKLIYOR: "İlk parça onayı bekliyor",
   URETIMDE: "Üretimde",
+  OLCUM_BEKLIYOR: "Ölçüm bekliyor (yeni makara)",
   DURAKLATILDI: "Duraklatıldı",
   TAMAMLANDI: "Tamamlandı",
   TAMAMLANDI_FARK: "Tamamlandı (fark açıklaması bekliyor)",
@@ -55,6 +56,27 @@ export const DURUM: Record<string, string> = {
   ASKIDA: "Askıda",
 };
 export const durumAdi = (d?: string | null) => (d ? DURUM[d] || d : "");
+
+// Makine cinsi: proses olcum kurali ve olcumu kimin yaptigi (Tanimlar -> Makine cinsleri)
+export const OLCUM_KURALI: [string, string][] = [
+  ["MAKARA", "Makara (top) değişiminde"],
+  ["SURE", "Süreye göre (en geç X dakikada bir)"],
+  ["IKISI", "İkisi birden (hangisi önce gelirse)"],
+  ["YOK", "Proses ölçümü yok"],
+];
+export const OLCUMU_YAPAN: [string, string][] = [
+  ["KALITE", "Yalnızca kalite"],
+  ["IKISI", "Kalite veya operatör"],
+];
+
+// Turkce cogul eki: Top -> Toplar, Makara -> Makaralar, Bobin -> Bobinler
+export function cogul(s?: string | null) {
+  const k = String(s || "").trim();
+  const sesli = [...k.toLocaleLowerCase("tr")].reverse().find((h) => "aeıioöuü".includes(h));
+  return `${k}${sesli && "eiöü".includes(sesli) ? "ler" : "lar"}`;
+}
+const kucuk = (s?: string | null) => String(s || "").toLocaleLowerCase("tr");
+export { kucuk as kucukHarf };
 
 // Olay tipleri: ekranda gorunen ad + kategori (renk ve ikon icin)
 export type OlayKategori = "giris" | "kalite" | "uretim" | "karantina" | "depo" | "sevk" | "uyari" | "diger";

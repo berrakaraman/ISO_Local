@@ -61,11 +61,9 @@ async function main() {
             dengeToleransiYuzde: 3, // is emri miktar dengesi (bolum 11)
             kesimToleransiYuzde: 1, // kesim toplam kontrolu (bolum 8.3)
             numuneSaklamaYil: 3, // sahit numune (bolum 9.2)
-            ilkParcaOperatorOnaylayabilir: false, // bolum 7.2
             isEmriOnayZorunlu: true, // onaylanmamis is emri baslatilamaz
             sevkiyatOnayZorunlu: true, // onaylanmamis sevkiyat sevk edilemez
             numuneZorunlu: true, // sahit numune alinmadan top kesilemez
-            prosesOlcumAraligiDk: 120, // periyodik proses olcumu en gec bu kadar dakikada bir
             olcumAletiZorunlu: false, // true: her olcumde kalibrasyonu gecerli alet secilmeli
             vardiyalar: [
               { ad: "1. vardiya", bas: "08:00", bit: "16:00" },
@@ -91,6 +89,25 @@ async function main() {
 
     const ekle = async (sql, params) => (await c.query(sql, params)).rows[0];
 
+    // Makine cinsleri: proses olcum kurali ve olcumu kimin yaptigi cinse gore belirlenir (Tanimlar -> Makine cinsleri)
+    //   MAKARA: her makara (top) degisiminde yeni makaranin basindan kalite olcer; uygun cikmadan sonraki makara kapatilamaz
+    //   YOK: proses olcumu istenmez (uretim yapmayan masura / metraj makineleri)
+    const cinsler = {};
+    for (const [kod, ad, kural] of [
+      ["ORGU", "Örgü", "MAKARA"],
+      ["EKSTRUZYON", "Ekstrüzyon", "MAKARA"],
+      ["MASURA", "Masura", "YOK"],
+      ["METRAJ", "Metraj", "YOK"],
+    ]) {
+      cinsler[kod] = (
+        await ekle(
+          `INSERT INTO makine_cinsi (firma_id, kod, ad, olcum_kurali, olcum_her_makara, olcum_uyari_dk, olcumu_yapan)
+           VALUES ($1,$2,$3,$4,1,15,'KALITE') RETURNING id`,
+          [F, kod, ad, kural],
+        )
+      ).id;
+    }
+
     // Yerlesim plani: orgu salonu iki sira (OR01-OR08 ust, OR09-OR16 alt), ekstruder, masura ve metraj sagda
     const makineler = [];
     for (let i = 1; i <= 16; i++) {
@@ -100,8 +117,8 @@ async function main() {
       makineler.push([kod, `Örgü makinesi ${i}`, "ORGU", x, sira ? 62 : 22]);
     }
     makineler.push(["MS01", "Masura sarım", "MASURA", 84, 22], ["EX01", "Ekstrüder 1", "EKSTRUZYON", 84, 62], ["MT01", "Metraj ve kesim", "METRAJ", 94, 42]);
-    for (const [kod, ad, tip, x, y] of makineler) {
-      await c.query("INSERT INTO makine (firma_id, kod, ad, tip, plan_x, plan_y) VALUES ($1,$2,$3,$4,$5,$6)", [F, kod, ad, tip, x, y]);
+    for (const [kod, ad, cins, x, y] of makineler) {
+      await c.query("INSERT INTO makine (firma_id, kod, ad, cinsi_id, plan_x, plan_y) VALUES ($1,$2,$3,$4,$5,$6)", [F, kod, ad, cinsler[cins], x, y]);
     }
 
     const pet = await ekle("INSERT INTO malzeme (firma_id, kod, ad) VALUES ($1,'PET-025','PET monofilament 0,25 mm') RETURNING id", [F]);
@@ -124,6 +141,10 @@ async function main() {
       [F],
     );
 
+    // Makinelerin urettigi urun: is emrinde urun secilmez, makineden gelir
+    await c.query("UPDATE makine SET urun_id = $2 WHERE firma_id = $1 AND kod LIKE 'OR%'", [F, kts.id]);
+    await c.query("UPDATE makine SET urun_id = $2 WHERE firma_id = $1 AND kod = 'EX01'", [F, ps.id]);
+
     await c.query("INSERT INTO recete (firma_id, urun_id, malzeme_id, gram_metre) VALUES ($1,$2,$3,80)", [F, kts.id, pet.id]);
     await c.query("INSERT INTO recete (firma_id, urun_id, malzeme_id, gram_metre) VALUES ($1,$2,$3,45)", [F, ps.id, pa6.id]);
     await c.query("INSERT INTO recete (firma_id, urun_id, malzeme_id, gram_metre) VALUES ($1,$2,$3,1)", [F, ps.id, mb.id]);
@@ -141,7 +162,7 @@ async function main() {
     await kar(ps.id, "ILK_PARCA", "Et kalınlığı", 0.8, 0.7, 0.9, "mm", 2);
     await kar(ps.id, "METRAJ", "İç çap", 12, 11.8, 12.2, "mm", 1);
     await kar(ps.id, "METRAJ", "Dış çap", 13.6, 13.3, 13.9, "mm", 2);
-    // Periyodik proses kontrolu (uretim sirasinda, en gec prosesOlcumAraligiDk dakikada bir)
+    // Proses kontrolu: makara degisiminde (ya da makine cinsindeki sureye gore) olculenler
     await kar(kts.id, "PROSES", "Dış çap", 10, 9.7, 10.3, "mm", 1);
     await kar(kts.id, "PROSES", "Örgü sıklığı", 12, 11, 13, "tur/cm", 2);
     await kar(ps.id, "PROSES", "İç çap", 12, 11.8, 12.2, "mm", 1);
