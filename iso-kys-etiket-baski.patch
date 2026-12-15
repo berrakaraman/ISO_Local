@@ -1,0 +1,244 @@
+diff --git a/frontend/src/components/barkod/Etiket.tsx b/frontend/src/components/barkod/Etiket.tsx
+index acfe754..5288357 100644
+--- a/frontend/src/components/barkod/Etiket.tsx
++++ b/frontend/src/components/barkod/Etiket.tsx
+@@ -2,12 +2,13 @@
+ // Ust: urun bilgisi, alt: Code 128 barkod (el terminali okur), sag: QR (telefon kamerasi okur).
+ import { useMemo, useState } from "react";
+ import { useQuery } from "@tanstack/react-query";
+-import { Check, Copy, Loader2, QrCode, ScanBarcode, Smartphone } from "lucide-react";
++import { Check, Copy, Loader2, Printer, QrCode, ScanBarcode, Smartphone } from "lucide-react";
+ import qrcode from "@/lib/qrcode.js";
+ import { code128 } from "@/lib/code128";
+ import { api, hataMesaji } from "@/lib/api";
+ import { cn } from "@/lib/utils";
+ import { tr } from "@/lib/sozluk";
++import { etiketiYazdir, type BaskiTipi } from "./etiketBaski";
+ 
+ export function Barkod128({ deger, className, yukseklik = 60 }: { deger: string; className?: string; yukseklik?: number }) {
+   const { cubuklar, genislik } = useMemo(() => code128(deger), [deger]);
+@@ -112,6 +113,7 @@ export function EtiketOnizleme({ barkod }: { barkod: string }) {
+   const s = useQuery({ queryKey: ["etiket", barkod], queryFn: () => api<EtiketCevabi>(`/birimler/${encodeURIComponent(barkod)}/etiket`) });
+   const [zplAcik, setZplAcik] = useState(false);
+   const [kopyalandi, setKopyalandi] = useState(false);
++  const [baskiHatasi, setBaskiHatasi] = useState<string | null>(null);
+ 
+   if (s.isLoading) return <Loader2 className="mx-auto my-10 h-6 w-6 animate-spin text-tas-400" />;
+   if (s.isError || !s.data) return <p className="text-sm text-unity">{hataMesaji(s.error, "Etiket yüklenemedi.")}</p>;
+@@ -120,6 +122,15 @@ export function EtiketOnizleme({ barkod }: { barkod: string }) {
+   const qrAdresi = /\^FDQA,([^^]+)\^FS/.exec(zpl)?.[1] || `${location.origin}/b/${barkod}`;
+   const e = satirlar(veri);
+ 
++  const bas = (tip: BaskiTipi) => {
++    setBaskiHatasi(null);
++    try {
++      etiketiYazdir(tip, { barkod: veri.barkod, baslik: e.baslik, vurgulu: e.vurgulu, satirlar: e.satirlar, qrAdresi });
++    } catch (err) {
++      setBaskiHatasi(err instanceof Error ? err.message : "Yazdırma başlatılamadı.");
++    }
++  };
++
+   const kopyala = async () => {
+     try {
+       await navigator.clipboard.writeText(zpl);
+@@ -178,6 +189,38 @@ export function EtiketOnizleme({ barkod }: { barkod: string }) {
+         </div>
+       </div>
+ 
++      {/* Baski: etiket 100 x 50 mm'lik sayfa olarak yazdirma penceresine gider (etiketBaski.ts) */}
++      <div className="rounded-xl border border-tas-200 bg-white p-4">
++        <div className="flex items-center gap-2 font-semibold text-murekkep">
++          <Printer className="h-4 w-4 text-unity" /> Etiketi bas
++        </div>
++        <div className="mt-3 grid gap-2 sm:grid-cols-3">
++          <button
++            onClick={() => bas("tam")}
++            className="flex h-10 items-center justify-center gap-2 rounded-lg bg-murekkep px-3 text-sm font-semibold text-white hover:bg-unity"
++          >
++            <Printer className="h-4 w-4" /> Tam etiket
++          </button>
++          <button
++            onClick={() => bas("qr")}
++            className="flex h-10 items-center justify-center gap-2 rounded-lg border border-tas-300 bg-white px-3 text-sm font-semibold text-murekkep hover:border-unity hover:text-unity"
++          >
++            <QrCode className="h-4 w-4" /> Sadece QR
++          </button>
++          <button
++            onClick={() => bas("barkod")}
++            className="flex h-10 items-center justify-center gap-2 rounded-lg border border-tas-300 bg-white px-3 text-sm font-semibold text-murekkep hover:border-unity hover:text-unity"
++          >
++            <ScanBarcode className="h-4 w-4" /> Sadece barkod
++          </button>
++        </div>
++        <p className="mt-2.5 text-xs leading-relaxed text-tas-500">
++          Etiket 100 × 50 mm basılır. Yazdırma penceresinde yazıcıyı seçin; kenar boşlukları <b>Yok</b>, ölçek <b>%100</b>,
++          üstbilgi ve altbilgi <b>kapalı</b> olsun. Deneme baskısıdır, kayda geçmez.
++        </p>
++        {baskiHatasi && <p className="mt-2 text-xs text-unity">{baskiHatasi}</p>}
++      </div>
++
+       {/* Ne ise yarar */}
+       <div className="grid gap-3 sm:grid-cols-2">
+         <div className="rounded-xl border border-tas-200 bg-white p-4">
+diff --git a/frontend/src/components/barkod/etiketBaski.ts b/frontend/src/components/barkod/etiketBaski.ts
+new file mode 100644
+index 0000000..6be6a1a
+--- /dev/null
++++ b/frontend/src/components/barkod/etiketBaski.ts
+@@ -0,0 +1,156 @@
++// Etiketi tarayicidan basar (Plan A): etiket 100 x 50 mm'lik bir sayfa olarak hazirlanir ve
++// yazdirma penceresi acilir. Kiosk'ta Chrome --kiosk-printing ile acilinca pencere cikmadan basar.
++// Olculer mm ile verilir, bu yuzden 203 ya da 300 DPI fark etmez.
++// Barkod ve QR'in modul (en ince cubuk/kare) genisligi 203 DPI yazicinin tam nokta katina yuvarlanir;
++// boylece cubuklar yazicida esit kalinlikta cikar ve okuyucu rahat okur.
++import qrcode from "@/lib/qrcode.js";
++import { code128 } from "@/lib/code128";
++
++export type BaskiTipi = "tam" | "qr" | "barkod";
++
++export type EtiketIcerik = {
++  barkod: string;
++  baslik: string;
++  vurgulu?: boolean; // KARANTINA: siyah bant uzerine beyaz yazi
++  satirlar: string[];
++  qrAdresi: string;
++};
++
++const GENISLIK = 100; // mm
++const YUKSEKLIK = 50; // mm
++const NOKTA = 25.4 / 203; // 203 DPI yazicida bir noktanin boyu (mm), ~0,125
++
++const kac = (s: string) =>
++  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
++
++const mm = (x: number) => `${x.toFixed(3)}mm`;
++
++// Modul genisligi: verilen alana sigan en buyuk tam nokta sayisi (en fazla enCok nokta)
++function modul(alanMm: number, modulSayisi: number, enCok: number): number {
++  const k = Math.min(enCok, Math.floor(alanMm / (modulSayisi * NOKTA)));
++  return k >= 1 ? k * NOKTA : alanMm / modulSayisi; // cok uzun barkodda tam nokta tutmaz, alana yayilir
++}
++
++// Code 128 (sessiz bolge dahil). Genisligi ve SVG'yi dondurur.
++function barkodSvg(deger: string, yukseklikMm: number, alanMm: number, enCokNokta: number) {
++  const { cubuklar, genislik } = code128(deger);
++  const g = genislik * modul(alanMm, genislik, enCokNokta);
++  const svg =
++    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${genislik} 1" preserveAspectRatio="none" shape-rendering="crispEdges" ` +
++    `style="display:block;width:${mm(g)};height:${mm(yukseklikMm)}">` +
++    `<rect width="${genislik}" height="1" fill="#fff"/>` +
++    cubuklar.map(([x, w]) => `<rect x="${x}" width="${w}" height="1" fill="#000"/>`).join("") +
++    `</svg>`;
++  return { svg, genislik: g };
++}
++
++// QR (2 modul sessiz bolge dahil; etiketin beyaz kenari da sessiz bolgeye eklenir)
++function qrSvg(deger: string, alanMm: number) {
++  const q = qrcode(0, "M");
++  q.addData(deger);
++  q.make();
++  const n = q.getModuleCount();
++  const boyut = (n + 4) * modul(alanMm, n + 4, 16);
++  let yol = "";
++  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) yol += `M${c + 2},${r + 2}h1v1h-1z`;
++  const svg =
++    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n + 4} ${n + 4}" shape-rendering="crispEdges" ` +
++    `style="display:block;width:${mm(boyut)};height:${mm(boyut)}">` +
++    `<rect width="${n + 4}" height="${n + 4}" fill="#fff"/><path d="${yol}" fill="#000"/></svg>`;
++  return { svg, boyut };
++}
++
++const kutu = (sol: number, ust: number, ic: string, ek = "") =>
++  `<div style="position:absolute;left:${mm(sol)};top:${mm(ust)};${ek}">${ic}</div>`;
++
++// 1) Tam etiket: baslik, numara, bilgi satirlari, sagda QR, altta Code 128
++function tamEtiket(e: EtiketIcerik): string {
++  const kenar = 4;
++  let govde = "";
++  if (e.vurgulu) {
++    govde +=
++      `<div style="position:absolute;left:0;top:0;width:${mm(GENISLIK)};height:9mm;background:#000;color:#fff;` +
++      `font-size:6mm;font-weight:700;line-height:9mm;padding-left:${mm(kenar)};box-sizing:border-box;letter-spacing:0.3mm">${kac(e.baslik)}</div>`;
++  } else if (e.baslik) {
++    // Uzun adlar tek satira sigsin diye yazi kuculur (Arial kalin: harf basina ~0,6 em), en az 2,8 mm
++    const boy = Math.max(2.8, Math.min(4.2, (GENISLIK - 2 * kenar) / (e.baslik.length * 0.6)));
++    govde += kutu(kenar, 3, kac(e.baslik), `width:${mm(GENISLIK - 2 * kenar)};font-size:${mm(boy)};line-height:4.6mm;font-weight:700;` + TEK_SATIR);
++  }
++  const ust = e.vurgulu ? 10.5 : e.baslik ? 8.5 : 3.5;
++
++  const qr = qrSvg(e.qrAdresi, 23);
++  govde += kutu(GENISLIK - kenar - qr.boyut, ust, qr.svg);
++
++  const yaziGenisligi = GENISLIK - 2 * kenar - qr.boyut - 2;
++  govde += kutu(kenar, ust, kac(e.barkod), `width:${mm(yaziGenisligi)};font-size:3.4mm;font-weight:700;font-family:'Courier New',monospace;` + TEK_SATIR);
++  e.satirlar.slice(0, 5).forEach((s, i) => {
++    govde += kutu(kenar, ust + 5 + i * 3.7, kac(s), `width:${mm(yaziGenisligi)};font-size:2.9mm;line-height:3.7mm;` + TEK_SATIR);
++  });
++
++  const b = barkodSvg(e.barkod, 11, GENISLIK - 2 * kenar, 4);
++  govde += kutu(kenar, 36, b.svg);
++  return govde;
++}
++
++// 2) Sadece QR: ortada buyuk QR, altinda numara
++function sadeceQr(e: EtiketIcerik): string {
++  const qr = qrSvg(e.qrAdresi, 40);
++  const ust = 1.5;
++  return (
++    kutu((GENISLIK - qr.boyut) / 2, ust, qr.svg) +
++    kutu(0, ust + qr.boyut + 0.8, kac(e.barkod), `width:${mm(GENISLIK)};text-align:center;font-size:4mm;font-weight:700;font-family:'Courier New',monospace`)
++  );
++}
++
++// 3) Sadece barkod: etiketi enine kaplayan Code 128, altinda numara
++function sadeceBarkod(e: EtiketIcerik): string {
++  const b = barkodSvg(e.barkod, 30, GENISLIK - 6, 6);
++  return (
++    kutu((GENISLIK - b.genislik) / 2, 5, b.svg) +
++    kutu(0, 37, kac(e.barkod), `width:${mm(GENISLIK)};text-align:center;font-size:6mm;font-weight:700;font-family:'Courier New',monospace`)
++  );
++}
++
++const TEK_SATIR = "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
++
++export function etiketSayfasi(tip: BaskiTipi, e: EtiketIcerik): string {
++  const govde = tip === "qr" ? sadeceQr(e) : tip === "barkod" ? sadeceBarkod(e) : tamEtiket(e);
++  return `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>${kac(e.barkod)}</title><style>
++@page { size: ${GENISLIK}mm ${YUKSEKLIK}mm; margin: 0; }
++html, body { margin: 0; padding: 0; background: #fff; }
++.etiket { position: relative; width: ${GENISLIK}mm; height: ${YUKSEKLIK - 0.2}mm; overflow: hidden; color: #000;
++  font-family: Arial, Helvetica, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
++</style></head><body><div class="etiket">${govde}</div></body></html>`;
++}
++
++// Etiketi gorunmeyen bir cerceveye yazar ve yazdirma penceresini acar.
++// Ana sayfanin stilleri (menu, renkler) baskiya karismaz.
++export function etiketiYazdir(tip: BaskiTipi, e: EtiketIcerik) {
++  const cerceve = document.createElement("iframe");
++  cerceve.setAttribute("aria-hidden", "true");
++  Object.assign(cerceve.style, { position: "fixed", right: "0", bottom: "0", width: "0", height: "0", border: "0", visibility: "hidden" });
++  document.body.appendChild(cerceve);
++
++  const pencere = cerceve.contentWindow;
++  const belge = cerceve.contentDocument;
++  if (!pencere || !belge) {
++    cerceve.remove();
++    throw new Error("Yazdırma sayfası açılamadı");
++  }
++  belge.open();
++  belge.write(etiketSayfasi(tip, e));
++  belge.close();
++
++  let kaldirildi = false;
++  const kaldir = () => {
++    if (kaldirildi) return;
++    kaldirildi = true;
++    cerceve.remove();
++  };
++  pencere.addEventListener("afterprint", () => setTimeout(kaldir, 100));
++  setTimeout(() => {
++    pencere.focus();
++    pencere.print();
++    setTimeout(kaldir, 60_000); // afterprint gelmezse (bazi tarayicilar) bir dakika sonra temizle
++  }, 200);
++}

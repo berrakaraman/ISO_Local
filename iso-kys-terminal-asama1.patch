@@ -1,0 +1,1182 @@
+diff --git a/backend/package.json b/backend/package.json
+index 95d66c6..5adb871 100644
+--- a/backend/package.json
++++ b/backend/package.json
+@@ -15,7 +15,8 @@
+     "db:reset": "node src/db/migrate.js --sifirla && node src/db/seed.js",
+     "test:akis": "node scripts/akis-testi.js",
+     "yedekle": "node scripts/yedekle.js",
+-    "geri-yukle": "node scripts/geri-yukle.js"
++    "geri-yukle": "node scripts/geri-yukle.js",
++    "test:terminal": "node scripts/terminal-sozlesme-testi.js"
+   },
+   "dependencies": {
+     "bcryptjs": "^2.4.3",
+diff --git a/backend/scripts/terminal-sozlesme-testi.js b/backend/scripts/terminal-sozlesme-testi.js
+new file mode 100644
+index 0000000..ab064c1
+--- /dev/null
++++ b/backend/scripts/terminal-sozlesme-testi.js
+@@ -0,0 +1,190 @@
++// El terminali sozlesme testi: /api/terminal/v1 uclarini cagirir ve yanitlarin Akin'in
++// "Sunucu Entegrasyon Sablonu"ndaki bicimde olup olmadigini kontrol eder.
++// Bir degisiklik terminali bozacaksa bu test kirmizi verir; terminal ekraninda gormeden yakalanir.
++//
++// Calistirma (API calisirken):
++//   yerelde:   npm run test:terminal
++//   sunucuda:  docker compose exec -T api node scripts/terminal-sozlesme-testi.js
++//
++// Test kendine gecici bir "TEST-..." cihazi acar ve sonunda o cihazi, oturumlarini ve
++// tekrar korumasi kayitlarini siler. Baska hicbir kayda dokunmaz.
++const crypto = require("crypto");
++const { pool: db } = require("../src/config/db");
++const t = require("../src/services/terminal");
++
++const API = process.env.API || `http://127.0.0.1:${process.env.PORT || 5001}/api`;
++const T = `${API}/terminal/v1`;
++
++let gecen = 0;
++let kalan = 0;
++const sonuc = (ad, kosul, detay) => {
++  if (kosul) {
++    gecen++;
++    console.log(`  ✔ ${ad}`);
++  } else {
++    kalan++;
++    console.log(`  ✘ ${ad}${detay ? `\n      ${detay}` : ""}`);
++  }
++};
++
++async function istek(yol, { yontem = "GET", anahtar, govde, basliklar = {}, ham } = {}) {
++  const r = await fetch(yol.startsWith("http") ? yol : `${T}${yol}`, {
++    method: yontem,
++    headers: {
++      "Content-Type": "application/json",
++      ...(anahtar ? { Authorization: `Bearer ${anahtar}` } : {}),
++      "X-Cihaz-Id": "UT-TEST000000",
++      "X-Yazilim": "sozlesme-testi",
++      ...basliklar,
++    },
++    body: ham !== undefined ? ham : govde !== undefined ? JSON.stringify(govde) : undefined,
++  });
++  const metin = await r.text();
++  let veri = null;
++  try {
++    veri = JSON.parse(metin);
++  } catch {
++    /* JSON degil */
++  }
++  return { durum: r.status, veri, metin, basliklar: r.headers };
++}
++
++// Sozlesmedeki hata govdesi: {"hata": {"kod": "...", "mesaj": "..."}}, mesaj en cok 60 karakter
++function hataBicimi(ad, r, beklenenDurum, beklenenKod) {
++  const h = r.veri?.hata;
++  sonuc(
++    `${ad}: ${beklenenDurum}${beklenenKod ? ` ${beklenenKod}` : ""}`,
++    r.durum === beklenenDurum && (!beklenenKod || h?.kod === beklenenKod),
++    `gelen: ${r.durum} ${r.metin.slice(0, 200)}`,
++  );
++  sonuc(
++    `${ad}: hata govdesi {hata:{kod,mesaj}} ve mesaj <= 60 karakter`,
++    h && typeof h.kod === "string" && typeof h.mesaj === "string" && h.mesaj.length > 0 && h.mesaj.length <= 60,
++    JSON.stringify(r.veri),
++  );
++}
++
++async function birimTestleri() {
++  console.log("\nYardimci kurallar");
++  sonuc("Uzun mesaj 60 karaktere kisalir", t.mesajKisalt("x".repeat(200)).length === 60);
++  sonuc("Kisa mesaj degismez", t.mesajKisalt("Kart tanınmadı") === "Kart tanınmadı");
++  sonuc("Kart oneki onemsiz: PR-1215 / S-1215 / 1215 / pr-1215", ["PR-1215", "S-1215", "1215", "pr-1215", " PR-1215\r\n"].every((k) => t.kartSicil(k) === "1215"));
++  sonuc("Bilinmeyen rol terminalde menu acmaz", t.terminalRolleri(["YENI_ROL"], { YENI_ROL: [] }).length === 0);
++  sonuc("Eslesme: KALITE -> OPERATOR", JSON.stringify(t.terminalRolleri(["KALITE"], { KALITE: ["OPERATOR"] })) === '["OPERATOR"]');
++  sonuc("Terminalin tanimadigi rol adi asla gonderilmez", t.terminalRolleri(["ADMIN"], { ADMIN: ["ADMIN", "PATRON"] }).join() === "ADMIN");
++  const vardiya = [{ ad: "Gece", bas: "22:00", bit: "06:00" }, { ad: "Gunduz", bas: "08:00", bit: "16:00" }];
++  sonuc("Gece vardiyasi (23:30) bulunur", t.suAnkiVardiya(vardiya, new Date("2026-12-15T20:30:00Z")).startsWith("Gece"));
++  sonuc("Gunduz vardiyasi (10:00) bulunur", t.suAnkiVardiya(vardiya, new Date("2026-12-15T07:00:00Z")).startsWith("Gunduz"));
++  sonuc("Vardiya disinda bos metin", t.suAnkiVardiya(vardiya, new Date("2026-12-15T04:00:00Z")) === "");
++}
++
++async function main() {
++  await birimTestleri();
++
++  // Hazirlik: gecici test cihazi
++  const firma = (await db.query("SELECT id, kod FROM firma ORDER BY olusturma_zamani LIMIT 1")).rows[0];
++  if (!firma) throw new Error("Veritabaninda firma yok");
++  const anahtar = t.anahtarUret();
++  const cihazAdi = `TEST-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
++  const cihaz = (
++    await db.query(
++      "INSERT INTO terminal_cihaz (firma_id, ad, anahtar_ozeti, anahtar_onek) VALUES ($1, $2, $3, $4) RETURNING id",
++      [firma.id, cihazAdi, t.anahtarOzeti(anahtar), anahtar.slice(0, 10)],
++    )
++  ).rows[0];
++
++  try {
++    const ayar = await t.ayarOku(db, firma.id);
++    const kullanicilar = (
++      await db.query("SELECT sicil_no, roller, pin_ozeti IS NOT NULL AS pin_var FROM kullanici WHERE firma_id = $1 AND aktif AND sicil_no IS NOT NULL ORDER BY sicil_no", [firma.id])
++    ).rows;
++    const yetkili = kullanicilar.find((k) => t.terminalRolleri(k.roller, ayar.eslesme).length);
++    const yetkisiz = kullanicilar.find((k) => !t.terminalRolleri(k.roller, ayar.eslesme).length);
++
++    console.log(`\nKimlik (cihaz anahtari) - firma ${firma.kod}, gecici cihaz ${cihazAdi}`);
++    hataBicimi("Anahtarsiz istek", await istek("/ping"), 401, "ANAHTAR_YOK");
++    hataBicimi("Yanlis anahtar", await istek("/ping", { anahtar: "utk_yanlis" }), 401, "ANAHTAR_GECERSIZ");
++
++    console.log("\n1. GET /ping");
++    const ping = await istek("/ping", { anahtar });
++    sonuc("200 doner", ping.durum === 200, `${ping.durum} ${ping.metin}`);
++    sonuc("Govde JSON ve durum = ok", ping.veri?.durum === "ok", ping.metin);
++    sonuc("Date basligi var (cihaz saati buradan ayarlanir)", !!ping.basliklar.get("date"));
++    sonuc("Yanit 64 KB'tan kucuk", ping.metin.length < 64 * 1024);
++    const kayit = (await db.query("SELECT cihaz_kimligi, yazilim, son_gorulme FROM terminal_cihaz WHERE id = $1", [cihaz.id])).rows[0];
++    sonuc("X-Cihaz-Id ve X-Yazilim cihaz kaydina yazildi", kayit.cihaz_kimligi === "UT-TEST000000" && kayit.yazilim === "sozlesme-testi" && !!kayit.son_gorulme);
++
++    console.log("\n2. POST /oturum ve DELETE /oturum");
++    hataBicimi("Kart yok", await istek("/oturum", { yontem: "POST", anahtar, govde: {} }), 400, "KART_YOK");
++    hataBicimi("Tanimsiz kart", await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: "PR-99999999" } }), 404, "KART_TANIMSIZ");
++    hataBicimi("Bozuk JSON govdesi", await istek("/oturum", { yontem: "POST", anahtar, ham: "{bozuk" }), 400, "GECERSIZ_JSON");
++
++    if (!yetkili) {
++      sonuc("Terminal yetkisi olan, sicil numarali bir kullanici var", false, "Tanimlar -> Kullanicilar / Terminaller'i kontrol edin");
++    } else {
++      for (const onek of ["S-", "PR-", ""]) {
++        const r = await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: `${onek}${yetkili.sicil_no}` } });
++        const v = r.veri || {};
++        const bicim =
++          r.durum === 200 &&
++          v.operator && typeof v.operator.id === "string" && typeof v.operator.ad === "string" &&
++          typeof v.vardiya === "string" && typeof v.makine === "string" &&
++          Array.isArray(v.roller) && v.roller.length > 0 && v.roller.every((x) => t.TERMINAL_ROLLERI.includes(x));
++        sonuc(`Kart "${onek}${yetkili.sicil_no}" ile giris: {operator:{id,ad}, vardiya, makine, roller}`, bicim, `${r.durum} ${r.metin}`);
++      }
++      const acik = (await db.query("SELECT count(*)::int AS n FROM terminal_oturum WHERE cihaz_id = $1 AND bitis IS NULL", [cihaz.id])).rows[0].n;
++      sonuc("Cihazda ayni anda tek acik oturum", acik === 1, `acik oturum: ${acik}`);
++
++      if (yetkili.pin_var) {
++        hataBicimi("Yanlis PIN", await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkili.sicil_no, pin: "000000000" } }), 401, "PIN_HATALI");
++      }
++
++      console.log("\nTekrar korumasi (Idempotency-Key)");
++      const ik = `test-${crypto.randomUUID()}`;
++      const ilk = await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkili.sicil_no }, basliklar: { "Idempotency-Key": ik } });
++      sonuc("Ilk istek kabul edilir", ilk.durum === 200, `${ilk.durum} ${ilk.metin}`);
++      hataBicimi("Ayni anahtar ikinci kez", await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkili.sicil_no }, basliklar: { "Idempotency-Key": ik } }), 409, "TEKRAR");
++      const ik2 = `test-${crypto.randomUUID()}`;
++      await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: "PR-99999999" }, basliklar: { "Idempotency-Key": ik2 } });
++      const tekrar = await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: "PR-99999999" }, basliklar: { "Idempotency-Key": ik2 } });
++      sonuc("Basarisiz istegin anahtari saklanmaz (cihaz yeniden deneyebilir)", tekrar.durum === 404, `${tekrar.durum} ${tekrar.metin}`);
++
++      const cikis = await istek("/oturum", { yontem: "DELETE", anahtar });
++      sonuc("DELETE /oturum 200 doner", cikis.durum === 200, `${cikis.durum} ${cikis.metin}`);
++      const kalanOturum = (await db.query("SELECT count(*)::int AS n FROM terminal_oturum WHERE cihaz_id = $1 AND bitis IS NULL", [cihaz.id])).rows[0].n;
++      sonuc("Cikistan sonra acik oturum kalmadi", kalanOturum === 0);
++    }
++    if (yetkisiz) {
++      hataBicimi(`Terminal yetkisi olmayan rol (${yetkisiz.roller.join(",")})`, await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkisiz.sicil_no } }), 403, "YETKI_YOK");
++    }
++
++    console.log("\nSozlesmede olmayan adres");
++    hataBicimi("GET /boyle-bir-uc-yok", await istek("/boyle-bir-uc-yok", { anahtar }), 404, "ADRES_YOK");
++
++    console.log("\nIptal edilen cihaz");
++    await db.query("UPDATE terminal_cihaz SET aktif = false WHERE id = $1", [cihaz.id]);
++    hataBicimi("Iptal edilmis anahtar", await istek("/ping", { anahtar }), 401, "ANAHTAR_GECERSIZ");
++
++    console.log("\nMevcut sistem etkilenmedi");
++    const saglik = await istek(`${API}/saglik`);
++    sonuc("GET /api/saglik 200", saglik.durum === 200 && saglik.veri?.durum === "ok", saglik.metin);
++    const web = await istek(`${API}/tanimlar`);
++    sonuc("Web uclari hala kullanici oturumu istiyor (401 OTURUM_YOK)", web.durum === 401 && web.veri?.hata?.kod === "OTURUM_YOK", web.metin);
++  } finally {
++    await db.query("DELETE FROM terminal_istek WHERE cihaz_id = $1", [cihaz.id]);
++    await db.query("DELETE FROM terminal_oturum WHERE cihaz_id = $1", [cihaz.id]);
++    await db.query("DELETE FROM terminal_cihaz WHERE id = $1", [cihaz.id]);
++    console.log(`\n(gecici cihaz ${cihazAdi} ve kayitlari silindi)`);
++  }
++
++  console.log(`\nSONUC: ${gecen} gecti, ${kalan} kaldi`);
++  console.log(kalan ? "TERMINAL SOZLESME TESTI BASARISIZ" : "TERMINAL SOZLESME TESTI TAMAM");
++  await db.end();
++  process.exit(kalan ? 1 : 0);
++}
++
++main().catch(async (err) => {
++  console.error("\n[TEST CALISAMADI]", err.message);
++  await db.end().catch(() => {});
++  process.exit(2);
++});
+diff --git a/backend/src/app.js b/backend/src/app.js
+index a5242a6..34b8f36 100644
+--- a/backend/src/app.js
++++ b/backend/src/app.js
+@@ -12,6 +12,11 @@ app.disable("x-powered-by");
+ // Giris deneme siniri bu IP ile calisir. Yerelde TRUST_PROXY tanimli degildir.
+ if (process.env.TRUST_PROXY) app.set("trust proxy", Number(process.env.TRUST_PROXY) || process.env.TRUST_PROXY);
+ app.use(express.json({ limit: "1mb" }));
++
++// El terminali uclari kendi kimligiyle (cihaz anahtari) calisir ve yanitlari sozlesmedeki
++// alan adlariyla (snake_case) doner. Bu yuzden camelCase donusumunden ve kullanici oturumundan once baglanir.
++app.use("/api/terminal/v1", require("./routes/terminal.routes"));
++
+ app.use(cors({ origin: env.corsOrigin }));
+ app.use(require("./lib/deve").deveMiddleware); // cevaplar camelCase
+ 
+diff --git a/backend/src/db/migrations/007_terminal.sql b/backend/src/db/migrations/007_terminal.sql
+new file mode 100644
+index 0000000..cdbdf11
+--- /dev/null
++++ b/backend/src/db/migrations/007_terminal.sql
+@@ -0,0 +1,55 @@
++-- El terminali (Akin'in cihazi) icin 1. asama: cihaz anahtarlari, terminal oturumlari,
++-- tekrar korumasi (Idempotency-Key) ve terminal ayarlari.
++-- Yalnizca YENI tablolar eklenir; mevcut hicbir tabloya ve veriye dokunulmaz.
++-- Geri alma: sunucu/geri-al-007.sql
++
++-- Her terminalin kendi anahtari vardir. Anahtarin kendisi saklanmaz, yalnizca SHA-256 ozeti tutulur.
++-- Cihaz kaybolursa anahtar iptal edilir (aktif = false); diger cihazlar etkilenmez.
++CREATE TABLE terminal_cihaz (
++  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
++  firma_id         uuid NOT NULL REFERENCES firma(id),
++  ad               text NOT NULL,                 -- ET-01, ET-02 ... (ekranda gorunen ad)
++  anahtar_ozeti    text NOT NULL UNIQUE,          -- sha256(anahtar), hex
++  anahtar_onek     text NOT NULL,                 -- anahtarin ilk karakterleri (listede tanimak icin)
++  cihaz_kimligi    text,                          -- X-Cihaz-Id basligi (UT-<MAC>), ilk istekte yazilir
++  yazilim          text,                          -- X-Yazilim basligi (cihaz yazilim surumu)
++  aktif            boolean NOT NULL DEFAULT true,
++  son_gorulme      timestamptz,
++  olusturan        uuid REFERENCES kullanici(id),
++  olusturma_zamani timestamptz NOT NULL DEFAULT now(),
++  iptal_zamani     timestamptz,
++  UNIQUE (firma_id, ad)
++);
++
++-- Personel kartiyla acilan terminal oturumlari (kim, hangi cihazda, ne zaman)
++CREATE TABLE terminal_oturum (
++  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
++  firma_id     uuid NOT NULL REFERENCES firma(id),
++  cihaz_id     uuid NOT NULL REFERENCES terminal_cihaz(id),
++  kullanici_id uuid NOT NULL REFERENCES kullanici(id),
++  baslangic    timestamptz NOT NULL DEFAULT now(),
++  bitis        timestamptz
++);
++CREATE INDEX terminal_oturum_acik ON terminal_oturum (cihaz_id) WHERE bitis IS NULL;
++
++-- Tekrar korumasi: ayni Idempotency-Key ikinci kez gelirse yeni kayit acilmaz, 409 doner.
++-- Cihaz cevabi alamayip ayni okutmayi tekrar gonderirse cift kayit olusmaz.
++CREATE TABLE terminal_istek (
++  firma_id  uuid NOT NULL REFERENCES firma(id),
++  anahtar   text NOT NULL,
++  cihaz_id  uuid NOT NULL REFERENCES terminal_cihaz(id),
++  yol       text NOT NULL,
++  durum     integer,                              -- null: islem suruyor
++  zaman     timestamptz NOT NULL DEFAULT now(),
++  PRIMARY KEY (firma_id, anahtar)
++);
++
++-- Terminal ayarlari (Tanimlar -> Terminaller ekranindan degisir):
++--   rol_eslesme: bizim rol -> terminalin tanidigi roller, ornek {"KALITE": ["OPERATOR"]}
++--   pin_zorunlu: terminal girisinde kartla birlikte PIN istensin mi
++CREATE TABLE terminal_ayar (
++  firma_id    uuid PRIMARY KEY REFERENCES firma(id),
++  rol_eslesme jsonb NOT NULL DEFAULT '{}',
++  pin_zorunlu boolean NOT NULL DEFAULT false,
++  guncelleme  timestamptz NOT NULL DEFAULT now()
++);
+diff --git a/backend/src/routes/auth.routes.js b/backend/src/routes/auth.routes.js
+index d41d8b1..888a0c3 100644
+--- a/backend/src/routes/auth.routes.js
++++ b/backend/src/routes/auth.routes.js
+@@ -6,7 +6,7 @@ const env = require("../config/env");
+ const { pool } = require("../config/db");
+ const { sar, hatalar } = require("../lib/hata");
+ const { metin } = require("../lib/dogrula");
+-const { barkodCoz } = require("../lib/barkod");
++const { kartSicil } = require("../services/terminal");
+ const { oturum } = require("../middleware/auth");
+ 
+ const router = express.Router();
+@@ -84,7 +84,8 @@ router.post(
+   "/kiosk",
+   sar(async (req, res) => {
+     let sicil = req.body.sicilNo ? String(req.body.sicilNo).trim() : null;
+-    if (!sicil && req.body.kart) sicil = barkodCoz(req.body.kart).replace(/^PR-/, "");
++    // Kart onegi koda bagli degil: PR-1215, S-1215 ya da 1215 -> 1215 (terminal ile ayni kural)
++    if (!sicil && req.body.kart) sicil = kartSicil(req.body.kart);
+     sicil = metin(sicil, "Personel karti / sicil no", { max: 30 });
+     const pin = metin(req.body.pin, "PIN", { max: 12 });
+     const firmaKodu = metin(req.body.firmaKodu, "Firma kodu", { zorunlu: false, max: 40 });
+diff --git a/backend/src/routes/tanim.routes.js b/backend/src/routes/tanim.routes.js
+index 08f6868..ecd4ea0 100644
+--- a/backend/src/routes/tanim.routes.js
++++ b/backend/src/routes/tanim.routes.js
+@@ -394,6 +394,117 @@ router.post(
+   }),
+ );
+ 
++// ---- El terminalleri (yalnizca ADMIN): cihaz anahtarlari, rol eslesmesi, PIN ayari ----
++// Terminal yazilimi yalnizca OPERATOR / DEPO / SEF / ADMIN rollerini tanir. Bizim rollerimizin
++// terminalde hangi rolu acacagi burada secilir; rol adlarimiz degisse de terminal yazilimi degismez.
++const terminal = require("../services/terminal");
++
++async function terminalDurumu(db, F) {
++  const cihazlar = await db.query(
++    `SELECT c.id, c.ad, c.anahtar_onek, c.cihaz_kimligi, c.yazilim, c.aktif, c.son_gorulme, c.olusturma_zamani, c.iptal_zamani,
++            (SELECT k.ad_soyad FROM terminal_oturum o JOIN kullanici k ON k.id = o.kullanici_id
++              WHERE o.cihaz_id = c.id AND o.bitis IS NULL ORDER BY o.baslangic DESC LIMIT 1) AS acik_oturum
++       FROM terminal_cihaz c WHERE c.firma_id = $1 ORDER BY c.aktif DESC, c.ad`,
++    [F],
++  );
++  const ayar = await terminal.ayarOku(db, F);
++  return {
++    cihazlar: cihazlar.rows,
++    roller: Object.values(ROLLER),
++    terminalRolleri: terminal.TERMINAL_ROLLERI,
++    eslesme: ayar.eslesme,
++    pinZorunlu: ayar.pinZorunlu,
++    varsayilan: ayar.varsayilan,
++  };
++}
++
++// GET /api/tanimlar/terminal
++router.get(
++  "/terminal",
++  rol(ROLLER.ADMIN),
++  sar(async (req, res) => res.json(await terminalDurumu(pool, req.ctx.firmaId))),
++);
++
++// PATCH /api/tanimlar/terminal/ayar  { eslesme: { KALITE: ["OPERATOR"], ... }, pinZorunlu, gerekce? }
++router.patch(
++  "/terminal/ayar",
++  rol(ROLLER.ADMIN),
++  sar(async (req, res) => {
++    const b = req.body || {};
++    const roller = Object.values(ROLLER);
++    if (!b.eslesme || typeof b.eslesme !== "object" || Array.isArray(b.eslesme)) throw hatalar.gecersiz("Rol eslesmesi gerekli");
++    const eslesme = {};
++    for (const r of roller) {
++      const liste = b.eslesme[r] === undefined ? [] : d.dizi(b.eslesme[r], `${r} rolu`, { min: 0, max: 4 });
++      for (const x of liste) d.secim(x, "Terminal rolu", terminal.TERMINAL_ROLLERI);
++      eslesme[r] = terminal.TERMINAL_ROLLERI.filter((x) => liste.includes(x));
++    }
++    for (const r of Object.keys(b.eslesme)) if (!roller.includes(r)) throw hatalar.gecersiz(`Bilinmeyen rol: ${r}`);
++    const pinZorunlu = !!b.pinZorunlu;
++    const gerekce = d.metin(b.gerekce, "Gerekce", { zorunlu: false, max: 500 });
++
++    await tx(async (c) => {
++      const eski = await terminal.ayarOku(c, req.ctx.firmaId);
++      await c.query(
++        `INSERT INTO terminal_ayar (firma_id, rol_eslesme, pin_zorunlu, guncelleme) VALUES ($1, $2, $3, now())
++         ON CONFLICT (firma_id) DO UPDATE SET rol_eslesme = EXCLUDED.rol_eslesme, pin_zorunlu = EXCLUDED.pin_zorunlu, guncelleme = now()`,
++        [req.ctx.firmaId, eslesme, pinZorunlu],
++      );
++      await izYaz(c, req.ctx, {
++        tablo: "terminal_ayar",
++        kayitId: req.ctx.firmaId,
++        islem: "GUNCELLEME",
++        degisiklikler: farklar({ rol_eslesme: eski.eslesme, pin_zorunlu: eski.pinZorunlu }, { rol_eslesme: eslesme, pin_zorunlu: pinZorunlu }, ["rol_eslesme", "pin_zorunlu"]),
++        gerekce,
++      });
++    });
++    res.json(await terminalDurumu(pool, req.ctx.firmaId));
++  }),
++);
++
++// POST /api/tanimlar/terminal/cihazlar  { ad: "ET-01" }  -> anahtar YALNIZCA bu yanitta bir kez gorunur
++router.post(
++  "/terminal/cihazlar",
++  rol(ROLLER.ADMIN),
++  sar(async (req, res) => {
++    const ad = d.metin(req.body?.ad, "Cihaz adi", { max: 20 }).toUpperCase();
++    if (!/^[A-Z0-9-]{2,20}$/.test(ad)) throw hatalar.gecersiz("Cihaz adi harf, rakam ve tire olmali (ornek: ET-01)");
++    const anahtar = terminal.anahtarUret();
++    const yeni = await tx(async (c) => {
++      const var_ = await c.query("SELECT 1 FROM terminal_cihaz WHERE firma_id = $1 AND ad = $2", [req.ctx.firmaId, ad]);
++      if (var_.rowCount) throw hatalar.engel(`${ad} adinda bir cihaz zaten var`, "ZATEN_VAR");
++      const r = await bir(
++        c,
++        `INSERT INTO terminal_cihaz (firma_id, ad, anahtar_ozeti, anahtar_onek, olusturan)
++         VALUES ($1, $2, $3, $4, $5) RETURNING id, ad, anahtar_onek, aktif, olusturma_zamani`,
++        [req.ctx.firmaId, ad, terminal.anahtarOzeti(anahtar), anahtar.slice(0, 10), req.ctx.kullaniciId],
++      );
++      await izYaz(c, req.ctx, { tablo: "terminal_cihaz", kayitId: r.id, islem: "EKLEME", degisiklikler: [{ alan: "ad", eski: null, yeni: ad }] });
++      return r;
++    });
++    res.status(201).json({ ...yeni, anahtar });
++  }),
++);
++
++// POST /api/tanimlar/terminal/cihazlar/:id/iptal  { gerekce }  -> anahtar o an gecersiz olur, acik oturum kapanir
++router.post(
++  "/terminal/cihazlar/:id/iptal",
++  rol(ROLLER.ADMIN),
++  sar(async (req, res) => {
++    const gerekce = d.metin(req.body?.gerekce, "Gerekce", { max: 500 });
++    if (gerekce.length < 3) throw hatalar.gecersiz("Gerekce en az 3 karakter olmali");
++    await tx(async (c) => {
++      const cihaz = await bir(c, "SELECT * FROM terminal_cihaz WHERE id = $1 AND firma_id = $2 FOR UPDATE", [req.params.id, req.ctx.firmaId]);
++      if (!cihaz) throw hatalar.bulunamadi("Cihaz bulunamadi");
++      if (!cihaz.aktif) throw hatalar.engel(`${cihaz.ad} zaten iptal edilmis`, "YANLIS_DURUM");
++      await c.query("UPDATE terminal_cihaz SET aktif = false, iptal_zamani = now() WHERE id = $1", [cihaz.id]);
++      await c.query("UPDATE terminal_oturum SET bitis = now() WHERE cihaz_id = $1 AND bitis IS NULL", [cihaz.id]);
++      await izYaz(c, req.ctx, { tablo: "terminal_cihaz", kayitId: cihaz.id, islem: "IPTAL", degisiklikler: [{ alan: "aktif", eski: "true", yeni: "false" }], gerekce });
++    });
++    res.json(await terminalDurumu(pool, req.ctx.firmaId));
++  }),
++);
++
+ // ---- Genel tanim uclari ----
+ 
+ // GET /api/tanimlar/:tur?hepsi=1  (hepsi=1 pasifleri de getirir)
+diff --git a/backend/src/routes/terminal.routes.js b/backend/src/routes/terminal.routes.js
+new file mode 100644
+index 0000000..0fde56b
+--- /dev/null
++++ b/backend/src/routes/terminal.routes.js
+@@ -0,0 +1,185 @@
++// El terminali uclari: /api/terminal/v1/...  (Akin Alemdar'in "Sunucu Entegrasyon Sablonu" sozlesmesi)
++// 1. asama: kimlik (cihaz anahtari), nabiz (ping), personel karti ile oturum ve ortak kurallar.
++//
++// Ortak kurallar (sozlesme):
++//   - Kimlik: Authorization: Bearer <cihaz anahtari>. Anahtar cihaz basinadir ve iptal edilebilir.
++//   - Gelen basliklar: X-Cihaz-Id: UT-<MAC>, X-Yazilim: <surum>
++//   - Hata govdesi: {"hata": {"kod": "...", "mesaj": "..."}}; mesaj ekranda aynen gorunur, en cok 60 karakter.
++//   - Idempotency-Key ayni gelirse yeni kayit acilmaz, 409 doner.
++//   - Yanitlardaki Date basligi cihaz saatini ayarlar (Node her yanita ekler).
++// Bu dosyadaki yanitlar camelCase'e CEVRILMEZ: terminal alan adlarini sozlesmedeki gibi bekler.
++const express = require("express");
++const bcrypt = require("bcryptjs");
++const { pool, tx } = require("../config/db");
++const { HttpHata, sar } = require("../lib/hata");
++const t = require("../services/terminal");
++
++const router = express.Router();
++const hata = (durum, kod, mesaj) => new HttpHata(durum, mesaj, kod);
++
++// ---- Kimlik: cihaz anahtari ----
++async function cihazDogrula(req, _res, next) {
++  try {
++    const baslik = req.headers.authorization || "";
++    const anahtar = baslik.startsWith("Bearer ") ? baslik.slice(7).trim() : "";
++    if (!anahtar) throw hata(401, "ANAHTAR_YOK", "Cihaz anahtarı gerekli");
++    const r = await pool.query(
++      "SELECT id, firma_id, ad, aktif FROM terminal_cihaz WHERE anahtar_ozeti = $1",
++      [t.anahtarOzeti(anahtar)],
++    );
++    const cihaz = r.rows[0];
++    if (!cihaz || !cihaz.aktif) throw hata(401, "ANAHTAR_GECERSIZ", "Cihaz anahtarı geçersiz");
++
++    const kimlik = String(req.headers["x-cihaz-id"] || "").slice(0, 60) || null;
++    const yazilim = String(req.headers["x-yazilim"] || "").slice(0, 60) || null;
++    await pool.query(
++      `UPDATE terminal_cihaz SET son_gorulme = now(),
++              cihaz_kimligi = COALESCE($2, cihaz_kimligi), yazilim = COALESCE($3, yazilim)
++        WHERE id = $1`,
++      [cihaz.id, kimlik, yazilim],
++    );
++    req.cihaz = cihaz;
++    // Mevcut servislerin kullandigi baglam: degisiklik izinde "cihaz" olarak terminalin adi gorunur
++    req.ctx = { firmaId: cihaz.firma_id, kullaniciId: null, cihaz: kimlik || cihaz.ad };
++    next();
++  } catch (err) {
++    next(err);
++  }
++}
++
++// ---- Tekrar korumasi (Idempotency-Key) ----
++// Basarili (2xx) islemin anahtari saklanir; ayni anahtar tekrar gelirse 409 doner.
++// Islem basarisiz olursa anahtar silinir, cihaz ayni islemi yeniden deneyebilir.
++async function tekrarKoruma(req, res, next) {
++  try {
++    const ham = req.headers["idempotency-key"];
++    if (!ham || req.method === "GET") return next();
++    const anahtar = String(ham).slice(0, 100);
++    const r = await pool.query(
++      `INSERT INTO terminal_istek (firma_id, anahtar, cihaz_id, yol) VALUES ($1, $2, $3, $4)
++       ON CONFLICT DO NOTHING RETURNING anahtar`,
++      [req.cihaz.firma_id, anahtar, req.cihaz.id, `${req.method} ${req.path}`],
++    );
++    if (!r.rowCount) throw hata(409, "TEKRAR", "Bu işlem daha önce kaydedildi");
++    res.on("finish", () => {
++      const basarili = res.statusCode >= 200 && res.statusCode < 300;
++      const q = basarili
++        ? pool.query("UPDATE terminal_istek SET durum = $3 WHERE firma_id = $1 AND anahtar = $2", [req.cihaz.firma_id, anahtar, res.statusCode])
++        : pool.query("DELETE FROM terminal_istek WHERE firma_id = $1 AND anahtar = $2", [req.cihaz.firma_id, anahtar]);
++      q.catch((e) => console.error("[terminal] tekrar korumasi kaydi yazilamadi:", e.message));
++    });
++    next();
++  } catch (err) {
++    next(err);
++  }
++}
++
++router.use(cihazDogrula, tekrarKoruma);
++
++// ---- 1. GET /ping : dakikada bir nabiz ----
++router.get("/ping", (req, res) => {
++  res.json({ durum: "ok", zaman: new Date().toISOString(), cihaz: req.cihaz.ad });
++});
++
++// ---- 2. POST /oturum : personel karti okutulunca ----
++// Istek: {"kart": "S-1043"}  (Tanimlar -> Terminaller'de "PIN sor" aciksa: {"kart", "pin"})
++// Yanit: {"operator": {"id", "ad"}, "vardiya", "makine", "roller": [...]}
++const denemeler = new Map(); // cihaz + kart basina: 5 dakikada en cok 10 hatali deneme
++function denemeKontrol(anahtar) {
++  const k = denemeler.get(anahtar);
++  if (!k) return;
++  if (Date.now() - k.ilk > 5 * 60 * 1000) return denemeler.delete(anahtar);
++  if (k.sayi >= 10) throw hata(429, "COK_DENEME", "Çok fazla hatalı deneme, 5 dk bekleyin");
++}
++function denemeHatali(anahtar) {
++  const k = denemeler.get(anahtar) || { sayi: 0, ilk: Date.now() };
++  k.sayi++;
++  denemeler.set(anahtar, k);
++}
++
++router.post(
++  "/oturum",
++  sar(async (req, res) => {
++    const kart = req.body?.kart;
++    if (kart === undefined || kart === null || String(kart).trim() === "") throw hata(400, "KART_YOK", "Personel kartı okutun");
++    const sicil = t.kartSicil(kart);
++    if (!sicil || sicil.length > 30) throw hata(404, "KART_TANIMSIZ", "Kart tanınmadı");
++    const F = req.cihaz.firma_id;
++    const deneme = `${req.cihaz.id}:${sicil}`;
++    denemeKontrol(deneme);
++
++    const r = await pool.query(
++      `SELECT k.id, k.ad_soyad, k.sicil_no, k.roller, k.pin_ozeti, f.ayarlar, f.saat_dilimi
++         FROM kullanici k JOIN firma f ON f.id = k.firma_id
++        WHERE k.firma_id = $1 AND k.sicil_no = $2 AND k.aktif`,
++      [F, sicil],
++    );
++    const k = r.rows[0];
++    if (!k) {
++      denemeHatali(deneme);
++      throw hata(404, "KART_TANIMSIZ", "Kart tanınmadı");
++    }
++
++    const ayar = await t.ayarOku(pool, F);
++    const pin = req.body?.pin === undefined || req.body?.pin === null ? "" : String(req.body.pin).trim();
++    if (ayar.pinZorunlu && !pin) throw hata(401, "PIN_GEREKLI", "PIN gerekli");
++    if (pin) {
++      const dogru = k.pin_ozeti && (await bcrypt.compare(pin, k.pin_ozeti));
++      if (!dogru) {
++        denemeHatali(deneme);
++        throw hata(401, "PIN_HATALI", "PIN hatalı");
++      }
++    }
++
++    const roller = t.terminalRolleri(k.roller, ayar.eslesme);
++    if (!roller.length) throw hata(403, "YETKI_YOK", "Terminal yetkiniz yok");
++    denemeler.delete(deneme);
++
++    // Bu cihazda acik kalmis oturum varsa kapanir; her cihazda ayni anda tek oturum
++    await tx(async (c) => {
++      await c.query("UPDATE terminal_oturum SET bitis = now() WHERE cihaz_id = $1 AND bitis IS NULL", [req.cihaz.id]);
++      await c.query("INSERT INTO terminal_oturum (firma_id, cihaz_id, kullanici_id) VALUES ($1, $2, $3)", [F, req.cihaz.id, k.id]);
++    });
++
++    res.json({
++      operator: { id: k.sicil_no, ad: t.mesajKisalt(k.ad_soyad, 40) },
++      vardiya: t.suAnkiVardiya(k.ayarlar?.vardiyalar, new Date(), k.saat_dilimi || "Europe/Istanbul"),
++      makine: "", // operatore sabit makine atanmiyor; makine is emrinden gelir (3. asama)
++      roller,
++    });
++  }),
++);
++
++// ---- 2. DELETE /oturum : cikis ----
++router.delete(
++  "/oturum",
++  sar(async (req, res) => {
++    await pool.query("UPDATE terminal_oturum SET bitis = now() WHERE cihaz_id = $1 AND bitis IS NULL", [req.cihaz.id]);
++    res.json({ durum: "ok" });
++  }),
++);
++
++// ---- Sozlesmede olmayan adres ----
++router.use((req, _res, next) => next(hata(404, "ADRES_YOK", `Böyle bir uç yok: ${req.method} ${req.path}`)));
++
++// ---- Hata yanitlari: her zaman {"hata": {"kod", "mesaj"}}, mesaj en cok 60 karakter ----
++// eslint-disable-next-line no-unused-vars
++router.use((err, req, res, _next) => {
++  let durum = 500;
++  let kod = "SUNUCU_HATASI";
++  let mesaj = "Sunucu hatası, tekrar deneyin";
++  if (err instanceof HttpHata) {
++    durum = err.durum;
++    kod = err.kod;
++    mesaj = err.message;
++  } else if (err.type === "entity.parse.failed") {
++    durum = 400;
++    kod = "GECERSIZ_JSON";
++    mesaj = "İstek gövdesi geçerli JSON değil";
++  } else {
++    console.error(`[terminal ${new Date().toISOString()}] ${req.method} ${req.originalUrl}\n`, err);
++  }
++  res.status(durum).json({ hata: { kod, mesaj: t.mesajKisalt(mesaj) } });
++});
++
++module.exports = router;
+diff --git a/backend/src/services/terminal.js b/backend/src/services/terminal.js
+new file mode 100644
+index 0000000..44ca26d
+--- /dev/null
++++ b/backend/src/services/terminal.js
+@@ -0,0 +1,91 @@
++// El terminali "tercuman katmani"nin ortak parcalari.
++// Terminal (Akin'in cihazi) is kurali bilmez; ekranda ne gorunecegine sunucu karar verir.
++// Bizim sistemde degisen her sey (rol adlari, barkod onekleri, hata kodlari) burada terminalin
++// bekledigi sabit bicime cevrilir. Terminalle konusma bicimi (sozlesme) burada korunur:
++//   - hata govdesi: { "hata": { "kod", "mesaj" } }, mesaj en cok 60 karakter
++//   - terminalin tanidigi roller: OPERATOR, DEPO, SEF, ADMIN
++const crypto = require("crypto");
++const { ROLLER } = require("../lib/sabitler");
++const { barkodCoz } = require("../lib/barkod");
++
++// Terminal yazilimina sabit yazilmis roller (sozlesme). Bizim rollerimiz Tanimlar -> Terminaller'de bunlara eslenir.
++const TERMINAL_ROLLERI = ["OPERATOR", "DEPO", "SEF", "ADMIN"];
++
++// Firma ayar kaydi yoksa kullanilan eslesme. Yonetici ekrandan degistirince bu kullanilmaz.
++const VARSAYILAN_ESLESME = {
++  [ROLLER.ADMIN]: ["ADMIN"],
++  [ROLLER.SEF]: ["SEF"],
++  [ROLLER.DEPO]: ["DEPO"],
++  [ROLLER.OPERATOR]: ["OPERATOR"],
++  [ROLLER.KALITE]: ["OPERATOR"],
++  [ROLLER.YONETIM]: [],
++  [ROLLER.DENETCI]: [],
++};
++
++const MESAJ_SINIRI = 60; // terminal ekrani
++
++// Uzun mesaji terminal ekranina sigacak sekilde kisaltir
++function mesajKisalt(mesaj, sinir = MESAJ_SINIRI) {
++  const s = String(mesaj ?? "").replace(/\s+/g, " ").trim();
++  return s.length <= sinir ? s : `${s.slice(0, sinir - 1).trimEnd()}…`;
++}
++
++// Yeni cihaz anahtari: "utk_" + 32 rastgele bayt. Bir kez gosterilir, yalnizca ozeti saklanir.
++function anahtarUret() {
++  return `utk_${crypto.randomBytes(32).toString("base64url")}`;
++}
++const anahtarOzeti = (anahtar) => crypto.createHash("sha256").update(String(anahtar)).digest("hex");
++
++// Personel kartindan sicil numarasi: onek ne olursa olsun (PR-1215, S-1215, 1215) "1215".
++// Onek koda bagli degildir; kart basim bicimi degisse de giris calisir.
++function kartSicil(kart) {
++  const s = barkodCoz(kart);
++  return s.replace(/^[A-Z]+-/, "");
++}
++
++// Bizim rollerimizden terminal rollerine: eslesmede olmayan rol terminalde hicbir menu acmaz.
++function terminalRolleri(roller, eslesme) {
++  const tablo = eslesme && Object.keys(eslesme).length ? eslesme : VARSAYILAN_ESLESME;
++  const sonuc = new Set();
++  for (const r of roller || []) for (const t of tablo[r] || []) if (TERMINAL_ROLLERI.includes(t)) sonuc.add(t);
++  return TERMINAL_ROLLERI.filter((t) => sonuc.has(t)); // sirasi her zaman ayni
++}
++
++// Firma vardiyalarindan su anki vardiya: "1. vardiya · 08:00-16:00". Gece vardiyasi (22:00-06:00) da desteklenir.
++function suAnkiVardiya(vardiyalar, simdi = new Date(), saatDilimi = "Europe/Istanbul") {
++  if (!Array.isArray(vardiyalar)) return "";
++  const hm = new Intl.DateTimeFormat("en-GB", { timeZone: saatDilimi, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(simdi);
++  const dk = (s) => Number(String(s).slice(0, 2)) * 60 + Number(String(s).slice(3, 5));
++  const su = dk(hm);
++  for (const v of vardiyalar) {
++    if (!/^\d\d:\d\d$/.test(v.bas || "") || !/^\d\d:\d\d$/.test(v.bit || "")) continue;
++    const b = dk(v.bas);
++    const e = dk(v.bit) % 1440; // 24:00 -> 00:00
++    const icinde = b < e ? su >= b && su < e : su >= b || su < e;
++    if (icinde) return mesajKisalt(`${v.ad} · ${v.bas}-${v.bit}`);
++  }
++  return "";
++}
++
++async function ayarOku(db, firmaId) {
++  const r = await db.query("SELECT rol_eslesme, pin_zorunlu FROM terminal_ayar WHERE firma_id = $1", [firmaId]);
++  const a = r.rows[0];
++  const kaynak = a && a.rol_eslesme && Object.keys(a.rol_eslesme).length ? a.rol_eslesme : VARSAYILAN_ESLESME;
++  // Her zaman ayni sira: once bizim rol listemiz, sonra (varsa) eski kayitlardan kalan roller
++  const eslesme = {};
++  for (const r of [...Object.values(ROLLER), ...Object.keys(kaynak)]) if (!(r in eslesme)) eslesme[r] = kaynak[r] || [];
++  return { eslesme, pinZorunlu: !!a?.pin_zorunlu, varsayilan: !a };
++}
++
++module.exports = {
++  TERMINAL_ROLLERI,
++  VARSAYILAN_ESLESME,
++  MESAJ_SINIRI,
++  mesajKisalt,
++  anahtarUret,
++  anahtarOzeti,
++  kartSicil,
++  terminalRolleri,
++  suAnkiVardiya,
++  ayarOku,
++};
+diff --git a/frontend/src/components/tanimlar/Terminaller.tsx b/frontend/src/components/tanimlar/Terminaller.tsx
+new file mode 100644
+index 0000000..3b0707e
+--- /dev/null
++++ b/frontend/src/components/tanimlar/Terminaller.tsx
+@@ -0,0 +1,337 @@
++// Tanimlar -> Terminaller (yalnizca yonetici): el terminali cihazlari, anahtarlari, rol eslesmesi ve PIN ayari.
++// Terminal yazilimi yalnizca dort rol tanir (OPERATOR, DEPO, SEF, ADMIN). Bizim rollerimizin terminalde
++// hangisini acacagi burada secilir; rol adlarimiz degisse de terminale dokunmak gerekmez.
++import { useState } from "react";
++import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
++import { Ban, Check, Copy, Loader2, Plus, Smartphone } from "lucide-react";
++import { toast } from "sonner";
++import { Alan, Bolum, PencereBasligi, girdi } from "@/components/iso/FormParcalari";
++import { Button } from "@/components/ui/button";
++import { Dialog, DialogContent } from "@/components/ui/dialog";
++import { api, hataMesaji } from "@/lib/api";
++import { ROL_ADLARI, type Rol } from "@/lib/oturum";
++import { tarihSaat, tr } from "@/lib/sozluk";
++import { cn } from "@/lib/utils";
++
++type Cihaz = {
++  id: string;
++  ad: string;
++  anahtarOnek: string;
++  cihazKimligi: string | null;
++  yazilim: string | null;
++  aktif: boolean;
++  sonGorulme: string | null;
++  olusturmaZamani: string;
++  iptalZamani: string | null;
++  acikOturum: string | null;
++};
++type Durum = {
++  cihazlar: Cihaz[];
++  roller: Rol[];
++  terminalRolleri: string[];
++  eslesme: Record<string, string[]>;
++  pinZorunlu: boolean;
++  varsayilan: boolean;
++};
++
++const TERMINAL_ROL_ADI: Record<string, string> = {
++  OPERATOR: "Üretim (operatör)",
++  DEPO: "Depo",
++  SEF: "Şef",
++  ADMIN: "Yönetici",
++};
++
++const cevrimici = (s: string | null) => !!s && Date.now() - new Date(s).getTime() < 3 * 60 * 1000;
++
++export function Terminaller() {
++  const durum = useQuery({ queryKey: ["tanimlar", "terminal"], queryFn: () => api<Durum>("/tanimlar/terminal"), refetchInterval: 30_000 });
++  if (durum.isLoading) return <Loader2 className="mx-auto my-8 h-5 w-5 animate-spin text-tas-400" />;
++  if (durum.isError || !durum.data) return <p className="text-sm text-unity">{hataMesaji(durum.error, "Terminal bilgileri yüklenemedi.")}</p>;
++  return (
++    <div className="space-y-6">
++      <Cihazlar cihazlar={durum.data.cihazlar} />
++      <Yetkiler d={durum.data} key={JSON.stringify([durum.data.eslesme, durum.data.pinZorunlu])} />
++    </div>
++  );
++}
++
++function Cihazlar({ cihazlar }: { cihazlar: Cihaz[] }) {
++  const [yeni, setYeni] = useState(false);
++  const [iptal, setIptal] = useState<Cihaz | null>(null);
++  return (
++    <div className="overflow-hidden rounded-xl border border-tas-200 bg-white">
++      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-tas-200 p-4">
++        <div>
++          <h2 className="font-display text-2xl font-bold italic text-murekkep">El terminalleri</h2>
++          <p className="text-xs text-tas-400">
++            Her terminalin kendi anahtarı vardır. Terminal kaybolursa yalnızca onun anahtarı iptal edilir; diğerleri çalışmaya devam eder.
++          </p>
++        </div>
++        <Button onClick={() => setYeni(true)} className="h-10 gap-2 bg-unity font-semibold hover:bg-unity-koyu">
++          <Plus className="h-4 w-4" /> Yeni terminal
++        </Button>
++      </div>
++      {cihazlar.length === 0 ? (
++        <p className="px-4 py-8 text-center text-sm text-tas-400">Henüz terminal eklenmedi.</p>
++      ) : (
++        <table className="w-full text-sm">
++          <thead>
++            <tr className="border-b border-tas-200 bg-tas-50 text-left text-[11px] font-bold uppercase tracking-wider text-tas-500">
++              <th className="px-4 py-3">Ad</th>
++              <th className="px-4 py-3">Cihaz kimliği / yazılım</th>
++              <th className="px-4 py-3">Son görülme</th>
++              <th className="px-4 py-3">Açık oturum</th>
++              <th className="px-4 py-3">Durum</th>
++              <th className="px-4 py-3 text-right">İşlem</th>
++            </tr>
++          </thead>
++          <tbody className="divide-y divide-tas-100">
++            {cihazlar.map((c) => (
++              <tr key={c.id} className={cn("hover:bg-tas-50", !c.aktif && "text-tas-400")}>
++                <td className="px-4 py-3">
++                  <div className={cn("font-mono font-semibold", c.aktif ? "text-murekkep" : "line-through")}>{c.ad}</div>
++                  <div className="font-mono text-[11px] text-tas-400">{c.anahtarOnek}…</div>
++                </td>
++                <td className="px-4 py-3 font-mono text-xs">
++                  {c.cihazKimligi || "—"}
++                  {c.yazilim && <div className="text-[11px] text-tas-400">{c.yazilim}</div>}
++                </td>
++                <td className="px-4 py-3 text-xs">
++                  {c.sonGorulme ? (
++                    <span className="flex items-center gap-1.5">
++                      <span className={cn("h-2 w-2 rounded-full", c.aktif && cevrimici(c.sonGorulme) ? "bg-uygun" : "bg-tas-300")} />
++                      {tarihSaat(c.sonGorulme)}
++                    </span>
++                  ) : (
++                    <span className="text-tas-400">Hiç bağlanmadı</span>
++                  )}
++                </td>
++                <td className="px-4 py-3 text-xs">{c.acikOturum ? tr(c.acikOturum) : "—"}</td>
++                <td className="px-4 py-3">
++                  {c.aktif ? (
++                    <span className="rounded-full bg-uygun-acik px-2.5 py-0.5 text-xs font-semibold text-uygun">Aktif</span>
++                  ) : (
++                    <span className="rounded-full bg-tas-200 px-2.5 py-0.5 text-xs font-semibold text-tas-600">İptal · {tarihSaat(c.iptalZamani)}</span>
++                  )}
++                </td>
++                <td className="px-4 py-2 text-right">
++                  {c.aktif && (
++                    <button onClick={() => setIptal(c)} className="inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-xs font-semibold text-tas-500 hover:bg-unity-acik hover:text-unity">
++                      <Ban className="h-3.5 w-3.5" /> Anahtarı iptal et
++                    </button>
++                  )}
++                </td>
++              </tr>
++            ))}
++          </tbody>
++        </table>
++      )}
++      {yeni && <YeniTerminal kapat={() => setYeni(false)} />}
++      {iptal && <IptalPenceresi cihaz={iptal} kapat={() => setIptal(null)} />}
++    </div>
++  );
++}
++
++function Kopyala({ metin }: { metin: string }) {
++  const [oldu, setOldu] = useState(false);
++  return (
++    <button
++      type="button"
++      onClick={async () => {
++        try {
++          await navigator.clipboard.writeText(metin);
++          setOldu(true);
++          setTimeout(() => setOldu(false), 1500);
++        } catch {
++          toast.error("Kopyalanamadı, elle seçip kopyalayın.");
++        }
++      }}
++      className="flex shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-[11px] text-white hover:bg-white/20"
++    >
++      {oldu ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />} {oldu ? "Kopyalandı" : "Kopyala"}
++    </button>
++  );
++}
++
++function YeniTerminal({ kapat }: { kapat: () => void }) {
++  const qc = useQueryClient();
++  const [ad, setAd] = useState("");
++  const [sonuc, setSonuc] = useState<{ ad: string; anahtar: string } | null>(null);
++  const m = useMutation({
++    mutationFn: () => api<{ ad: string; anahtar: string }>("/tanimlar/terminal/cihazlar", { govde: { ad: ad.trim().toUpperCase() } }),
++    onSuccess: (r) => {
++      setSonuc(r);
++      qc.invalidateQueries({ queryKey: ["tanimlar", "terminal"] });
++    },
++    onError: (e) => toast.error(hataMesaji(e, "Terminal eklenemedi.")),
++  });
++  const sunucu = `${location.protocol}//${location.host}`;
++  const gecerli = /^[A-Za-z0-9-]{2,20}$/.test(ad.trim());
++  return (
++    <Dialog open onOpenChange={(o) => !o && kapat()}>
++      <DialogContent className="max-w-xl p-0">
++        <PencereBasligi ust="Tanımlar · Terminaller" baslik={sonuc ? sonuc.ad : "Yeni terminal"} mono={!!sonuc} />
++        {!sonuc ? (
++          <form
++            onSubmit={(e) => {
++              e.preventDefault();
++              if (gecerli) m.mutate();
++            }}
++            className="space-y-4 px-6 pb-6"
++          >
++            <Alan etiket="Terminal adı" ipucu="Harf, rakam ve tire. Örnek: ET-01. Terminalin üstüne de bu ad yazılabilir.">
++              <input className={cn(girdi, "font-mono uppercase")} value={ad} onChange={(e) => setAd(e.target.value)} placeholder="ET-01" autoFocus />
++            </Alan>
++            <div className="flex justify-end gap-2">
++              <Button type="button" variant="outline" onClick={kapat}>
++                Vazgeç
++              </Button>
++              <Button type="submit" disabled={!gecerli || m.isPending} className="bg-unity hover:bg-unity-koyu">
++                {m.isPending && <Loader2 className="h-4 w-4 animate-spin" />} Anahtar oluştur
++              </Button>
++            </div>
++          </form>
++        ) : (
++          <div className="space-y-4 px-6 pb-6">
++            <p className="rounded-lg border border-dikkat/30 bg-dikkat-acik px-3 py-2 text-xs text-murekkep">
++              <b>Bu anahtar yalnızca şimdi gösterilir.</b> Pencereyi kapatınca bir daha görülemez; kaybolursa iptal edip yeni terminal ekleyin.
++            </p>
++            <div>
++              <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-tas-500">
++                <Smartphone className="h-3.5 w-3.5" /> Terminalde yazılacak komutlar
++              </div>
++              {[`ayar erp ${sunucu}`, `ayar token ${sonuc.anahtar}`].map((satir) => (
++                <div key={satir} className="mb-2 flex items-center gap-2 rounded-lg bg-gece px-3 py-2">
++                  <code className="min-w-0 flex-1 break-all font-mono text-[12px] text-white/85">{satir}</code>
++                  <Kopyala metin={satir} />
++                </div>
++              ))}
++              <p className="text-[11px] text-tas-400">Komutlar Akın'ın "Sunucu Entegrasyon Şablonu"ndaki kabul testi adımlarıdır.</p>
++            </div>
++            <div className="flex justify-end">
++              <Button onClick={kapat} className="bg-murekkep hover:bg-unity">
++                Anahtarı kaydettim, kapat
++              </Button>
++            </div>
++          </div>
++        )}
++      </DialogContent>
++    </Dialog>
++  );
++}
++
++function IptalPenceresi({ cihaz, kapat }: { cihaz: Cihaz; kapat: () => void }) {
++  const qc = useQueryClient();
++  const [gerekce, setGerekce] = useState("");
++  const m = useMutation({
++    mutationFn: () => api(`/tanimlar/terminal/cihazlar/${cihaz.id}/iptal`, { govde: { gerekce: gerekce.trim() } }),
++    onSuccess: () => {
++      toast.success(`${cihaz.ad} anahtarı iptal edildi.`);
++      qc.invalidateQueries({ queryKey: ["tanimlar", "terminal"] });
++      kapat();
++    },
++    onError: (e) => toast.error(hataMesaji(e, "İptal edilemedi.")),
++  });
++  return (
++    <Dialog open onOpenChange={(o) => !o && kapat()}>
++      <DialogContent className="max-w-md p-0">
++        <PencereBasligi ust="Tanımlar · Terminaller" baslik={`${cihaz.ad} anahtarını iptal et`} />
++        <div className="space-y-4 px-6 pb-6">
++          <p className="text-sm text-tas-600">
++            Terminal o andan itibaren sunucuya bağlanamaz, açık oturumu kapanır. Geri alınamaz: terminali yeniden kullanmak için yeni bir anahtar oluşturulur.
++          </p>
++          <Alan etiket="Gerekçe" ipucu="Örnek: cihaz kayboldu, cihaz değişti">
++            <input className={girdi} value={gerekce} onChange={(e) => setGerekce(e.target.value)} autoFocus />
++          </Alan>
++          <div className="flex justify-end gap-2">
++            <Button variant="outline" onClick={kapat}>
++              Vazgeç
++            </Button>
++            <Button onClick={() => m.mutate()} disabled={gerekce.trim().length < 3 || m.isPending} className="bg-unity hover:bg-unity-koyu">
++              {m.isPending && <Loader2 className="h-4 w-4 animate-spin" />} İptal et
++            </Button>
++          </div>
++        </div>
++      </DialogContent>
++    </Dialog>
++  );
++}
++
++function Yetkiler({ d }: { d: Durum }) {
++  const qc = useQueryClient();
++  const [eslesme, setEslesme] = useState<Record<string, string[]>>(() => Object.fromEntries(d.roller.map((r) => [r, d.eslesme[r] || []])));
++  const [pin, setPin] = useState(d.pinZorunlu);
++  const [gerekce, setGerekce] = useState("");
++  const degisti = JSON.stringify(eslesme) !== JSON.stringify(Object.fromEntries(d.roller.map((r) => [r, d.eslesme[r] || []]))) || pin !== d.pinZorunlu;
++  const kaydet = useMutation({
++    mutationFn: () => api("/tanimlar/terminal/ayar", { yontem: "PATCH", govde: { eslesme, pinZorunlu: pin, gerekce: gerekce.trim() || undefined } }),
++    onSuccess: () => {
++      toast.success("Terminal yetkileri kaydedildi. Terminaller bir sonraki girişte yeni yetkileri alır.");
++      setGerekce("");
++      qc.invalidateQueries({ queryKey: ["tanimlar", "terminal"] });
++    },
++    onError: (e) => toast.error(hataMesaji(e, "Kaydedilemedi.")),
++  });
++  const degistir = (rol: string, tr_: string) =>
++    setEslesme((x) => {
++      const liste = x[rol] || [];
++      return { ...x, [rol]: liste.includes(tr_) ? liste.filter((y) => y !== tr_) : d.terminalRolleri.filter((y) => y === tr_ || liste.includes(y)) };
++    });
++
++  return (
++    <Bolum
++      baslik="Terminal yetkileri"
++      sag={d.varsayilan ? <span className="text-xs text-tas-400">Henüz kaydedilmedi, varsayılan eşleşme kullanılıyor</span> : undefined}
++    >
++      <p className="mb-3 text-xs text-tas-500">
++        Terminal yazılımı yalnızca dört rol tanır. Her rolümüzün terminalde hangi menüleri açacağını buradan seçin. Rol eklerseniz ya da
++        değiştirirseniz yalnızca bu tabloyu güncellemeniz yeterli; terminale dokunmak gerekmez. Hiçbiri seçili olmayan rol terminale giremez.
++      </p>
++      <div className="overflow-x-auto rounded-lg border border-tas-200">
++        <table className="w-full text-sm">
++          <thead>
++            <tr className="border-b border-tas-200 bg-tas-50 text-left text-[11px] font-bold uppercase tracking-wider text-tas-500">
++              <th className="px-4 py-2.5">Bizim rol</th>
++              {d.terminalRolleri.map((t) => (
++                <th key={t} className="px-3 py-2.5 text-center">
++                  {TERMINAL_ROL_ADI[t] || t}
++                </th>
++              ))}
++            </tr>
++          </thead>
++          <tbody className="divide-y divide-tas-100">
++            {d.roller.map((r) => (
++              <tr key={r} className="hover:bg-tas-50">
++                <td className="px-4 py-2 font-semibold text-murekkep">{ROL_ADLARI[r] || r}</td>
++                {d.terminalRolleri.map((t) => (
++                  <td key={t} className="px-3 py-2 text-center">
++                    <input type="checkbox" className="h-4 w-4 accent-[var(--color-unity)]" checked={(eslesme[r] || []).includes(t)} onChange={() => degistir(r, t)} />
++                  </td>
++                ))}
++              </tr>
++            ))}
++          </tbody>
++        </table>
++      </div>
++      <label className="mt-4 flex items-start gap-2 text-sm">
++        <input type="checkbox" className="mt-0.5" checked={pin} onChange={(e) => setPin(e.target.checked)} />
++        <span>
++          Terminal girişinde kartla birlikte PIN sor
++          <span className="block text-[11px] text-tas-400">
++            Terminal yazılımı şu an yalnızca kart gönderiyor. PIN desteği eklenmeden bunu açarsanız kimse terminale giremez (Akın'a sorulacak).
++          </span>
++        </span>
++      </label>
++      <div className="mt-4 flex flex-wrap items-end gap-3">
++        <div className="min-w-[240px] flex-1">
++          <Alan etiket="Değişiklik gerekçesi (isteğe bağlı)">
++            <input className={girdi} value={gerekce} onChange={(e) => setGerekce(e.target.value)} />
++          </Alan>
++        </div>
++        <Button onClick={() => kaydet.mutate()} disabled={!degisti || kaydet.isPending} className="bg-unity font-semibold hover:bg-unity-koyu">
++          {kaydet.isPending && <Loader2 className="h-4 w-4 animate-spin" />} Yetkileri kaydet
++        </Button>
++      </div>
++    </Bolum>
++  );
++}
+diff --git a/frontend/src/routes/_panel.tanimlar.tsx b/frontend/src/routes/_panel.tanimlar.tsx
+index a2f4c53..385acff 100644
+--- a/frontend/src/routes/_panel.tanimlar.tsx
++++ b/frontend/src/routes/_panel.tanimlar.tsx
+@@ -18,6 +18,7 @@ import { api, hataMesaji } from "@/lib/api";
+ import { ROL_ADLARI, rolVar, useOturum, type Rol } from "@/lib/oturum";
+ import { OLCUM_KURALI, OLCUMU_YAPAN, sayi, tarihSaat, tr } from "@/lib/sozluk";
+ import { cn } from "@/lib/utils";
++import { Terminaller } from "@/components/tanimlar/Terminaller";
+ 
+ export const Route = createFileRoute("/_panel/tanimlar")({ component: TanimlarSayfasi });
+ 
+@@ -115,7 +116,7 @@ function TanimlarSayfasi() {
+ 
+   const sekmeler = [
+     ...TURLER.map((t) => ({ id: t.id, ad: t.ad })),
+-    ...(yonetici ? [{ id: "kullanicilar", ad: "Kullanıcılar" }, { id: "firma", ad: "Firma ayarları" }] : []),
++    ...(yonetici ? [{ id: "kullanicilar", ad: "Kullanıcılar" }, { id: "terminaller", ad: "Terminaller" }, { id: "firma", ad: "Firma ayarları" }] : []),
+   ];
+ 
+   return (
+@@ -149,6 +150,8 @@ function TanimlarSayfasi() {
+           )}
+           {secili === "kullanicilar" ? (
+             <Kullanicilar />
++          ) : secili === "terminaller" ? (
++            <Terminaller />
+           ) : secili === "firma" ? (
+             <FirmaAyarlari />
+           ) : (
+diff --git a/sunucu/TERMINAL_ASAMA1_KURULUM.md b/sunucu/TERMINAL_ASAMA1_KURULUM.md
+new file mode 100644
+index 0000000..d4f44bb
+--- /dev/null
++++ b/sunucu/TERMINAL_ASAMA1_KURULUM.md
+@@ -0,0 +1,67 @@
++# El terminali 1. aşama: kurulum ve geri alma (15 Aralık 2026)
++
++Bu güncelleme şunları getirir:
++
++- **Terminal uçları** (`/api/terminal/v1`): `GET /ping`, `POST /oturum`, `DELETE /oturum`. Biçim, Akın'ın "Sunucu Entegrasyon Şablonu"na göre.
++- **Cihaz anahtarı:** Her terminalin kendi anahtarı var, tek tek iptal edilebilir. Anahtarın kendisi saklanmaz, yalnızca özeti tutulur.
++- **Tekrar koruması:** Aynı `Idempotency-Key` ikinci kez gelirse 409 döner, çift kayıt oluşmaz.
++- **Tanımlar → Terminaller** (yalnızca yönetici): terminal ekleme/iptal, rol eşlemesi (bizim rol → terminal menüsü), "PIN sor" ayarı.
++- **Kart öneki koda bağlı değil:** `PR-1215`, `S-1215` ve `1215` aynı kişiyi bulur. Kiosk girişi de aynı kuralı kullanır.
++- **Sözleşme testi:** `scripts/terminal-sozlesme-testi.js`, terminal uçlarının biçimini kontrol eder.
++
++Veritabanında `007_terminal.sql` çalışır: yalnızca **yeni** tablolar eklenir (`terminal_cihaz`, `terminal_oturum`, `terminal_istek`, `terminal_ayar`). Mevcut tablolara ve veriye dokunulmaz. Eski kod bu tabloları görmezden gelir.
++
++## Kurulum
++
++Mac'te yamayı sunucuya gönder:
++```bash
++scp ~/Downloads/iso-kys-terminal-asama1.patch root@178.105.208.113:/opt/iso-kys/
++```
++
++Sunucuda:
++```bash
++# 1) Yedek (veritabani + kod durumu + calisan imajlar)
++cd /opt/iso-kys/sunucu
++ZAMAN=$(date +%Y%m%d_%H%M); echo $ZAMAN
++docker compose exec -T yedek sh -c "pg_dump -Fc -f /yedekler/terminal_oncesi_$ZAMAN.dump && pg_restore --list /yedekler/terminal_oncesi_$ZAMAN.dump >/dev/null" && echo "VERITABANI YEDEGI TAMAM"
++cd /opt/iso-kys && git status --short > sunucu/yedekler/kod_durumu_terminal_$ZAMAN.txt && git diff > sunucu/yedekler/kod_oncesi_terminal_$ZAMAN.diff && echo "KOD DURUMU KAYDEDILDI"
++docker tag iso-kys-api:latest iso-kys-api:terminal-oncesi && docker tag iso-kys-web:latest iso-kys-web:terminal-oncesi && echo "IMAJ YEDEGI TAMAM"
++
++# 2) Kontrol ve uygulama
++git apply --check iso-kys-terminal-asama1.patch && echo "PATCH UYGULANABILIR"
++git apply iso-kys-terminal-asama1.patch && echo "PATCH UYGULANDI"
++
++# 3) Derleme (calisan sistem bu sirada etkilenmez)
++cd /opt/iso-kys/sunucu && docker compose build api web
++
++# 4) Calistirma ve test
++docker compose up -d --no-deps api web
++sleep 20; docker compose ps
++docker compose logs --tail 30 api | grep -E "007|API calisiyor|HATA"
++docker compose exec -T api node scripts/terminal-sozlesme-testi.js
++```
++
++## Geri alma
++
++**Hızlı (derleme yok, birkaç saniye):** Eski imajlara döner. Yeni tablolar veritabanında kalır ama eski kod onları kullanmaz.
++```bash
++cd /opt/iso-kys/sunucu
++docker tag iso-kys-api:terminal-oncesi iso-kys-api:latest
++docker tag iso-kys-web:terminal-oncesi iso-kys-web:latest
++docker compose up -d --no-deps --force-recreate api web
++```
++
++**Tam temizlik (kod ve veritabanı):** Terminal tabloları silinir. Diğer veriler (iş emirleri, lotlar, kullanıcılar) değişmez. Sıra önemli: SQL, kod geri alınmadan önce çalışır, çünkü `geri-al-007.sql` dosyası yamayla gelir.
++```bash
++cd /opt/iso-kys/sunucu
++docker compose exec -T yedek sh -c "pg_dump -Fc -f /yedekler/terminal_geri_alma_oncesi_$(date +%Y%m%d_%H%M).dump" && echo "SU ANKI DURUM YEDEKLENDI"
++docker compose stop api
++docker compose exec -T yedek psql -v ON_ERROR_STOP=1 < geri-al-007.sql && echo "VERITABANI GERI ALINDI"
++cd /opt/iso-kys && git apply -R iso-kys-terminal-asama1.patch && echo "KOD GERI ALINDI"
++cd sunucu
++docker tag iso-kys-api:terminal-oncesi iso-kys-api:latest
++docker tag iso-kys-web:terminal-oncesi iso-kys-web:latest
++docker compose up -d --no-deps --force-recreate api web
++```
++
++Değişiklik izine (`degisiklik_izi`) yazılmış terminal satırları silinmez. Bu tablo tasarım gereği yalnızca eklemeye açık; satırlar zararsızdır.
+diff --git a/sunucu/geri-al-007.sql b/sunucu/geri-al-007.sql
+new file mode 100644
+index 0000000..940e186
+--- /dev/null
++++ b/sunucu/geri-al-007.sql
+@@ -0,0 +1,10 @@
++-- 007_terminal.sql'i geri alir: terminal tablolarini siler ve migration kaydini kaldirir.
++-- Mevcut tablolara (kullanici, birim, is_emri ...) dokunmaz. Terminal oturumlari ve cihaz anahtarlari gider.
++-- Calistirmadan once API durdurulmali:  docker compose stop api
++BEGIN;
++DROP TABLE IF EXISTS terminal_istek;
++DROP TABLE IF EXISTS terminal_oturum;
++DROP TABLE IF EXISTS terminal_cihaz;
++DROP TABLE IF EXISTS terminal_ayar;
++DELETE FROM _migration WHERE ad = '007_terminal.sql';
++COMMIT;

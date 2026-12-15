@@ -1,0 +1,293 @@
+// El terminali uclari: /api/terminal/v1/...  (Akin Alemdar'in "Sunucu Entegrasyon Sablonu" sozlesmesi)
+// 1. asama: kimlik (cihaz anahtari), nabiz (ping), personel karti ile oturum ve ortak kurallar.
+// 2. asama: okuma uclari (is emirleri, akis, malzeme, secenekler, bildirimler).
+//
+// Ortak kurallar (sozlesme):
+//   - Kimlik: Authorization: Bearer <cihaz anahtari>. Anahtar cihaz basinadir ve iptal edilebilir.
+//   - Gelen basliklar: X-Cihaz-Id: UT-<MAC>, X-Yazilim: <surum>
+//   - Hata govdesi: {"hata": {"kod": "...", "mesaj": "..."}}; mesaj ekranda aynen gorunur, en cok 60 karakter.
+//   - Idempotency-Key ayni gelirse yeni kayit acilmaz, 409 doner.
+//   - Yanitlardaki Date basligi cihaz saatini ayarlar (Node her yanita ekler).
+// Bu dosyadaki yanitlar camelCase'e CEVRILMEZ: terminal alan adlarini sozlesmedeki gibi bekler.
+const express = require("express");
+const bcrypt = require("bcryptjs");
+const { pool, tx } = require("../config/db");
+const { HttpHata, sar } = require("../lib/hata");
+const t = require("../services/terminal");
+const v = require("../services/terminal-veri");
+
+const router = express.Router();
+const hata = (durum, kod, mesaj) => new HttpHata(durum, mesaj, kod);
+
+// ---- Kimlik: cihaz anahtari ----
+async function cihazDogrula(req, _res, next) {
+  try {
+    const baslik = req.headers.authorization || "";
+    const anahtar = baslik.startsWith("Bearer ") ? baslik.slice(7).trim() : "";
+    if (!anahtar) throw hata(401, "ANAHTAR_YOK", "Cihaz anahtarı gerekli");
+    const r = await pool.query(
+      `SELECT c.id, c.firma_id, c.ad, c.aktif, f.saat_dilimi
+         FROM terminal_cihaz c JOIN firma f ON f.id = c.firma_id WHERE c.anahtar_ozeti = $1`,
+      [t.anahtarOzeti(anahtar)],
+    );
+    const cihaz = r.rows[0];
+    if (!cihaz || !cihaz.aktif) throw hata(401, "ANAHTAR_GECERSIZ", "Cihaz anahtarı geçersiz");
+
+    const kimlik = String(req.headers["x-cihaz-id"] || "").slice(0, 60) || null;
+    const yazilim = String(req.headers["x-yazilim"] || "").slice(0, 60) || null;
+    await pool.query(
+      `UPDATE terminal_cihaz SET son_gorulme = now(),
+              cihaz_kimligi = COALESCE($2, cihaz_kimligi), yazilim = COALESCE($3, yazilim)
+        WHERE id = $1`,
+      [cihaz.id, kimlik, yazilim],
+    );
+    req.cihaz = cihaz;
+    // Mevcut servislerin kullandigi baglam: degisiklik izinde "cihaz" olarak terminalin adi gorunur
+    req.ctx = { firmaId: cihaz.firma_id, kullaniciId: null, cihaz: kimlik || cihaz.ad };
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ---- Tekrar korumasi (Idempotency-Key basligi ya da govdedeki olay_id) ----
+// Basarili (2xx) islemin anahtari ve CEVABI saklanir. Ayni anahtar tekrar gelirse yeni kayit acilmaz;
+// terminal ilk cevabin aynisini 409 ile alir (deneme_sunucusu.py ile ayni davranis).
+// Islem basarisiz olursa anahtar silinir, cihaz ayni islemi yeniden deneyebilir.
+async function tekrarKoruma(req, res, next) {
+  try {
+    const ham = req.headers["idempotency-key"] || req.body?.olay_id;
+    if (!ham || req.method === "GET") return next();
+    const F = req.cihaz.firma_id;
+    const anahtar = String(ham).slice(0, 100);
+    const r = await pool.query(
+      `INSERT INTO terminal_istek (firma_id, anahtar, cihaz_id, yol) VALUES ($1, $2, $3, $4)
+       ON CONFLICT DO NOTHING RETURNING anahtar`,
+      [F, anahtar, req.cihaz.id, `${req.method} ${req.path}`],
+    );
+    if (!r.rowCount) {
+      const eski = await pool.query("SELECT cevap FROM terminal_istek WHERE firma_id = $1 AND anahtar = $2", [F, anahtar]);
+      if (eski.rows[0]?.cevap) return res.status(409).json(eski.rows[0].cevap);
+      throw hata(409, "TEKRAR", "Bu işlem daha önce kaydedildi"); // ilk istek hala isleniyor
+    }
+    const json = res.json.bind(res);
+    res.json = (govde) => {
+      res.locals.terminalCevap = govde;
+      return json(govde);
+    };
+    res.on("finish", () => {
+      const basarili = res.statusCode >= 200 && res.statusCode < 300;
+      const q = basarili
+        ? pool.query("UPDATE terminal_istek SET durum = $3, cevap = $4 WHERE firma_id = $1 AND anahtar = $2", [
+            F, anahtar, res.statusCode, res.locals.terminalCevap ?? null,
+          ])
+        : pool.query("DELETE FROM terminal_istek WHERE firma_id = $1 AND anahtar = $2", [F, anahtar]);
+      q.catch((e) => console.error("[terminal] tekrar korumasi kaydi yazilamadi:", e.message));
+    });
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.use(cihazDogrula, tekrarKoruma);
+
+// ---- 1. GET /ping : dakikada bir nabiz ----
+router.get("/ping", (req, res) => {
+  res.json({ durum: "ok", zaman: new Date().toISOString(), cihaz: req.cihaz.ad });
+});
+
+// ---- 2. POST /oturum : personel karti okutulunca ----
+// Istek: {"kart": "S-1043"}  (Tanimlar -> Terminaller'de "PIN sor" aciksa: {"kart", "pin"})
+// Yanit: {"operator": {"id", "ad"}, "vardiya", "makine", "roller": [...]}
+const denemeler = new Map(); // cihaz + kart basina: 5 dakikada en cok 10 hatali deneme
+function denemeKontrol(anahtar) {
+  const k = denemeler.get(anahtar);
+  if (!k) return;
+  if (Date.now() - k.ilk > 5 * 60 * 1000) return denemeler.delete(anahtar);
+  if (k.sayi >= 10) throw hata(429, "COK_DENEME", "Çok fazla hatalı deneme, 5 dk bekleyin");
+}
+function denemeHatali(anahtar) {
+  const k = denemeler.get(anahtar) || { sayi: 0, ilk: Date.now() };
+  k.sayi++;
+  denemeler.set(anahtar, k);
+}
+
+router.post(
+  "/oturum",
+  sar(async (req, res) => {
+    const kart = req.body?.kart;
+    if (kart === undefined || kart === null || String(kart).trim() === "") throw hata(400, "KART_YOK", "Personel kartı okutun");
+    const sicil = t.kartSicil(kart);
+    if (!sicil || sicil.length > 30) throw hata(404, "KART_TANINMADI", "Kart tanınmadı");
+    const F = req.cihaz.firma_id;
+    const deneme = `${req.cihaz.id}:${sicil}`;
+    denemeKontrol(deneme);
+
+    const r = await pool.query(
+      `SELECT k.id, k.ad_soyad, k.sicil_no, k.roller, k.pin_ozeti, f.ayarlar, f.saat_dilimi
+         FROM kullanici k JOIN firma f ON f.id = k.firma_id
+        WHERE k.firma_id = $1 AND k.sicil_no = $2 AND k.aktif`,
+      [F, sicil],
+    );
+    const k = r.rows[0];
+    if (!k) {
+      denemeHatali(deneme);
+      throw hata(404, "KART_TANINMADI", "Kart tanınmadı");
+    }
+
+    const ayar = await t.ayarOku(pool, F);
+    const pin = req.body?.pin === undefined || req.body?.pin === null ? "" : String(req.body.pin).trim();
+    if (ayar.pinZorunlu && !pin) throw hata(401, "PIN_GEREKLI", "PIN gerekli");
+    if (pin) {
+      const dogru = k.pin_ozeti && (await bcrypt.compare(pin, k.pin_ozeti));
+      if (!dogru) {
+        denemeHatali(deneme);
+        throw hata(401, "PIN_HATALI", "PIN hatalı");
+      }
+    }
+
+    const roller = t.terminalRolleri(k.roller, ayar.eslesme);
+    if (!roller.length) throw hata(403, "YETKI_YOK", "Terminal yetkiniz yok");
+    denemeler.delete(deneme);
+
+    // Bu cihazda acik kalmis oturum varsa kapanir; her cihazda ayni anda tek oturum
+    await tx(async (c) => {
+      await c.query("UPDATE terminal_oturum SET bitis = now() WHERE cihaz_id = $1 AND bitis IS NULL", [req.cihaz.id]);
+      await c.query("INSERT INTO terminal_oturum (firma_id, cihaz_id, kullanici_id) VALUES ($1, $2, $3)", [F, req.cihaz.id, k.id]);
+    });
+
+    res.json({
+      operator: { id: k.sicil_no, ad: t.mesajKisalt(k.ad_soyad, 40) },
+      vardiya: t.suAnkiVardiya(k.ayarlar?.vardiyalar, new Date(), k.saat_dilimi || "Europe/Istanbul"),
+      makine: "", // operatore sabit makine atanmiyor; makine is emrinden gelir (3. asama)
+      roller,
+    });
+  }),
+);
+
+// ---- 2. DELETE /oturum : cikis ----
+router.delete(
+  "/oturum",
+  sar(async (req, res) => {
+    await pool.query("UPDATE terminal_oturum SET bitis = now() WHERE cihaz_id = $1 AND bitis IS NULL", [req.cihaz.id]);
+    res.json({ durum: "ok" });
+  }),
+);
+
+// =================== 2. asama: okuma uclari (kayit yazmaz) ===================
+// Kurallar: services/terminal-kurallar.js   Veri: services/terminal-veri.js
+
+async function oturumKullanicisi(cihazId) {
+  const r = await pool.query(
+    "SELECT kullanici_id FROM terminal_oturum WHERE cihaz_id = $1 AND bitis IS NULL ORDER BY baslangic DESC LIMIT 1",
+    [cihazId],
+  );
+  return r.rows[0]?.kullanici_id || null;
+}
+
+async function isEmriGetir(req) {
+  const ie = await v.isEmriBul(pool, req.cihaz.firma_id, req.params.id);
+  if (!ie) throw hata(404, "YOK", "İş emri bulunamadı");
+  return ie;
+}
+
+// GET /bildirimler?sayfa=1&adet=5&isaretle=1
+router.get(
+  "/bildirimler",
+  sar(async (req, res) => {
+    const kullanici = await oturumKullanicisi(req.cihaz.id);
+    res.json(await v.bildirimler(pool, req.cihaz.firma_id, kullanici, req.cihaz.saat_dilimi || "Europe/Istanbul", req.query));
+  }),
+);
+
+// GET /secenekler/durus | /secenekler/hata
+router.get(
+  "/secenekler/:tur",
+  sar(async (req, res) => {
+    res.json({ secenekler: await v.secenekler(pool, req.cihaz.firma_id, String(req.params.tur)) });
+  }),
+);
+
+// GET /is-emirleri?makine=OR03&durum=aktif&sayfa=1&adet=5
+router.get(
+  "/is-emirleri",
+  sar(async (req, res) => {
+    res.json(await v.isEmriListesi(pool, req.cihaz.firma_id, req.query));
+  }),
+);
+
+// GET /is-emirleri/{id}
+router.get(
+  "/is-emirleri/:id",
+  sar(async (req, res) => {
+    res.json({ is_emri: v.isEmriDisari(await isEmriGetir(req)) });
+  }),
+);
+
+// GET /is-emirleri/{id}/akis
+router.get(
+  "/is-emirleri/:id/akis",
+  sar(async (req, res) => {
+    res.json({ adimlar: await v.akis(pool, await isEmriGetir(req)) });
+  }),
+);
+
+// GET /is-emirleri/{id}/malzeme?sayfa=1&adet=5
+router.get(
+  "/is-emirleri/:id/malzeme",
+  sar(async (req, res) => {
+    res.json(await v.malzeme(pool, await isEmriGetir(req), req.query));
+  }),
+);
+
+// POST /okutma  {"barkod", "baglam": {"tur": "serbest" | "is_emri" | "depo", ...}, "olay_id", "cevrimdisi"}
+// 2. asama: yalnizca serbest okutma (barkod bilgisi, kayit yazmaz). Is emri ve depo okutmalari 3. asamada.
+router.post(
+  "/okutma",
+  sar(async (req, res) => {
+    const barkod = String(req.body?.barkod ?? "").trim();
+    if (!barkod) throw hata(400, "BARKOD_YOK", "Barkod okutun");
+    const tur = String(req.body?.baglam?.tur || "serbest");
+    if (tur !== "serbest") {
+      const H = require("../services/terminal-kurallar").HENUZ_ACIK_DEGIL;
+      return res.json(v.sonuc("UYARI", H.baslik, H.satirlar));
+    }
+    const bilgi = await v.barkodBilgisi(pool, req.cihaz.firma_id, barkod);
+    res.json(bilgi ? v.sonuc("OK", "BARKOD BİLGİSİ", bilgi) : v.sonuc("UYARI", "TANINMADI", [barkod, "Sistemde kaydı yok"]));
+  }),
+);
+
+// POST /is-emirleri/{id}/durum ve /islem : 3. asamada acilacak (simdilik kayit yazmaz)
+router.post(
+  ["/is-emirleri/:id/durum", "/is-emirleri/:id/islem"],
+  sar(async (req) => {
+    await isEmriGetir(req); // olmayan is emri yine 404 YOK
+    throw hata(409, "HENUZ_ACIK_DEGIL", "Bu işlem terminalde henüz yok, web ekranından yapın");
+  }),
+);
+
+// ---- Sozlesmede olmayan adres ----// ---- Sozlesmede olmayan adres ----
+router.use((req, _res, next) => next(hata(404, "ADRES_YOK", `Böyle bir uç yok: ${req.method} ${req.path}`)));
+
+// ---- Hata yanitlari: her zaman {"hata": {"kod", "mesaj"}}, mesaj en cok 60 karakter ----
+// eslint-disable-next-line no-unused-vars
+router.use((err, req, res, _next) => {
+  let durum = 500;
+  let kod = "SUNUCU_HATASI";
+  let mesaj = "Sunucu hatası, tekrar deneyin";
+  if (err instanceof HttpHata) {
+    durum = err.durum;
+    kod = err.kod;
+    mesaj = err.message;
+  } else if (err.type === "entity.parse.failed") {
+    durum = 400;
+    kod = "GECERSIZ_JSON";
+    mesaj = "İstek gövdesi geçerli JSON değil";
+  } else {
+    console.error(`[terminal ${new Date().toISOString()}] ${req.method} ${req.originalUrl}\n`, err);
+  }
+  res.status(durum).json({ hata: { kod, mesaj: t.mesajKisalt(mesaj) } });
+});
+
+module.exports = router;

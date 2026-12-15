@@ -12,6 +12,11 @@ app.disable("x-powered-by");
 // Giris deneme siniri bu IP ile calisir. Yerelde TRUST_PROXY tanimli degildir.
 if (process.env.TRUST_PROXY) app.set("trust proxy", Number(process.env.TRUST_PROXY) || process.env.TRUST_PROXY);
 app.use(express.json({ limit: "1mb" }));
+
+// El terminali uclari kendi kimligiyle (cihaz anahtari) calisir ve yanitlari sozlesmedeki
+// alan adlariyla (snake_case) doner. Bu yuzden camelCase donusumunden ve kullanici oturumundan once baglanir.
+app.use("/api/terminal/v1", require("./routes/terminal.routes"));
+
 app.use(cors({ origin: env.corsOrigin }));
 app.use(require("./lib/deve").deveMiddleware); // cevaplar camelCase
 

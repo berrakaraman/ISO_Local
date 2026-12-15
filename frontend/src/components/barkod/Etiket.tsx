@@ -2,12 +2,13 @@
 // Ust: urun bilgisi, alt: Code 128 barkod (el terminali okur), sag: QR (telefon kamerasi okur).
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, Copy, Loader2, QrCode, ScanBarcode, Smartphone } from "lucide-react";
+import { Check, Copy, Loader2, Printer, QrCode, ScanBarcode, Smartphone } from "lucide-react";
 import qrcode from "@/lib/qrcode.js";
 import { code128 } from "@/lib/code128";
 import { api, hataMesaji } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { tr } from "@/lib/sozluk";
+import { etiketiYazdir, type BaskiTipi } from "./etiketBaski";
 
 export function Barkod128({ deger, className, yukseklik = 60 }: { deger: string; className?: string; yukseklik?: number }) {
   const { cubuklar, genislik } = useMemo(() => code128(deger), [deger]);
@@ -112,6 +113,7 @@ export function EtiketOnizleme({ barkod }: { barkod: string }) {
   const s = useQuery({ queryKey: ["etiket", barkod], queryFn: () => api<EtiketCevabi>(`/birimler/${encodeURIComponent(barkod)}/etiket`) });
   const [zplAcik, setZplAcik] = useState(false);
   const [kopyalandi, setKopyalandi] = useState(false);
+  const [baskiHatasi, setBaskiHatasi] = useState<string | null>(null);
 
   if (s.isLoading) return <Loader2 className="mx-auto my-10 h-6 w-6 animate-spin text-tas-400" />;
   if (s.isError || !s.data) return <p className="text-sm text-unity">{hataMesaji(s.error, "Etiket yüklenemedi.")}</p>;
@@ -119,6 +121,15 @@ export function EtiketOnizleme({ barkod }: { barkod: string }) {
   const { veri, zpl } = s.data;
   const qrAdresi = /\^FDQA,([^^]+)\^FS/.exec(zpl)?.[1] || `${location.origin}/b/${barkod}`;
   const e = satirlar(veri);
+
+  const bas = (tip: BaskiTipi) => {
+    setBaskiHatasi(null);
+    try {
+      etiketiYazdir(tip, { barkod: veri.barkod, baslik: e.baslik, vurgulu: e.vurgulu, satirlar: e.satirlar, qrAdresi });
+    } catch (err) {
+      setBaskiHatasi(err instanceof Error ? err.message : "Yazdırma başlatılamadı.");
+    }
+  };
 
   const kopyala = async () => {
     try {
@@ -176,6 +187,38 @@ export function EtiketOnizleme({ barkod }: { barkod: string }) {
             </>
           )}
         </div>
+      </div>
+
+      {/* Baski: etiket 100 x 50 mm'lik sayfa olarak yazdirma penceresine gider (etiketBaski.ts) */}
+      <div className="rounded-xl border border-tas-200 bg-white p-4">
+        <div className="flex items-center gap-2 font-semibold text-murekkep">
+          <Printer className="h-4 w-4 text-unity" /> Etiketi bas
+        </div>
+        <div className="mt-3 grid gap-2 sm:grid-cols-3">
+          <button
+            onClick={() => bas("tam")}
+            className="flex h-10 items-center justify-center gap-2 rounded-lg bg-murekkep px-3 text-sm font-semibold text-white hover:bg-unity"
+          >
+            <Printer className="h-4 w-4" /> Tam etiket
+          </button>
+          <button
+            onClick={() => bas("qr")}
+            className="flex h-10 items-center justify-center gap-2 rounded-lg border border-tas-300 bg-white px-3 text-sm font-semibold text-murekkep hover:border-unity hover:text-unity"
+          >
+            <QrCode className="h-4 w-4" /> Sadece QR
+          </button>
+          <button
+            onClick={() => bas("barkod")}
+            className="flex h-10 items-center justify-center gap-2 rounded-lg border border-tas-300 bg-white px-3 text-sm font-semibold text-murekkep hover:border-unity hover:text-unity"
+          >
+            <ScanBarcode className="h-4 w-4" /> Sadece barkod
+          </button>
+        </div>
+        <p className="mt-2.5 text-xs leading-relaxed text-tas-500">
+          Etiket 100 × 50 mm basılır. Yazdırma penceresinde yazıcıyı seçin; kenar boşlukları <b>Yok</b>, ölçek <b>%100</b>,
+          üstbilgi ve altbilgi <b>kapalı</b> olsun. Deneme baskısıdır, kayda geçmez.
+        </p>
+        {baskiHatasi && <p className="mt-2 text-xs text-unity">{baskiHatasi}</p>}
       </div>
 
       {/* Ne ise yarar */}

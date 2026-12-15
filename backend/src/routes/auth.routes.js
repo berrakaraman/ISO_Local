@@ -6,7 +6,7 @@ const env = require("../config/env");
 const { pool } = require("../config/db");
 const { sar, hatalar } = require("../lib/hata");
 const { metin } = require("../lib/dogrula");
-const { barkodCoz } = require("../lib/barkod");
+const { kartSicil } = require("../services/terminal");
 const { oturum } = require("../middleware/auth");
 
 const router = express.Router();
@@ -84,7 +84,8 @@ router.post(
   "/kiosk",
   sar(async (req, res) => {
     let sicil = req.body.sicilNo ? String(req.body.sicilNo).trim() : null;
-    if (!sicil && req.body.kart) sicil = barkodCoz(req.body.kart).replace(/^PR-/, "");
+    // Kart onegi koda bagli degil: PR-1215, S-1215 ya da 1215 -> 1215 (terminal ile ayni kural)
+    if (!sicil && req.body.kart) sicil = kartSicil(req.body.kart);
     sicil = metin(sicil, "Personel karti / sicil no", { max: 30 });
     const pin = metin(req.body.pin, "PIN", { max: 12 });
     const firmaKodu = metin(req.body.firmaKodu, "Firma kodu", { zorunlu: false, max: 40 });

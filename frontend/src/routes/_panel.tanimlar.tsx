@@ -18,6 +18,7 @@ import { api, hataMesaji } from "@/lib/api";
 import { ROL_ADLARI, rolVar, useOturum, type Rol } from "@/lib/oturum";
 import { OLCUM_KURALI, OLCUMU_YAPAN, sayi, tarihSaat, tr } from "@/lib/sozluk";
 import { cn } from "@/lib/utils";
+import { Terminaller } from "@/components/tanimlar/Terminaller";
 
 export const Route = createFileRoute("/_panel/tanimlar")({ component: TanimlarSayfasi });
 
@@ -115,7 +116,7 @@ function TanimlarSayfasi() {
 
   const sekmeler = [
     ...TURLER.map((t) => ({ id: t.id, ad: t.ad })),
-    ...(yonetici ? [{ id: "kullanicilar", ad: "Kullanıcılar" }, { id: "firma", ad: "Firma ayarları" }] : []),
+    ...(yonetici ? [{ id: "kullanicilar", ad: "Kullanıcılar" }, { id: "terminaller", ad: "Terminaller" }, { id: "firma", ad: "Firma ayarları" }] : []),
   ];
 
   return (
@@ -149,6 +150,8 @@ function TanimlarSayfasi() {
           )}
           {secili === "kullanicilar" ? (
             <Kullanicilar />
+          ) : secili === "terminaller" ? (
+            <Terminaller />
           ) : secili === "firma" ? (
             <FirmaAyarlari />
           ) : (

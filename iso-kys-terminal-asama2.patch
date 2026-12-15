@@ -1,0 +1,1067 @@
+diff --git a/backend/scripts/terminal-sozlesme-testi.js b/backend/scripts/terminal-sozlesme-testi.js
+index ab064c1..51bcbe2 100644
+--- a/backend/scripts/terminal-sozlesme-testi.js
++++ b/backend/scripts/terminal-sozlesme-testi.js
+@@ -6,8 +6,9 @@
+ //   yerelde:   npm run test:terminal
+ //   sunucuda:  docker compose exec -T api node scripts/terminal-sozlesme-testi.js
+ //
+-// Test kendine gecici bir "TEST-..." cihazi acar ve sonunda o cihazi, oturumlarini ve
+-// tekrar korumasi kayitlarini siler. Baska hicbir kayda dokunmaz.
++// Test kendine gecici bir "TEST-..." cihazi acar ve sonunda o cihazi, oturumlarini, tekrar korumasi
++// kayitlarini ve test sirasinda "okundu" isaretlenen bildirimleri siler. Baska hicbir kayda dokunmaz.
++// Okuma uclari (2. asama) yalnizca okur.
+ const crypto = require("crypto");
+ const { pool: db } = require("../src/config/db");
+ const t = require("../src/services/terminal");
+@@ -17,6 +18,11 @@ const T = `${API}/terminal/v1`;
+ 
+ let gecen = 0;
+ let kalan = 0;
++let uyari = 0;
++const uyar = (m) => {
++  uyari++;
++  console.log(`  ⚠ ${m}`);
++};
+ const sonuc = (ad, kosul, detay) => {
+   if (kosul) {
+     gecen++;
+@@ -84,6 +90,8 @@ async function main() {
+   // Hazirlik: gecici test cihazi
+   const firma = (await db.query("SELECT id, kod FROM firma ORDER BY olusturma_zamani LIMIT 1")).rows[0];
+   if (!firma) throw new Error("Veritabaninda firma yok");
++  const testBaslangic = (await db.query("SELECT now() AS n")).rows[0].n;
++  let testKullanici = null; // bildirim "okundu" temizligi yalnizca testin kullandigi kisi icin
+   const anahtar = t.anahtarUret();
+   const cihazAdi = `TEST-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+   const cihaz = (
+@@ -96,7 +104,7 @@ async function main() {
+   try {
+     const ayar = await t.ayarOku(db, firma.id);
+     const kullanicilar = (
+-      await db.query("SELECT sicil_no, roller, pin_ozeti IS NOT NULL AS pin_var FROM kullanici WHERE firma_id = $1 AND aktif AND sicil_no IS NOT NULL ORDER BY sicil_no", [firma.id])
++      await db.query("SELECT id, sicil_no, roller, pin_ozeti IS NOT NULL AS pin_var FROM kullanici WHERE firma_id = $1 AND aktif AND sicil_no IS NOT NULL ORDER BY sicil_no", [firma.id])
+     ).rows;
+     const yetkili = kullanicilar.find((k) => t.terminalRolleri(k.roller, ayar.eslesme).length);
+     const yetkisiz = kullanicilar.find((k) => !t.terminalRolleri(k.roller, ayar.eslesme).length);
+@@ -116,7 +124,7 @@ async function main() {
+ 
+     console.log("\n2. POST /oturum ve DELETE /oturum");
+     hataBicimi("Kart yok", await istek("/oturum", { yontem: "POST", anahtar, govde: {} }), 400, "KART_YOK");
+-    hataBicimi("Tanimsiz kart", await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: "PR-99999999" } }), 404, "KART_TANIMSIZ");
++    hataBicimi("Tanimsiz kart", await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: "PR-99999999" } }), 404, "KART_TANINMADI");
+     hataBicimi("Bozuk JSON govdesi", await istek("/oturum", { yontem: "POST", anahtar, ham: "{bozuk" }), 400, "GECERSIZ_JSON");
+ 
+     if (!yetkili) {
+@@ -143,7 +151,12 @@ async function main() {
+       const ik = `test-${crypto.randomUUID()}`;
+       const ilk = await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkili.sicil_no }, basliklar: { "Idempotency-Key": ik } });
+       sonuc("Ilk istek kabul edilir", ilk.durum === 200, `${ilk.durum} ${ilk.metin}`);
+-      hataBicimi("Ayni anahtar ikinci kez", await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkili.sicil_no }, basliklar: { "Idempotency-Key": ik } }), 409, "TEKRAR");
++      const ikinci = await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkili.sicil_no }, basliklar: { "Idempotency-Key": ik } });
++      sonuc("Ayni anahtar ikinci kez: 409 ve ILK cevabin aynisi", ikinci.durum === 409 && JSON.stringify(ikinci.veri) === JSON.stringify(ilk.veri), `${ikinci.durum} ${ikinci.metin}`);
++      const olay = `test-${crypto.randomUUID()}`;
++      const o1 = await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkili.sicil_no, olay_id: olay } });
++      const o2 = await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkili.sicil_no, olay_id: olay } });
++      sonuc("Govdedeki olay_id de tekrar anahtari sayilir (409 + ilk cevap)", o1.durum === 200 && o2.durum === 409 && JSON.stringify(o2.veri) === JSON.stringify(o1.veri), `${o2.durum} ${o2.metin}`);
+       const ik2 = `test-${crypto.randomUUID()}`;
+       await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: "PR-99999999" }, basliklar: { "Idempotency-Key": ik2 } });
+       const tekrar = await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: "PR-99999999" }, basliklar: { "Idempotency-Key": ik2 } });
+@@ -158,6 +171,116 @@ async function main() {
+       hataBicimi(`Terminal yetkisi olmayan rol (${yetkisiz.roller.join(",")})`, await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkisiz.sicil_no } }), 403, "YETKI_YOK");
+     }
+ 
++    // ================= 3) Okuma uclari (2. asama) =================
++    const DURUM_KODLARI = ["planlandi", "uretimde", "duraklatildi", "tamamlandi", "iptal"];
++    const isEmriBicimi = (o) =>
++      o && typeof o.id === "string" && typeof o.no === "string" && typeof o.urun === "string" && typeof o.makine === "string" &&
++      DURUM_KODLARI.includes(o.durum_kod) && typeof o.durum === "string" && typeof o.plan === "number" && typeof o.gercek === "number" &&
++      typeof o.birim === "string" && typeof o.operator === "string" && typeof o.termin === "string" &&
++      ["sef_planli", "operator_secimli"].includes(o.mod) && typeof o.havuz === "boolean";
++
++    console.log("\n3. GET /is-emirleri");
++    const liste = await istek("/is-emirleri", { anahtar });
++    sonuc("200 ve {toplam, kayitlar}", liste.durum === 200 && typeof liste.veri?.toplam === "number" && Array.isArray(liste.veri?.kayitlar), `${liste.durum} ${liste.metin.slice(0, 200)}`);
++    sonuc("Varsayilan sayfa en cok 5 kayit", (liste.veri?.kayitlar || []).length <= 5);
++    sonuc("Her kayit is emri bicimde (id, no, urun, makine, durum_kod, durum, plan, gercek, birim, operator, termin, mod, havuz)", (liste.veri?.kayitlar || []).every(isEmriBicimi), JSON.stringify(liste.veri?.kayitlar?.[0]));
++    sonuc("Aktif listede tamamlanan / iptal is yok", (liste.veri?.kayitlar || []).every((k) => !["tamamlandi", "iptal"].includes(k.durum_kod)));
++    const tum = await istek("/is-emirleri?durum=tum&adet=20", { anahtar });
++    sonuc("durum=tum: tum is emirleri (aktif sayisindan az degil)", tum.durum === 200 && tum.veri.toplam >= liste.veri.toplam && tum.veri.kayitlar.every(isEmriBicimi));
++    const bir_ = await istek("/is-emirleri?durum=tum&adet=1&sayfa=1", { anahtar });
++    sonuc("adet=1 -> en cok 1 kayit", bir_.durum === 200 && bir_.veri.kayitlar.length <= 1);
++    const yokMakine = await istek("/is-emirleri?makine=YOK-MAKINE-999", { anahtar });
++    sonuc("Olmayan makine -> bos liste", yokMakine.durum === 200 && yokMakine.veri.toplam === 0);
++
++    const ornek = liste.veri?.kayitlar?.[0] || tum.veri?.kayitlar?.[0];
++    if (!ornek) {
++      uyar("Veritabaninda hic is emri yok; ayrinti / akis / malzeme uclari denenemedi");
++    } else {
++      console.log(`\n4. Is emri ${ornek.id}: ayrinti, akis, malzeme`);
++      const ayr = await istek(`/is-emirleri/${encodeURIComponent(ornek.id)}`, { anahtar });
++      sonuc("GET /is-emirleri/{id} -> {is_emri}", ayr.durum === 200 && isEmriBicimi(ayr.veri?.is_emri) && ayr.veri.is_emri.id === ornek.id, ayr.metin.slice(0, 200));
++      const ak = await istek(`/is-emirleri/${encodeURIComponent(ornek.id)}/akis`, { anahtar });
++      const adimlar = ak.veri?.adimlar;
++      sonuc(
++        "GET .../akis -> {adimlar:[{kod, ad, durum, beklenen, okutulan, talimat}]}",
++        ak.durum === 200 && Array.isArray(adimlar) && adimlar.length > 0 &&
++          adimlar.every((a) => typeof a.kod === "string" && typeof a.ad === "string" && ["bekliyor", "aktif", "tamam"].includes(a.durum) &&
++            typeof a.beklenen === "number" && typeof a.okutulan === "number" && typeof a.talimat === "string"),
++        ak.metin.slice(0, 300),
++      );
++      sonuc("Akista en cok bir aktif adim var", (adimlar || []).filter((a) => a.durum === "aktif").length <= 1);
++      const mz = await istek(`/is-emirleri/${encodeURIComponent(ornek.id)}/malzeme`, { anahtar });
++      const m = mz.veri || {};
++      sonuc(
++        "GET .../malzeme -> {gereken, okutulan, birim, toplam, kayitlar:[{lot, ad, raf, miktar, birim, durum}]}",
++        mz.durum === 200 && typeof m.gereken === "number" && typeof m.okutulan === "number" && typeof m.birim === "string" &&
++          typeof m.toplam === "number" && Array.isArray(m.kayitlar) &&
++          m.kayitlar.every((k) => typeof k.lot === "string" && typeof k.ad === "string" && typeof k.raf === "string" &&
++            typeof k.miktar === "number" && typeof k.birim === "string" && typeof k.durum === "string"),
++        mz.metin.slice(0, 300),
++      );
++    }
++    hataBicimi("Olmayan is emri", await istek("/is-emirleri/IE-YOK-0000", { anahtar }), 404, "YOK");
++    hataBicimi("Olmayan is emrinin akisi", await istek("/is-emirleri/IE-YOK-0000/akis", { anahtar }), 404, "YOK");
++
++    console.log("\n5. GET /secenekler");
++    for (const tur of ["durus", "hata"]) {
++      const s_ = await istek(`/secenekler/${tur}`, { anahtar });
++      const l = s_.veri?.secenekler;
++      sonuc(
++        `${tur}: {secenekler:[{kod, ad}]}, en cok 8 secenek, ad en cok 26 karakter`,
++        s_.durum === 200 && Array.isArray(l) && l.length <= 8 && l.every((x) => typeof x.kod === "string" && typeof x.ad === "string" && x.ad.length <= 26),
++        s_.metin.slice(0, 300),
++      );
++    }
++    const hataSayisi = (await db.query("SELECT count(*)::int AS n FROM hata_kodu WHERE firma_id = $1 AND aktif", [firma.id])).rows[0].n;
++    if (hataSayisi > 8) uyar(`Aktif hata kodu ${hataSayisi} tane; terminale ilk 8'i gidiyor (terminal-kurallar.js)`);
++    const bilinmeyen = await istek("/secenekler/boyle-liste-yok", { anahtar });
++    sonuc("Bilinmeyen liste -> bos liste", bilinmeyen.durum === 200 && Array.isArray(bilinmeyen.veri?.secenekler) && bilinmeyen.veri.secenekler.length === 0);
++
++    console.log("\n6. GET /bildirimler");
++    const bicimB = (v) =>
++      v && typeof v.toplam === "number" && typeof v.okunmamis === "number" && Array.isArray(v.kayitlar) &&
++      v.kayitlar.every((b) => typeof b.id === "string" && typeof b.is_emri_id === "string" && typeof b.baslik === "string" &&
++        typeof b.alt === "string" && b.alt.length <= 60 && typeof b.zaman === "string" && typeof b.okundu === "boolean");
++    const b0 = await istek("/bildirimler", { anahtar });
++    sonuc("{toplam, okunmamis, kayitlar:[{id, is_emri_id, baslik, alt, zaman, okundu}]}", b0.durum === 200 && bicimB(b0.veri), b0.metin.slice(0, 300));
++    if (yetkili) {
++      testKullanici = yetkili.id;
++      await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkili.sicil_no } });
++      const once = await istek("/bildirimler", { anahtar });
++      const isaret = await istek("/bildirimler?isaretle=1&adet=2", { anahtar });
++      const sonra = await istek("/bildirimler", { anahtar });
++      const beklenen = Math.max(0, once.veri.okunmamis - isaret.veri.kayitlar.filter((b) => !b.okundu).length);
++      sonuc("isaretle=1: o sayfadakiler okundu sayilir", bicimB(isaret.veri) && sonra.veri.okunmamis === beklenen, `once ${once.veri.okunmamis}, sonra ${sonra.veri.okunmamis}, beklenen ${beklenen}`);
++      await istek("/oturum", { yontem: "DELETE", anahtar });
++    }
++
++    console.log("\n7. POST /okutma (2. asama: yalnizca serbest okutma) ve henuz acik olmayan islemler");
++    const sonucBicimi = (v) =>
++      v && ["OK", "UYARI", "HATA"].includes(v.sonuc) && typeof v.baslik === "string" && Array.isArray(v.satirlar) &&
++      v.satirlar.every((x) => typeof x === "string") && typeof v.sonraki_talimat === "string" && typeof v.adim_tamam === "boolean";
++    const makineKod = (await db.query("SELECT kod FROM makine WHERE firma_id = $1 ORDER BY kod LIMIT 1", [firma.id])).rows[0]?.kod;
++    const birimBarkod = (await db.query("SELECT barkod FROM birim WHERE firma_id = $1 ORDER BY olusturma_zamani DESC LIMIT 1", [firma.id])).rows[0]?.barkod;
++    for (const [ad, barkod] of [["makine", makineKod], ["birim", birimBarkod]]) {
++      if (!barkod) continue;
++      const r = await istek("/okutma", { yontem: "POST", anahtar, govde: { barkod, baglam: { tur: "serbest" } } });
++      sonuc(`Serbest okutma (${ad} ${barkod}) -> OK, BARKOD BİLGİSİ`, r.durum === 200 && sonucBicimi(r.veri) && r.veri.sonuc === "OK", r.metin.slice(0, 200));
++    }
++    const tanimsiz = await istek("/okutma", { yontem: "POST", anahtar, govde: { barkod: "XX-YOK-0000" } });
++    sonuc("Tanimsiz barkod -> UYARI, TANINMADI", tanimsiz.durum === 200 && sonucBicimi(tanimsiz.veri) && tanimsiz.veri.sonuc === "UYARI", tanimsiz.metin);
++    const qr = await istek("/okutma", { yontem: "POST", anahtar, govde: { barkod: `https://ornek/b/${makineKod || "X"}` } });
++    sonuc("QR adresi de cozulur", qr.durum === 200 && qr.veri?.sonuc === (makineKod ? "OK" : "UYARI"), qr.metin);
++    const ieOkutma = await istek("/okutma", { yontem: "POST", anahtar, govde: { barkod: makineKod || "X", baglam: { tur: "is_emri", is_emri_id: ornek?.id || "X" } } });
++    sonuc("Is emri okutmasi (3. asama) -> 200 UYARI, kayit yok", ieOkutma.durum === 200 && sonucBicimi(ieOkutma.veri) && ieOkutma.veri.sonuc === "UYARI", ieOkutma.metin);
++    hataBicimi("Bos barkod", await istek("/okutma", { yontem: "POST", anahtar, govde: { barkod: "" } }), 400, "BARKOD_YOK");
++    if (ornek) {
++      hataBicimi("Is emri durum degistirme (3. asama)", await istek(`/is-emirleri/${encodeURIComponent(ornek.id)}/durum`, { yontem: "POST", anahtar, govde: { islem: "baslat" } }), 409, "HENUZ_ACIK_DEGIL");
++      hataBicimi("Is emri islemi (3. asama)", await istek(`/is-emirleri/${encodeURIComponent(ornek.id)}/islem`, { yontem: "POST", anahtar, govde: { islem: "top-bitir", metraj: 1 } }), 409, "HENUZ_ACIK_DEGIL");
++      const sonraki = await istek(`/is-emirleri/${encodeURIComponent(ornek.id)}`, { anahtar });
++      sonuc("Bu denemelerden sonra is emri degismedi", JSON.stringify(sonraki.veri?.is_emri) === JSON.stringify(ornek) || sonraki.veri?.is_emri?.durum_kod === ornek.durum_kod);
++    }
++
+     console.log("\nSozlesmede olmayan adres");
+     hataBicimi("GET /boyle-bir-uc-yok", await istek("/boyle-bir-uc-yok", { anahtar }), 404, "ADRES_YOK");
+ 
+@@ -171,13 +294,14 @@ async function main() {
+     const web = await istek(`${API}/tanimlar`);
+     sonuc("Web uclari hala kullanici oturumu istiyor (401 OTURUM_YOK)", web.durum === 401 && web.veri?.hata?.kod === "OTURUM_YOK", web.metin);
+   } finally {
++    if (testKullanici) await db.query("DELETE FROM terminal_bildirim_okundu WHERE zaman >= $1 AND kullanici_id = $2", [testBaslangic, testKullanici]);
+     await db.query("DELETE FROM terminal_istek WHERE cihaz_id = $1", [cihaz.id]);
+     await db.query("DELETE FROM terminal_oturum WHERE cihaz_id = $1", [cihaz.id]);
+     await db.query("DELETE FROM terminal_cihaz WHERE id = $1", [cihaz.id]);
+     console.log(`\n(gecici cihaz ${cihazAdi} ve kayitlari silindi)`);
+   }
+ 
+-  console.log(`\nSONUC: ${gecen} gecti, ${kalan} kaldi`);
++  console.log(`\nSONUC: ${gecen} gecti, ${kalan} kaldi${uyari ? `, ${uyari} uyari` : ""}`);
+   console.log(kalan ? "TERMINAL SOZLESME TESTI BASARISIZ" : "TERMINAL SOZLESME TESTI TAMAM");
+   await db.end();
+   process.exit(kalan ? 1 : 0);
+diff --git a/backend/src/db/migrations/008_terminal_okuma.sql b/backend/src/db/migrations/008_terminal_okuma.sql
+new file mode 100644
+index 0000000..98c2d72
+--- /dev/null
++++ b/backend/src/db/migrations/008_terminal_okuma.sql
+@@ -0,0 +1,15 @@
++-- El terminali 2. asama: okuma ekranlari icin kucuk eklemeler.
++-- Yalnizca terminal tablolarina dokunur; mevcut tablolara ve veriye dokunulmaz.
++-- Geri alma: sunucu/geri-al-008.sql
++
++-- Ayni islem tekrar gelince (cevap yolda kaybolmus) terminal ILK cevabin aynisini 409 ile alir.
++ALTER TABLE terminal_istek ADD COLUMN cevap json;   -- json (jsonb degil): alan sirasi ilk cevaptaki gibi korunur
++
++-- Terminalde okunan bildirimler (kisi basina). Bildirim kaynagi degisse de bu tablo ayni kalir.
++CREATE TABLE terminal_bildirim_okundu (
++  firma_id     uuid NOT NULL REFERENCES firma(id),
++  kullanici_id uuid NOT NULL REFERENCES kullanici(id),
++  bildirim_id  text NOT NULL,
++  zaman        timestamptz NOT NULL DEFAULT now(),
++  PRIMARY KEY (kullanici_id, bildirim_id)
++);
+diff --git a/backend/src/routes/tanim.routes.js b/backend/src/routes/tanim.routes.js
+index ecd4ea0..20f7cb7 100644
+--- a/backend/src/routes/tanim.routes.js
++++ b/backend/src/routes/tanim.routes.js
+@@ -398,6 +398,7 @@ router.post(
+ // Terminal yazilimi yalnizca OPERATOR / DEPO / SEF / ADMIN rollerini tanir. Bizim rollerimizin
+ // terminalde hangi rolu acacagi burada secilir; rol adlarimiz degisse de terminal yazilimi degismez.
+ const terminal = require("../services/terminal");
++const terminalKurallar = require("../services/terminal-kurallar");
+ 
+ async function terminalDurumu(db, F) {
+   const cihazlar = await db.query(
+@@ -425,6 +426,42 @@ router.get(
+   sar(async (req, res) => res.json(await terminalDurumu(pool, req.ctx.firmaId))),
+ );
+ 
++// GET /api/tanimlar/terminal/test-barkodlari -> terminali denemek icin GERCEK verimizden barkodlar
++// (personel karti, makine, hammadde bobini, is emri, raf). Ekrandan okutulabilir.
++router.get(
++  "/terminal/test-barkodlari",
++  rol(ROLLER.ADMIN),
++  sar(async (req, res) => {
++    const F = req.ctx.firmaId;
++    const ayar = await terminal.ayarOku(pool, F);
++    const [personel, makineler, hammadde, isEmirleri, raflar] = await Promise.all([
++      pool.query("SELECT sicil_no, ad_soyad, roller FROM kullanici WHERE firma_id = $1 AND aktif AND sicil_no IS NOT NULL ORDER BY sicil_no", [F]),
++      pool.query("SELECT kod, ad FROM makine WHERE firma_id = $1 AND aktif ORDER BY kod LIMIT 12", [F]),
++      pool.query(
++        `SELECT b.barkod, m.ad, b.yer FROM birim b LEFT JOIN malzeme m ON m.id = b.malzeme_id
++          WHERE b.firma_id = $1 AND b.tip = 'RM' AND b.durum = 'KABUL' AND NOT b.bloke
++          ORDER BY (b.yer LIKE 'HAT:%') DESC, b.olusturma_zamani DESC LIMIT 12`,
++        [F],
++      ),
++      pool.query(
++        `SELECT ie.no, u.ad FROM is_emri ie JOIN urun u ON u.id = ie.urun_id
++          WHERE ie.firma_id = $1 AND ie.durum = ANY($2) ORDER BY ie.olusturma_zamani DESC LIMIT 8`,
++        [F, terminalKurallar.AKTIF_DURUMLAR],
++      ),
++      pool.query("SELECT kod, ad FROM depo_yeri WHERE firma_id = $1 AND aktif AND tip = 'RAF' ORDER BY kod LIMIT 8", [F]),
++    ]);
++    res.json({
++      personel: personel.rows
++        .map((k) => ({ barkod: `PR-${k.sicil_no}`, ad: k.ad_soyad, roller: terminal.terminalRolleri(k.roller, ayar.eslesme) }))
++        .filter((k) => k.roller.length),
++      makineler: makineler.rows.map((m) => ({ barkod: m.kod, ad: m.ad })),
++      hammadde: hammadde.rows.map((b) => ({ barkod: b.barkod, ad: b.ad || "", yer: b.yer || "" })),
++      isEmirleri: isEmirleri.rows.map((i) => ({ barkod: i.no, ad: i.ad })),
++      raflar: raflar.rows.map((r) => ({ barkod: r.kod, ad: r.ad || "Raf" })),
++    });
++  }),
++);
++
+ // PATCH /api/tanimlar/terminal/ayar  { eslesme: { KALITE: ["OPERATOR"], ... }, pinZorunlu, gerekce? }
+ router.patch(
+   "/terminal/ayar",
+diff --git a/backend/src/routes/terminal.routes.js b/backend/src/routes/terminal.routes.js
+index 0fde56b..a5f609f 100644
+--- a/backend/src/routes/terminal.routes.js
++++ b/backend/src/routes/terminal.routes.js
+@@ -1,5 +1,6 @@
+ // El terminali uclari: /api/terminal/v1/...  (Akin Alemdar'in "Sunucu Entegrasyon Sablonu" sozlesmesi)
+ // 1. asama: kimlik (cihaz anahtari), nabiz (ping), personel karti ile oturum ve ortak kurallar.
++// 2. asama: okuma uclari (is emirleri, akis, malzeme, secenekler, bildirimler).
+ //
+ // Ortak kurallar (sozlesme):
+ //   - Kimlik: Authorization: Bearer <cihaz anahtari>. Anahtar cihaz basinadir ve iptal edilebilir.
+@@ -13,6 +14,7 @@ const bcrypt = require("bcryptjs");
+ const { pool, tx } = require("../config/db");
+ const { HttpHata, sar } = require("../lib/hata");
+ const t = require("../services/terminal");
++const v = require("../services/terminal-veri");
+ 
+ const router = express.Router();
+ const hata = (durum, kod, mesaj) => new HttpHata(durum, mesaj, kod);
+@@ -24,7 +26,8 @@ async function cihazDogrula(req, _res, next) {
+     const anahtar = baslik.startsWith("Bearer ") ? baslik.slice(7).trim() : "";
+     if (!anahtar) throw hata(401, "ANAHTAR_YOK", "Cihaz anahtarı gerekli");
+     const r = await pool.query(
+-      "SELECT id, firma_id, ad, aktif FROM terminal_cihaz WHERE anahtar_ozeti = $1",
++      `SELECT c.id, c.firma_id, c.ad, c.aktif, f.saat_dilimi
++         FROM terminal_cihaz c JOIN firma f ON f.id = c.firma_id WHERE c.anahtar_ozeti = $1`,
+       [t.anahtarOzeti(anahtar)],
+     );
+     const cihaz = r.rows[0];
+@@ -47,25 +50,38 @@ async function cihazDogrula(req, _res, next) {
+   }
+ }
+ 
+-// ---- Tekrar korumasi (Idempotency-Key) ----
+-// Basarili (2xx) islemin anahtari saklanir; ayni anahtar tekrar gelirse 409 doner.
++// ---- Tekrar korumasi (Idempotency-Key basligi ya da govdedeki olay_id) ----
++// Basarili (2xx) islemin anahtari ve CEVABI saklanir. Ayni anahtar tekrar gelirse yeni kayit acilmaz;
++// terminal ilk cevabin aynisini 409 ile alir (deneme_sunucusu.py ile ayni davranis).
+ // Islem basarisiz olursa anahtar silinir, cihaz ayni islemi yeniden deneyebilir.
+ async function tekrarKoruma(req, res, next) {
+   try {
+-    const ham = req.headers["idempotency-key"];
++    const ham = req.headers["idempotency-key"] || req.body?.olay_id;
+     if (!ham || req.method === "GET") return next();
++    const F = req.cihaz.firma_id;
+     const anahtar = String(ham).slice(0, 100);
+     const r = await pool.query(
+       `INSERT INTO terminal_istek (firma_id, anahtar, cihaz_id, yol) VALUES ($1, $2, $3, $4)
+        ON CONFLICT DO NOTHING RETURNING anahtar`,
+-      [req.cihaz.firma_id, anahtar, req.cihaz.id, `${req.method} ${req.path}`],
++      [F, anahtar, req.cihaz.id, `${req.method} ${req.path}`],
+     );
+-    if (!r.rowCount) throw hata(409, "TEKRAR", "Bu işlem daha önce kaydedildi");
++    if (!r.rowCount) {
++      const eski = await pool.query("SELECT cevap FROM terminal_istek WHERE firma_id = $1 AND anahtar = $2", [F, anahtar]);
++      if (eski.rows[0]?.cevap) return res.status(409).json(eski.rows[0].cevap);
++      throw hata(409, "TEKRAR", "Bu işlem daha önce kaydedildi"); // ilk istek hala isleniyor
++    }
++    const json = res.json.bind(res);
++    res.json = (govde) => {
++      res.locals.terminalCevap = govde;
++      return json(govde);
++    };
+     res.on("finish", () => {
+       const basarili = res.statusCode >= 200 && res.statusCode < 300;
+       const q = basarili
+-        ? pool.query("UPDATE terminal_istek SET durum = $3 WHERE firma_id = $1 AND anahtar = $2", [req.cihaz.firma_id, anahtar, res.statusCode])
+-        : pool.query("DELETE FROM terminal_istek WHERE firma_id = $1 AND anahtar = $2", [req.cihaz.firma_id, anahtar]);
++        ? pool.query("UPDATE terminal_istek SET durum = $3, cevap = $4 WHERE firma_id = $1 AND anahtar = $2", [
++            F, anahtar, res.statusCode, res.locals.terminalCevap ?? null,
++          ])
++        : pool.query("DELETE FROM terminal_istek WHERE firma_id = $1 AND anahtar = $2", [F, anahtar]);
+       q.catch((e) => console.error("[terminal] tekrar korumasi kaydi yazilamadi:", e.message));
+     });
+     next();
+@@ -103,7 +119,7 @@ router.post(
+     const kart = req.body?.kart;
+     if (kart === undefined || kart === null || String(kart).trim() === "") throw hata(400, "KART_YOK", "Personel kartı okutun");
+     const sicil = t.kartSicil(kart);
+-    if (!sicil || sicil.length > 30) throw hata(404, "KART_TANIMSIZ", "Kart tanınmadı");
++    if (!sicil || sicil.length > 30) throw hata(404, "KART_TANINMADI", "Kart tanınmadı");
+     const F = req.cihaz.firma_id;
+     const deneme = `${req.cihaz.id}:${sicil}`;
+     denemeKontrol(deneme);
+@@ -117,7 +133,7 @@ router.post(
+     const k = r.rows[0];
+     if (!k) {
+       denemeHatali(deneme);
+-      throw hata(404, "KART_TANIMSIZ", "Kart tanınmadı");
++      throw hata(404, "KART_TANINMADI", "Kart tanınmadı");
+     }
+ 
+     const ayar = await t.ayarOku(pool, F);
+@@ -159,7 +175,99 @@ router.delete(
+   }),
+ );
+ 
+-// ---- Sozlesmede olmayan adres ----
++// =================== 2. asama: okuma uclari (kayit yazmaz) ===================
++// Kurallar: services/terminal-kurallar.js   Veri: services/terminal-veri.js
++
++async function oturumKullanicisi(cihazId) {
++  const r = await pool.query(
++    "SELECT kullanici_id FROM terminal_oturum WHERE cihaz_id = $1 AND bitis IS NULL ORDER BY baslangic DESC LIMIT 1",
++    [cihazId],
++  );
++  return r.rows[0]?.kullanici_id || null;
++}
++
++async function isEmriGetir(req) {
++  const ie = await v.isEmriBul(pool, req.cihaz.firma_id, req.params.id);
++  if (!ie) throw hata(404, "YOK", "İş emri bulunamadı");
++  return ie;
++}
++
++// GET /bildirimler?sayfa=1&adet=5&isaretle=1
++router.get(
++  "/bildirimler",
++  sar(async (req, res) => {
++    const kullanici = await oturumKullanicisi(req.cihaz.id);
++    res.json(await v.bildirimler(pool, req.cihaz.firma_id, kullanici, req.cihaz.saat_dilimi || "Europe/Istanbul", req.query));
++  }),
++);
++
++// GET /secenekler/durus | /secenekler/hata
++router.get(
++  "/secenekler/:tur",
++  sar(async (req, res) => {
++    res.json({ secenekler: await v.secenekler(pool, req.cihaz.firma_id, String(req.params.tur)) });
++  }),
++);
++
++// GET /is-emirleri?makine=OR03&durum=aktif&sayfa=1&adet=5
++router.get(
++  "/is-emirleri",
++  sar(async (req, res) => {
++    res.json(await v.isEmriListesi(pool, req.cihaz.firma_id, req.query));
++  }),
++);
++
++// GET /is-emirleri/{id}
++router.get(
++  "/is-emirleri/:id",
++  sar(async (req, res) => {
++    res.json({ is_emri: v.isEmriDisari(await isEmriGetir(req)) });
++  }),
++);
++
++// GET /is-emirleri/{id}/akis
++router.get(
++  "/is-emirleri/:id/akis",
++  sar(async (req, res) => {
++    res.json({ adimlar: await v.akis(pool, await isEmriGetir(req)) });
++  }),
++);
++
++// GET /is-emirleri/{id}/malzeme?sayfa=1&adet=5
++router.get(
++  "/is-emirleri/:id/malzeme",
++  sar(async (req, res) => {
++    res.json(await v.malzeme(pool, await isEmriGetir(req), req.query));
++  }),
++);
++
++// POST /okutma  {"barkod", "baglam": {"tur": "serbest" | "is_emri" | "depo", ...}, "olay_id", "cevrimdisi"}
++// 2. asama: yalnizca serbest okutma (barkod bilgisi, kayit yazmaz). Is emri ve depo okutmalari 3. asamada.
++router.post(
++  "/okutma",
++  sar(async (req, res) => {
++    const barkod = String(req.body?.barkod ?? "").trim();
++    if (!barkod) throw hata(400, "BARKOD_YOK", "Barkod okutun");
++    const tur = String(req.body?.baglam?.tur || "serbest");
++    if (tur !== "serbest") {
++      const H = require("../services/terminal-kurallar").HENUZ_ACIK_DEGIL;
++      return res.json(v.sonuc("UYARI", H.baslik, H.satirlar));
++    }
++    const bilgi = await v.barkodBilgisi(pool, req.cihaz.firma_id, barkod);
++    res.json(bilgi ? v.sonuc("OK", "BARKOD BİLGİSİ", bilgi) : v.sonuc("UYARI", "TANINMADI", [barkod, "Sistemde kaydı yok"]));
++  }),
++);
++
++// POST /is-emirleri/{id}/durum ve /islem : 3. asamada acilacak (simdilik kayit yazmaz)
++router.post(
++  ["/is-emirleri/:id/durum", "/is-emirleri/:id/islem"],
++  sar(async (req) => {
++    await isEmriGetir(req); // olmayan is emri yine 404 YOK
++    throw hata(409, "HENUZ_ACIK_DEGIL", "Bu işlem terminalde henüz yok, web ekranından yapın");
++  }),
++);
++
++// ---- Sozlesmede olmayan adres ----// ---- Sozlesmede olmayan adres ----
+ router.use((req, _res, next) => next(hata(404, "ADRES_YOK", `Böyle bir uç yok: ${req.method} ${req.path}`)));
+ 
+ // ---- Hata yanitlari: her zaman {"hata": {"kod", "mesaj"}}, mesaj en cok 60 karakter ----
+diff --git a/backend/src/services/terminal-kurallar.js b/backend/src/services/terminal-kurallar.js
+new file mode 100644
+index 0000000..6006665
+--- /dev/null
++++ b/backend/src/services/terminal-kurallar.js
+@@ -0,0 +1,118 @@
++// =====================================================================================
++// EL TERMINALI KURALLARI - tek yer.
++// Terminalin ekraninda ne gorunecegi ve bizim verimizin terminal diline nasil cevrilecegi
++// BURADA belirlenir. Bir karari degistirmek icin yalnizca bu dosya degisir; terminal
++// yazilimina ve diger dosyalara dokunmak gerekmez. Degisiklikten sonra sozlesme testi:
++//   docker compose exec -T api node scripts/terminal-sozlesme-testi.js
++// Terminalin bekledigi sabit bicim (alan adlari, durum kodlari) Akin'in deneme_sunucusu.py
++// dosyasindadir; bu dosyadaki DEGERLER degisir, ALAN ADLARI degismez.
++// =====================================================================================
++
++// ---- A. Is emri kimligi ----
++// Terminale giden "id" alani ve adreslerdeki {id}: is emri numarasi (IE-2612-0005).
++// Kisa, okunur ve firma icinde tek. (Alternatif: veritabani uuid'si - uzun oldugu icin secilmedi.)
++
++// ---- B. Durum eslemesi: bizim durum -> terminalin tanidigi durum_kod + ekranda gorunen yazi ----
++// Terminal 5 durum kodu tanir: planlandi, uretimde, duraklatildi, tamamlandi, iptal.
++// Bizde fazladan olan durumlar terminalde "uretimde" gibi davranir (uretim dugmeleri acik kalir),
++// ama ekrandaki yazi gercek durumu soyler.
++const DURUM = {
++  PLANLANDI: { kod: "planlandi", metin: "PLANLANDI" },
++  ILK_PARCA_BEKLIYOR: { kod: "uretimde", metin: "İLK PARÇA BEKLİYOR" },
++  URETIMDE: { kod: "uretimde", metin: "ÜRETİMDE" },
++  OLCUM_BEKLIYOR: { kod: "uretimde", metin: "ÖLÇÜM BEKLİYOR" },
++  DURAKLATILDI: { kod: "duraklatildi", metin: "DURAKLATILDI" },
++  TAMAMLANDI: { kod: "tamamlandi", metin: "TAMAMLANDI" },
++  TAMAMLANDI_FARK: { kod: "tamamlandi", metin: "TAMAMLANDI" },
++  IPTAL: { kod: "iptal", metin: "İPTAL" },
++};
++// Terminalin "aktif" listesinde gorunen durumlar
++const AKTIF_DURUMLAR = ["PLANLANDI", "ILK_PARCA_BEKLIYOR", "URETIMDE", "OLCUM_BEKLIYOR", "DURAKLATILDI"];
++
++// Is emri modu: bizde her is emrine sef makine atar (makine zorunlu), havuz yok.
++// Ileride "operatorun sectigi is" gelirse burasi "operator_secimli" / havuz: true olur.
++const IS_EMRI_MODU = "sef_planli";
++const HAVUZ = false;
++
++// ---- C. Akis adimlari (sirasi onemli) ----
++// Adimin durumu kayitli degildir; is emrinin o anki halinden hesaplanir (services/terminal-veri.js):
++//   makine    : is baslamissa ya da makineye bobin bagliysa tamam
++//   hammadde  : recetedeki her malzemeden en az bir bobin bagliysa tamam (beklenen = malzeme sayisi)
++//   ilk_parca : kalite ilk parcayi onaylayinca tamam (yalnizca bilgi, terminalden okutulmaz)
++// Bir adimi cikarmak icin listeden silmek yeter; yeni adim eklemek icin terminal-veri.js'de hesabi da yazilir.
++const AKIS = [
++  { kod: "makine", ad: "Makine doğrulama", talimat: "Makine etiketini okutun" },
++  { kod: "hammadde", ad: "Hammadde besleme", talimat: "Hammadde bobin barkodunu okutun" },
++  { kod: "ilk_parca", ad: "İlk parça onayı", talimat: "Kalite onayını bekleyin" },
++];
++
++// ---- D. Secenek listeleri (terminal ekrani: en cok 8 secenek, secenek adi en cok 26 karakter) ----
++const SECENEK_EN_COK = 8;
++const SECENEK_AD_EN_COK = 26;
++// Durus nedenleri: veritabanindaki durus.neden degerleriyle ayni kodlar (siralama ekrandaki siradir)
++const DURUS_NEDENLERI = [
++  { kod: "ARIZA", ad: "Arıza" },
++  { kod: "MALZEME_BEKLEME", ad: "Malzeme bekleniyor" },
++  { kod: "AYAR_DEGISIMI", ad: "Ayar / kalıp değişimi" },
++  { kod: "MOLA", ad: "Mola" },
++  { kod: "KALITE", ad: "Kalite kontrol" },
++  { kod: "PERSONEL", ad: "Personel" },
++  { kod: "PLANLI_BAKIM", ad: "Planlı bakım" },
++  { kod: "DIGER", ad: "Diğer" },
++];
++// Hata nedenleri: Tanimlar -> Hata kodlari'ndaki aktif kodlar, koda gore sirali, ilk SECENEK_EN_COK tanesi.
++
++// ---- E. Bildirimler ----
++// Sistemde henuz bildirim modulu yok. Simdilik son BILDIRIM_GUN gunde acilan ve hala aktif olan
++// is emirleri bildirim olarak gosterilir. Bildirim modulu eklenince yalnizca
++// services/terminal-veri.js icindeki bildirimKaynagi() degisir; terminale giden bicim ayni kalir.
++const BILDIRIM_GUN = 3;
++
++// ---- Serbest okutma: barkod bilgisi ekraninda birim durumlarinin yazisi ----
++const BIRIM_DURUM_METNI = {
++  KONTROL_BEKLIYOR: "KONTROL BEKLİYOR",
++  KABUL: "KABUL",
++  KARANTINA: "KARANTİNA",
++  RET: "RET",
++  TUKENDI: "TÜKENDİ",
++  KESIM_BEKLIYOR: "KESİM BEKLİYOR",
++  KESILDI: "KESİLDİ",
++  KALITE_BEKLIYOR: "KALİTE BEKLİYOR",
++  SERBEST: "SERBEST",
++  DEPODA: "DEPODA",
++  SIPARISE_AYRILDI: "SİPARİŞE AYRILDI",
++  SEVK_EDILDI: "SEVK EDİLDİ",
++  KARAR_BEKLIYOR: "KARAR BEKLİYOR", // karantina (KR)
++  OLUMLU: "OLUMLU",
++  YENIDEN_ISLEME: "YENİDEN İŞLEMEDE",
++  HURDA: "HURDA",
++  SARTLI_KABUL: "ŞARTLI KABUL",
++  ARSIVDE: "ARŞİVDE", // sahit numune (NM)
++  IMHA_EDILDI: "İMHA EDİLDİ",
++  IPTAL: "İPTAL",
++};
++
++// ---- Henuz acilmamis yazma islemleri (3. asamada acilacak) ----
++// Terminal bu islemleri isterse anlasilir bir mesaj gorur; kayit yazilmaz.
++// Okutma: 200 + {"sonuc":"UYARI"}  (terminal kuyruga almaz). Durum / islem: 409 hata.
++const HENUZ_ACIK_DEGIL = { baslik: "HENÜZ AÇIK DEĞİL", satirlar: ["Bu işlem terminalde henüz yok", "Web ekranından yapın"] };
++
++// ---- Sayfalama (terminal listeleri) ----
++const SAYFA_ADET = 5;
++const SAYFA_ADET_EN_COK = 20;
++
++module.exports = {
++  DURUM,
++  AKTIF_DURUMLAR,
++  IS_EMRI_MODU,
++  HAVUZ,
++  AKIS,
++  SECENEK_EN_COK,
++  SECENEK_AD_EN_COK,
++  DURUS_NEDENLERI,
++  BILDIRIM_GUN,
++  SAYFA_ADET,
++  SAYFA_ADET_EN_COK,
++  BIRIM_DURUM_METNI,
++  HENUZ_ACIK_DEGIL,
++};
+diff --git a/backend/src/services/terminal-veri.js b/backend/src/services/terminal-veri.js
+new file mode 100644
+index 0000000..167e1ce
+--- /dev/null
++++ b/backend/src/services/terminal-veri.js
+@@ -0,0 +1,260 @@
++// El terminali: bizim veriden terminalin bekledigi cevaplar (yalnizca OKUMA).
++// Cevaplarin bicimi Akin'in deneme_sunucusu.py dosyasiyla birebir aynidir; kurallar terminal-kurallar.js'de.
++// Bu dosya hicbir kayit yazmaz (bildirim "okundu" isareti haric: terminal_bildirim_okundu).
++const K = require("./terminal-kurallar");
++const { mesajKisalt, kartSicil } = require("./terminal");
++const { barkodCoz } = require("../lib/barkod");
++
++const n1 = (x) => Math.round(Number(x || 0) * 10) / 10; // tek ondalik
++const tarih = (d) => (d ? String(d).slice(0, 10).split("-").reverse().join(".") : ""); // 2026-12-15 -> 15.12.2026
++
++function saatMetni(zaman, saatDilimi = "Europe/Istanbul", simdi = new Date()) {
++  const f = (o) => new Intl.DateTimeFormat("tr-TR", { timeZone: saatDilimi, ...o }).format(zaman);
++  const gun = (x) => new Intl.DateTimeFormat("en-CA", { timeZone: saatDilimi }).format(x);
++  const saat = f({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
++  return gun(zaman) === gun(simdi) ? saat : `${f({ day: "2-digit", month: "2-digit" })} ${saat}`;
++}
++
++function sayfala(liste, q) {
++  const adet = Math.min(K.SAYFA_ADET_EN_COK, Math.max(1, parseInt(q.adet, 10) || K.SAYFA_ADET));
++  const sayfa = Math.max(1, parseInt(q.sayfa, 10) || 1);
++  return liste.slice((sayfa - 1) * adet, sayfa * adet);
++}
++
++// ---- Is emri ----
++const IS_EMRI_SQL = `
++  SELECT ie.id, ie.firma_id, ie.no, ie.durum, ie.hedef_miktar, ie.planlanan_tarih, ie.urun_id, ie.oncelik, ie.olusturma_zamani,
++         u.ad AS urun_ad, u.olcu_birimi, m.kod AS makine_kod,
++         COALESCE(s.uretilen, 0) AS uretilen,
++         (SELECT k.ad_soyad FROM birim b JOIN kullanici k ON k.id = b.olusturan
++           WHERE b.is_emri_id = ie.id AND b.tip = 'FG_LOT' ORDER BY b.olusturma_zamani DESC LIMIT 1) AS son_top_operator,
++         (SELECT k.ad_soyad FROM is_emri_baglama g JOIN kullanici k ON k.id = g.kullanici_id
++           WHERE g.is_emri_id = ie.id ORDER BY g.baglama_zamani DESC LIMIT 1) AS son_baglayan
++    FROM is_emri ie
++    JOIN urun u ON u.id = ie.urun_id
++    JOIN makine m ON m.id = ie.makine_id
++    LEFT JOIN LATERAL (
++      SELECT sum(ilk_miktar) AS uretilen FROM birim
++       WHERE is_emri_id = ie.id AND tip = 'FG_LOT' AND durum <> 'IPTAL') s ON true`;
++
++// Terminale giden is emri nesnesi (deneme_sunucusu.py -> disari())
++function isEmriDisari(r) {
++  const d = K.DURUM[r.durum] || { kod: "planlandi", metin: r.durum };
++  return {
++    id: r.no,
++    no: r.no,
++    urun: mesajKisalt(r.urun_ad, 40),
++    makine: r.makine_kod || "",
++    durum_kod: d.kod,
++    plan: Number(r.hedef_miktar),
++    gercek: n1(r.uretilen),
++    birim: r.olcu_birimi || "m",
++    operator: mesajKisalt(r.son_top_operator || r.son_baglayan || "", 30),
++    termin: tarih(r.planlanan_tarih),
++    mod: K.IS_EMRI_MODU,
++    havuz: K.HAVUZ,
++    durum: d.metin,
++  };
++}
++
++async function isEmriListesi(db, F, q) {
++  const makine = q.makine ? String(q.makine).trim().toUpperCase() : null;
++  const tumu = String(q.durum || "aktif") !== "aktif";
++  const r = await db.query(
++    `${IS_EMRI_SQL}
++      WHERE ie.firma_id = $1 AND ($2::text IS NULL OR m.kod = $2) AND ($3 OR ie.durum = ANY($4))
++      ORDER BY ie.oncelik, ie.planlanan_tarih NULLS LAST, ie.olusturma_zamani
++      LIMIT 500`,
++    [F, makine, tumu, K.AKTIF_DURUMLAR],
++  );
++  return { toplam: r.rowCount, kayitlar: sayfala(r.rows, q).map(isEmriDisari) };
++}
++
++async function isEmriBul(db, F, id) {
++  const r = await db.query(`${IS_EMRI_SQL} WHERE ie.firma_id = $1 AND ie.no = $2`, [F, String(id || "").trim().toUpperCase()]);
++  return r.rows[0] || null;
++}
++
++// ---- Akis adimlari: is emrinin o anki halinden hesaplanir (kurallar: terminal-kurallar.js -> AKIS) ----
++async function akis(db, ie) {
++  const [recete, baglanan, ilkParca] = await Promise.all([
++    db.query("SELECT DISTINCT malzeme_id FROM recete WHERE urun_id = $1", [ie.urun_id]),
++    db.query(
++      `SELECT DISTINCT b.malzeme_id FROM is_emri_baglama g JOIN birim b ON b.id = g.birim_id WHERE g.is_emri_id = $1`,
++      [ie.id],
++    ),
++    db.query("SELECT 1 FROM olcum WHERE is_emri_id = $1 AND asama = 'ILK_PARCA' AND sonuc = 'UYGUN' LIMIT 1", [ie.id]),
++  ]);
++  const receteMalzeme = new Set(recete.rows.map((x) => x.malzeme_id));
++  const bagliMalzeme = baglanan.rows.filter((x) => receteMalzeme.has(x.malzeme_id)).length;
++  const basladi = ie.durum !== "PLANLANDI";
++
++  const hesap = {
++    makine: () => ({ beklenen: 1, okutulan: basladi || baglanan.rowCount ? 1 : 0 }),
++    hammadde: () => ({ beklenen: receteMalzeme.size, okutulan: Math.min(bagliMalzeme, receteMalzeme.size) }),
++    ilk_parca: () => ({ beklenen: 1, okutulan: ilkParca.rowCount ? 1 : 0 }),
++  };
++  const adimlar = [];
++  let aktifVerildi = false;
++  for (const a of K.AKIS) {
++    if (!hesap[a.kod]) {
++      console.warn(`[terminal] terminal-kurallar.js AKIS: '${a.kod}' adiminin hesabi yok, atlandi`);
++      continue;
++    }
++    const { beklenen, okutulan } = hesap[a.kod]();
++    const tamam = okutulan >= beklenen;
++    let durum = "bekliyor";
++    if (tamam) durum = "tamam";
++    else if (!aktifVerildi) {
++      durum = "aktif";
++      aktifVerildi = true;
++    }
++    adimlar.push({ kod: a.kod, ad: a.ad, durum, beklenen, okutulan, talimat: a.talimat });
++  }
++  return adimlar;
++}
++
++// ---- Malzeme: gereken / baglanan kg ve hattaki bobinler ----
++async function malzeme(db, ie, q) {
++  const [recete, bagli, hatta] = await Promise.all([
++    db.query("SELECT malzeme_id, gram_metre FROM recete WHERE urun_id = $1", [ie.urun_id]),
++    db.query(
++      `SELECT b.barkod, b.miktar, b.olcu_birimi, b.yer, g.baglama_miktari, m.ad AS malzeme_ad
++         FROM is_emri_baglama g JOIN birim b ON b.id = g.birim_id LEFT JOIN malzeme m ON m.id = b.malzeme_id
++        WHERE g.is_emri_id = $1 AND g.cikarma_zamani IS NULL ORDER BY g.baglama_zamani`,
++      [ie.id],
++    ),
++    // Hatta (makinenin yaninda) duran, bu urunun recetesindeki malzemeden, henuz baglanmamis bobinler
++    db.query(
++      `SELECT b.barkod, b.miktar, b.olcu_birimi, b.yer, m.ad AS malzeme_ad
++         FROM birim b LEFT JOIN malzeme m ON m.id = b.malzeme_id
++        WHERE b.firma_id = $1 AND b.tip = 'RM' AND b.durum = 'KABUL' AND NOT b.bloke AND b.yer = $2
++          AND b.malzeme_id IN (SELECT malzeme_id FROM recete WHERE urun_id = $3)
++          AND NOT EXISTS (SELECT 1 FROM is_emri_baglama g WHERE g.birim_id = b.id AND g.cikarma_zamani IS NULL)
++        ORDER BY b.barkod`,
++      [ie.firma_id, `HAT:${ie.makine_kod}`, ie.urun_id],
++    ),
++  ]);
++  const raf = (yer) => (yer ? String(yer).replace(/^DEPO:/, "").replace(/^HAT:/, "Hat ") : "");
++  const satir = (b, durum) => ({
++    lot: b.barkod,
++    ad: mesajKisalt(b.malzeme_ad || b.barkod, 30),
++    raf: raf(b.yer),
++    miktar: n1(b.miktar),
++    birim: b.olcu_birimi || "kg",
++    durum,
++  });
++  const kayitlar = [...bagli.rows.map((b) => satir(b, "baglandi")), ...hatta.rows.map((b) => satir(b, "cekildi"))];
++  // Recete gram/metre; urun metre ile planlanir -> kg
++  const gereken = n1(recete.rows.reduce((t, r) => t + Number(r.gram_metre) * Number(ie.hedef_miktar), 0) / 1000);
++  const okutulan = n1(bagli.rows.reduce((t, b) => t + Number(b.baglama_miktari || 0), 0));
++  return { gereken, okutulan, birim: "kg", toplam: kayitlar.length, kayitlar: sayfala(kayitlar, q) };
++}
++
++// ---- Secenek listeleri ----
++async function secenekler(db, F, tur) {
++  const kirp = (liste) =>
++    liste.slice(0, K.SECENEK_EN_COK).map((s) => ({ kod: s.kod, ad: mesajKisalt(s.ad, K.SECENEK_AD_EN_COK) }));
++  if (tur === "durus") return kirp(K.DURUS_NEDENLERI);
++  if (tur === "hata") {
++    const r = await db.query("SELECT kod, aciklama AS ad FROM hata_kodu WHERE firma_id = $1 AND aktif ORDER BY kod", [F]);
++    return kirp(r.rows);
++  }
++  return []; // bilinmeyen liste: bos (deneme sunucusuyla ayni)
++}
++
++// ---- Bildirimler ----
++// Bildirim KAYNAGI: bildirim modulu eklenince yalnizca bu fonksiyon degisir.
++// Donen her kayit: { id, is_emri_id, baslik, alt, zaman: Date }  (yeniden eskiye)
++async function bildirimKaynagi(db, F) {
++  const r = await db.query(
++    `SELECT ie.no, ie.hedef_miktar, ie.olusturma_zamani, u.ad AS urun_ad, u.olcu_birimi, m.kod AS makine_kod
++       FROM is_emri ie JOIN urun u ON u.id = ie.urun_id JOIN makine m ON m.id = ie.makine_id
++      WHERE ie.firma_id = $1 AND ie.durum = ANY($2) AND ie.olusturma_zamani > now() - make_interval(days => $3)
++      ORDER BY ie.olusturma_zamani DESC LIMIT 50`,
++    [F, K.AKTIF_DURUMLAR, K.BILDIRIM_GUN],
++  );
++  return r.rows.map((x) => ({
++    id: `ie:${x.no}`,
++    is_emri_id: x.no,
++    baslik: `YENİ İŞ EMRİ · ${x.no}`,
++    alt: `${x.urun_ad} · ${Number(x.hedef_miktar)} ${x.olcu_birimi || "m"} · ${x.makine_kod}`,
++    zaman: x.olusturma_zamani,
++  }));
++}
++
++async function bildirimler(db, F, kullaniciId, saatDilimi, q) {
++  const liste = await bildirimKaynagi(db, F);
++  const okunan = new Set();
++  if (kullaniciId) {
++    const r = await db.query("SELECT bildirim_id FROM terminal_bildirim_okundu WHERE kullanici_id = $1", [kullaniciId]);
++    r.rows.forEach((x) => okunan.add(x.bildirim_id));
++  }
++  const parca = sayfala(liste, q);
++  const kayitlar = parca.map((b) => ({
++    id: b.id,
++    is_emri_id: b.is_emri_id,
++    baslik: mesajKisalt(b.baslik, 40),
++    alt: mesajKisalt(b.alt, 60),
++    zaman: saatMetni(new Date(b.zaman), saatDilimi),
++    okundu: okunan.has(b.id),
++  }));
++  const okunmamis = liste.filter((b) => !okunan.has(b.id)).length;
++  // ?isaretle=1 : bu sayfadakiler okundu sayilir (oturum acik degilse isaretlenmez)
++  if (String(q.isaretle) === "1" && kullaniciId && parca.length) {
++    await db.query(
++      `INSERT INTO terminal_bildirim_okundu (firma_id, kullanici_id, bildirim_id)
++       SELECT $1, $2, unnest($3::text[]) ON CONFLICT DO NOTHING`,
++      [F, kullaniciId, parca.map((b) => b.id)],
++    );
++  }
++  return { toplam: liste.length, okunmamis, kayitlar };
++}
++
++// ---- Okutma cevabi (deneme_sunucusu.py -> sonuc()) ----
++// tur: OK | UYARI | HATA ; satirlar terminal ekraninda alt alta (en cok 4 satir)
++function sonuc(tur, baslik, satirlar, { ilerleme, sonraki = "", adimTamam = false, isEmri } = {}) {
++  const r = {
++    sonuc: tur,
++    baslik: mesajKisalt(baslik, 30),
++    satirlar: (satirlar || []).slice(0, 4).map((x) => mesajKisalt(x, 40)),
++    sonraki_talimat: mesajKisalt(sonraki, 60),
++    adim_tamam: !!adimTamam,
++  };
++  if (ilerleme) r.ilerleme = { okutulan: ilerleme[0], beklenen: ilerleme[1] };
++  if (isEmri) r.is_emri = isEmriDisari(isEmri);
++  return r;
++}
++
++// Serbest okutma: barkodun ne oldugunu soyler, hicbir kayit yazmaz.
++// Arama sirasi: birim (bobin, makara, numune...) -> is emri -> makine -> raf -> personel karti
++async function barkodBilgisi(db, F, ham) {
++  const b = barkodCoz(ham);
++  if (!b) return null;
++  const birim = await db.query(
++    `SELECT b.barkod, b.tip, b.durum, b.miktar, b.olcu_birimi, b.yer, b.bloke, COALESCE(m.ad, u.ad) AS ad
++       FROM birim b LEFT JOIN malzeme m ON m.id = b.malzeme_id LEFT JOIN urun u ON u.id = b.urun_id
++      WHERE b.firma_id = $1 AND b.barkod = $2`,
++    [F, b],
++  );
++  if (birim.rows[0]) {
++    const x = birim.rows[0];
++    const yer = x.yer ? String(x.yer).replace(/^DEPO:/, "Raf ").replace(/^HAT:/, "Hat ") : "";
++    const durum = (K.BIRIM_DURUM_METNI[x.durum] || x.durum) + (x.bloke ? " · BLOKE" : "");
++    return [`${x.ad || x.barkod} · ${n1(x.miktar)} ${x.olcu_birimi}`, `Durum: ${durum}${yer ? ` · ${yer}` : ""}`];
++  }
++  const ie = await isEmriBul(db, F, b);
++  if (ie) return [`${ie.no} · ${(K.DURUM[ie.durum] || { metin: ie.durum }).metin}`, ie.urun_ad];
++  const mk = await db.query("SELECT kod, ad FROM makine WHERE firma_id = $1 AND kod = $2", [F, b]);
++  if (mk.rows[0]) return [`Makine ${mk.rows[0].kod}`, mk.rows[0].ad];
++  const raf = await db.query("SELECT kod, ad FROM depo_yeri WHERE firma_id = $1 AND kod = $2", [F, b]);
++  if (raf.rows[0]) return [`Raf ${raf.rows[0].kod}`, raf.rows[0].ad || "Depo"];
++  const sicil = kartSicil(b);
++  if (sicil && sicil !== b) {
++    const k = await db.query("SELECT ad_soyad FROM kullanici WHERE firma_id = $1 AND sicil_no = $2 AND aktif", [F, sicil]);
++    if (k.rows[0]) return [`Personel kartı: ${k.rows[0].ad_soyad}`];
++  }
++  return null;
++}
++
++module.exports = { sonuc, barkodBilgisi, isEmriDisari, isEmriListesi, isEmriBul, akis, malzeme, secenekler, bildirimKaynagi, bildirimler, saatMetni };
+diff --git a/frontend/src/components/tanimlar/Terminaller.tsx b/frontend/src/components/tanimlar/Terminaller.tsx
+index 3b0707e..4a2933e 100644
+--- a/frontend/src/components/tanimlar/Terminaller.tsx
++++ b/frontend/src/components/tanimlar/Terminaller.tsx
+@@ -3,8 +3,9 @@
+ // hangisini acacagi burada secilir; rol adlarimiz degisse de terminale dokunmak gerekmez.
+ import { useState } from "react";
+ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+-import { Ban, Check, Copy, Loader2, Plus, Smartphone } from "lucide-react";
++import { Ban, Check, Copy, Loader2, Plus, ScanBarcode, Smartphone } from "lucide-react";
+ import { toast } from "sonner";
++import { Barkod128 } from "@/components/barkod/Etiket";
+ import { Alan, Bolum, PencereBasligi, girdi } from "@/components/iso/FormParcalari";
+ import { Button } from "@/components/ui/button";
+ import { Dialog, DialogContent } from "@/components/ui/dialog";
+@@ -58,6 +59,7 @@ export function Terminaller() {
+ function Cihazlar({ cihazlar }: { cihazlar: Cihaz[] }) {
+   const [yeni, setYeni] = useState(false);
+   const [iptal, setIptal] = useState<Cihaz | null>(null);
++  const [test, setTest] = useState(false);
+   return (
+     <div className="overflow-hidden rounded-xl border border-tas-200 bg-white">
+       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-tas-200 p-4">
+@@ -67,9 +69,14 @@ function Cihazlar({ cihazlar }: { cihazlar: Cihaz[] }) {
+             Her terminalin kendi anahtarı vardır. Terminal kaybolursa yalnızca onun anahtarı iptal edilir; diğerleri çalışmaya devam eder.
+           </p>
+         </div>
+-        <Button onClick={() => setYeni(true)} className="h-10 gap-2 bg-unity font-semibold hover:bg-unity-koyu">
+-          <Plus className="h-4 w-4" /> Yeni terminal
+-        </Button>
++        <div className="flex gap-2">
++          <Button variant="outline" onClick={() => setTest(true)} className="h-10 gap-2 font-semibold">
++            <ScanBarcode className="h-4 w-4" /> Test barkodları
++          </Button>
++          <Button onClick={() => setYeni(true)} className="h-10 gap-2 bg-unity font-semibold hover:bg-unity-koyu">
++            <Plus className="h-4 w-4" /> Yeni terminal
++          </Button>
++        </div>
+       </div>
+       {cihazlar.length === 0 ? (
+         <p className="px-4 py-8 text-center text-sm text-tas-400">Henüz terminal eklenmedi.</p>
+@@ -128,6 +135,7 @@ function Cihazlar({ cihazlar }: { cihazlar: Cihaz[] }) {
+       )}
+       {yeni && <YeniTerminal kapat={() => setYeni(false)} />}
+       {iptal && <IptalPenceresi cihaz={iptal} kapat={() => setIptal(null)} />}
++      {test && <TestBarkodlari kapat={() => setTest(false)} />}
+     </div>
+   );
+ }
+@@ -335,3 +343,61 @@ function Yetkiler({ d }: { d: Durum }) {
+     </Bolum>
+   );
+ }
++
++// Terminali denemek icin GERCEK verimizden barkodlar: ekrandan okutulabilir (parlakligi artirin).
++type TestBarkod = { barkod: string; ad: string; roller?: string[]; yer?: string };
++type TestVerisi = { personel: TestBarkod[]; makineler: TestBarkod[]; hammadde: TestBarkod[]; isEmirleri: TestBarkod[]; raflar: TestBarkod[] };
++
++function TestBarkodlari({ kapat }: { kapat: () => void }) {
++  const q = useQuery({ queryKey: ["tanimlar", "terminal", "test-barkodlari"], queryFn: () => api<TestVerisi>("/tanimlar/terminal/test-barkodlari") });
++  const gruplar: [string, string, TestBarkod[]][] = q.data
++    ? [
++        ["Personel kartları", "Oturum açmak için okutun", q.data.personel],
++        ["Makineler", "Makine doğrulama adımında okutun", q.data.makineler],
++        ["Hammadde bobinleri", "Kabul edilmiş, kullanılabilir bobinler (önce hattakiler)", q.data.hammadde],
++        ["Aktif iş emirleri", "", q.data.isEmirleri],
++        ["Raflar", "", q.data.raflar],
++      ]
++    : [];
++  return (
++    <Dialog open onOpenChange={(o) => !o && kapat()}>
++      <DialogContent className="max-h-[90vh] max-w-5xl overflow-y-auto p-0">
++        <PencereBasligi
++          ust="Tanımlar · Terminaller"
++          baslik="Test barkodları"
++          aciklama="Sistemdeki gerçek kayıtların barkodları. Terminalle ekrandan okutabilirsiniz; okutmak bir şey değiştirmez, yalnızca terminalin cevabını görürsünüz."
++        />
++        <div className="space-y-6 px-6 pb-6">
++          {q.isLoading && <Loader2 className="mx-auto my-6 h-5 w-5 animate-spin text-tas-400" />}
++          {q.isError && <p className="text-sm text-unity">{hataMesaji(q.error, "Barkodlar yüklenemedi.")}</p>}
++          <p className="rounded-lg border border-dikkat/30 bg-dikkat-acik px-3 py-2 text-xs text-murekkep">
++            Personel kartı barkodu, o kişi adına terminale giriş demektir. Bu pencereyi yalnızca deneme sırasında açık tutun, ekran görüntüsünü paylaşmayın.
++          </p>
++          {gruplar.map(([baslik, aciklama, liste]) => (
++            <section key={baslik}>
++              <h3 className="font-display text-lg font-bold italic text-murekkep">{baslik}</h3>
++              {aciklama && <p className="mb-2 text-xs text-tas-400">{aciklama}</p>}
++              {liste.length === 0 ? (
++                <p className="text-xs text-tas-400">Kayıt yok.</p>
++              ) : (
++                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
++                  {liste.map((b) => (
++                    <div key={b.barkod} className="rounded-lg border border-tas-200 bg-white p-3">
++                      <Barkod128 deger={b.barkod} yukseklik={56} className="h-14 w-full" />
++                      <div className="mt-1.5 font-mono text-sm font-semibold text-murekkep">{b.barkod}</div>
++                      <div className="truncate text-xs text-tas-500">
++                        {tr(b.ad)}
++                        {b.roller?.length ? ` · ${b.roller.map((r) => TERMINAL_ROL_ADI[r] || r).join(", ")}` : ""}
++                        {b.yer ? ` · ${b.yer.replace(/^DEPO:/, "").replace(/^HAT:/, "Hat ")}` : ""}
++                      </div>
++                    </div>
++                  ))}
++                </div>
++              )}
++            </section>
++          ))}
++        </div>
++      </DialogContent>
++    </Dialog>
++  );
++}
+diff --git a/sunucu/TERMINAL_ASAMA2_KURULUM.md b/sunucu/TERMINAL_ASAMA2_KURULUM.md
+new file mode 100644
+index 0000000..1b97771
+--- /dev/null
++++ b/sunucu/TERMINAL_ASAMA2_KURULUM.md
+@@ -0,0 +1,75 @@
++# El terminali 2. aşama: kurulum ve geri alma (15 Aralık 2026)
++
++Bu güncelleme yalnızca **okuyan** uçlar ekler. Terminal hiçbir iş emrini, lotu ya da bobini değiştiremez.
++
++Yeni uçlar:
++- `GET /is-emirleri`, `/is-emirleri/{id}`, `/is-emirleri/{id}/akis`, `/is-emirleri/{id}/malzeme`
++- `GET /secenekler/durus`, `/secenekler/hata`
++- `GET /bildirimler`
++- `POST /okutma`: yalnızca serbest okutma, yani barkodun ne olduğunu söyler, kayıt yazmaz.
++
++Henüz açılmayan yazma işlemleri (iş emri okutması, başlat/duraklat, top bitir...) terminale "HENÜZ AÇIK DEĞİL" mesajı döndürür. Kayıt yazılmaz. Bu işlemler 3. aşamada açılacak.
++
++1. aşamada yapılan iki düzeltme:
++- Tanınmayan kartın hata kodu artık `KART_TANINMADI` (Akın'ın sunucusuyla aynı).
++- Aynı işlem tekrar gelirse (409) terminal ilk cevabın aynısını alır. Tekrar anahtarı gövdedeki `olay_id` alanından da okunur.
++
++Kurallar tek dosyada durur: `backend/src/services/terminal-kurallar.js`. Bu dosyada şunlar var: durum eşlemesi, akış adımları, duruş nedenleri, seçenek sınırları, bildirim süresi, sayfa boyu.
++
++Tanımlar → Terminaller → **Test barkodları**: sistemdeki gerçek kayıtların barkodları. Terminalle ekrandan okutulabilir.
++
++Veritabanında `008_terminal_okuma.sql` çalışır. Bu dosya `terminal_istek` tablosuna `cevap` sütununu ekler ve yeni `terminal_bildirim_okundu` tablosunu oluşturur. Mevcut tablolara dokunulmaz.
++
++## Kurulum
++
++Mac'te:
++```bash
++scp ~/Downloads/iso-kys-terminal-asama2.patch root@178.105.208.113:/opt/iso-kys/
++```
++
++Sunucuda:
++```bash
++# 1) Yedek
++cd /opt/iso-kys/sunucu
++ZAMAN=$(date +%Y%m%d_%H%M); echo $ZAMAN
++docker compose exec -T yedek sh -c "pg_dump -Fc -f /yedekler/terminal2_oncesi_$ZAMAN.dump && pg_restore --list /yedekler/terminal2_oncesi_$ZAMAN.dump >/dev/null" && echo "VERITABANI YEDEGI TAMAM"
++cd /opt/iso-kys && git status --short > sunucu/yedekler/kod_durumu_terminal2_$ZAMAN.txt && git diff > sunucu/yedekler/kod_oncesi_terminal2_$ZAMAN.diff && echo "KOD DURUMU KAYDEDILDI"
++docker tag iso-kys-api:latest iso-kys-api:terminal2-oncesi && docker tag iso-kys-web:latest iso-kys-web:terminal2-oncesi && echo "IMAJ YEDEGI TAMAM"
++
++# 2) Kontrol ve uygulama
++git apply --check iso-kys-terminal-asama2.patch && echo "PATCH UYGULANABILIR"
++git apply iso-kys-terminal-asama2.patch && echo "PATCH UYGULANDI"
++
++# 3) Derleme (calisan sistem bu sirada etkilenmez)
++cd /opt/iso-kys/sunucu && docker compose build api web
++
++# 4) Calistirma ve test
++docker compose up -d --no-deps api web
++sleep 20; docker compose ps
++docker compose logs --tail 30 api | grep -E "008|API calisiyor|HATA"
++docker compose exec -T api node scripts/terminal-sozlesme-testi.js
++```
++
++## Geri alma
++
++**Hızlı (derleme yok, birkaç saniye):** 1. aşamanın çalışan haline döner.
++```bash
++cd /opt/iso-kys/sunucu
++docker tag iso-kys-api:terminal2-oncesi iso-kys-api:latest
++docker tag iso-kys-web:terminal2-oncesi iso-kys-web:latest
++docker compose up -d --no-deps --force-recreate api web
++```
++
++**Tam temizlik (kod ve veritabanı):** SQL, kod geri alınmadan önce çalışır, çünkü `geri-al-008.sql` dosyası yamayla gelir.
++```bash
++cd /opt/iso-kys/sunucu
++docker compose exec -T yedek sh -c "pg_dump -Fc -f /yedekler/terminal2_geri_alma_oncesi_$(date +%Y%m%d_%H%M).dump" && echo "SU ANKI DURUM YEDEKLENDI"
++docker compose stop api
++docker compose exec -T yedek psql -v ON_ERROR_STOP=1 < geri-al-008.sql && echo "VERITABANI GERI ALINDI"
++cd /opt/iso-kys && git apply -R iso-kys-terminal-asama2.patch && echo "KOD GERI ALINDI"
++cd sunucu
++docker tag iso-kys-api:terminal2-oncesi iso-kys-api:latest
++docker tag iso-kys-web:terminal2-oncesi iso-kys-web:latest
++docker compose up -d --no-deps --force-recreate api web
++```
++Bu geri alma yalnızca 2. aşamayı kaldırır, 1. aşama çalışmaya devam eder.
+diff --git a/sunucu/geri-al-008.sql b/sunucu/geri-al-008.sql
+new file mode 100644
+index 0000000..597c3ce
+--- /dev/null
++++ b/sunucu/geri-al-008.sql
+@@ -0,0 +1,7 @@
++-- 008_terminal_okuma.sql'i geri alir. Mevcut tablolara dokunmaz.
++-- Calistirmadan once API durdurulmali:  docker compose stop api
++BEGIN;
++DROP TABLE IF EXISTS terminal_bildirim_okundu;
++ALTER TABLE terminal_istek DROP COLUMN IF EXISTS cevap;
++DELETE FROM _migration WHERE ad = '008_terminal_okuma.sql';
++COMMIT;

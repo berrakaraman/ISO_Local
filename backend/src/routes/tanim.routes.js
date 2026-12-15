@@ -394,6 +394,154 @@ router.post(
   }),
 );
 
+// ---- El terminalleri (yalnizca ADMIN): cihaz anahtarlari, rol eslesmesi, PIN ayari ----
+// Terminal yazilimi yalnizca OPERATOR / DEPO / SEF / ADMIN rollerini tanir. Bizim rollerimizin
+// terminalde hangi rolu acacagi burada secilir; rol adlarimiz degisse de terminal yazilimi degismez.
+const terminal = require("../services/terminal");
+const terminalKurallar = require("../services/terminal-kurallar");
+
+async function terminalDurumu(db, F) {
+  const cihazlar = await db.query(
+    `SELECT c.id, c.ad, c.anahtar_onek, c.cihaz_kimligi, c.yazilim, c.aktif, c.son_gorulme, c.olusturma_zamani, c.iptal_zamani,
+            (SELECT k.ad_soyad FROM terminal_oturum o JOIN kullanici k ON k.id = o.kullanici_id
+              WHERE o.cihaz_id = c.id AND o.bitis IS NULL ORDER BY o.baslangic DESC LIMIT 1) AS acik_oturum
+       FROM terminal_cihaz c WHERE c.firma_id = $1 ORDER BY c.aktif DESC, c.ad`,
+    [F],
+  );
+  const ayar = await terminal.ayarOku(db, F);
+  return {
+    cihazlar: cihazlar.rows,
+    roller: Object.values(ROLLER),
+    terminalRolleri: terminal.TERMINAL_ROLLERI,
+    eslesme: ayar.eslesme,
+    pinZorunlu: ayar.pinZorunlu,
+    varsayilan: ayar.varsayilan,
+  };
+}
+
+// GET /api/tanimlar/terminal
+router.get(
+  "/terminal",
+  rol(ROLLER.ADMIN),
+  sar(async (req, res) => res.json(await terminalDurumu(pool, req.ctx.firmaId))),
+);
+
+// GET /api/tanimlar/terminal/test-barkodlari -> terminali denemek icin GERCEK verimizden barkodlar
+// (personel karti, makine, hammadde bobini, is emri, raf). Ekrandan okutulabilir.
+router.get(
+  "/terminal/test-barkodlari",
+  rol(ROLLER.ADMIN),
+  sar(async (req, res) => {
+    const F = req.ctx.firmaId;
+    const ayar = await terminal.ayarOku(pool, F);
+    const [personel, makineler, hammadde, isEmirleri, raflar] = await Promise.all([
+      pool.query("SELECT sicil_no, ad_soyad, roller FROM kullanici WHERE firma_id = $1 AND aktif AND sicil_no IS NOT NULL ORDER BY sicil_no", [F]),
+      pool.query("SELECT kod, ad FROM makine WHERE firma_id = $1 AND aktif ORDER BY kod LIMIT 12", [F]),
+      pool.query(
+        `SELECT b.barkod, m.ad, b.yer FROM birim b LEFT JOIN malzeme m ON m.id = b.malzeme_id
+          WHERE b.firma_id = $1 AND b.tip = 'RM' AND b.durum = 'KABUL' AND NOT b.bloke
+          ORDER BY (b.yer LIKE 'HAT:%') DESC, b.olusturma_zamani DESC LIMIT 12`,
+        [F],
+      ),
+      pool.query(
+        `SELECT ie.no, u.ad FROM is_emri ie JOIN urun u ON u.id = ie.urun_id
+          WHERE ie.firma_id = $1 AND ie.durum = ANY($2) ORDER BY ie.olusturma_zamani DESC LIMIT 8`,
+        [F, terminalKurallar.AKTIF_DURUMLAR],
+      ),
+      pool.query("SELECT kod, ad FROM depo_yeri WHERE firma_id = $1 AND aktif AND tip = 'RAF' ORDER BY kod LIMIT 8", [F]),
+    ]);
+    res.json({
+      personel: personel.rows
+        .map((k) => ({ barkod: `PR-${k.sicil_no}`, ad: k.ad_soyad, roller: terminal.terminalRolleri(k.roller, ayar.eslesme) }))
+        .filter((k) => k.roller.length),
+      makineler: makineler.rows.map((m) => ({ barkod: m.kod, ad: m.ad })),
+      hammadde: hammadde.rows.map((b) => ({ barkod: b.barkod, ad: b.ad || "", yer: b.yer || "" })),
+      isEmirleri: isEmirleri.rows.map((i) => ({ barkod: i.no, ad: i.ad })),
+      raflar: raflar.rows.map((r) => ({ barkod: r.kod, ad: r.ad || "Raf" })),
+    });
+  }),
+);
+
+// PATCH /api/tanimlar/terminal/ayar  { eslesme: { KALITE: ["OPERATOR"], ... }, pinZorunlu, gerekce? }
+router.patch(
+  "/terminal/ayar",
+  rol(ROLLER.ADMIN),
+  sar(async (req, res) => {
+    const b = req.body || {};
+    const roller = Object.values(ROLLER);
+    if (!b.eslesme || typeof b.eslesme !== "object" || Array.isArray(b.eslesme)) throw hatalar.gecersiz("Rol eslesmesi gerekli");
+    const eslesme = {};
+    for (const r of roller) {
+      const liste = b.eslesme[r] === undefined ? [] : d.dizi(b.eslesme[r], `${r} rolu`, { min: 0, max: 4 });
+      for (const x of liste) d.secim(x, "Terminal rolu", terminal.TERMINAL_ROLLERI);
+      eslesme[r] = terminal.TERMINAL_ROLLERI.filter((x) => liste.includes(x));
+    }
+    for (const r of Object.keys(b.eslesme)) if (!roller.includes(r)) throw hatalar.gecersiz(`Bilinmeyen rol: ${r}`);
+    const pinZorunlu = !!b.pinZorunlu;
+    const gerekce = d.metin(b.gerekce, "Gerekce", { zorunlu: false, max: 500 });
+
+    await tx(async (c) => {
+      const eski = await terminal.ayarOku(c, req.ctx.firmaId);
+      await c.query(
+        `INSERT INTO terminal_ayar (firma_id, rol_eslesme, pin_zorunlu, guncelleme) VALUES ($1, $2, $3, now())
+         ON CONFLICT (firma_id) DO UPDATE SET rol_eslesme = EXCLUDED.rol_eslesme, pin_zorunlu = EXCLUDED.pin_zorunlu, guncelleme = now()`,
+        [req.ctx.firmaId, eslesme, pinZorunlu],
+      );
+      await izYaz(c, req.ctx, {
+        tablo: "terminal_ayar",
+        kayitId: req.ctx.firmaId,
+        islem: "GUNCELLEME",
+        degisiklikler: farklar({ rol_eslesme: eski.eslesme, pin_zorunlu: eski.pinZorunlu }, { rol_eslesme: eslesme, pin_zorunlu: pinZorunlu }, ["rol_eslesme", "pin_zorunlu"]),
+        gerekce,
+      });
+    });
+    res.json(await terminalDurumu(pool, req.ctx.firmaId));
+  }),
+);
+
+// POST /api/tanimlar/terminal/cihazlar  { ad: "ET-01" }  -> anahtar YALNIZCA bu yanitta bir kez gorunur
+router.post(
+  "/terminal/cihazlar",
+  rol(ROLLER.ADMIN),
+  sar(async (req, res) => {
+    const ad = d.metin(req.body?.ad, "Cihaz adi", { max: 20 }).toUpperCase();
+    if (!/^[A-Z0-9-]{2,20}$/.test(ad)) throw hatalar.gecersiz("Cihaz adi harf, rakam ve tire olmali (ornek: ET-01)");
+    const anahtar = terminal.anahtarUret();
+    const yeni = await tx(async (c) => {
+      const var_ = await c.query("SELECT 1 FROM terminal_cihaz WHERE firma_id = $1 AND ad = $2", [req.ctx.firmaId, ad]);
+      if (var_.rowCount) throw hatalar.engel(`${ad} adinda bir cihaz zaten var`, "ZATEN_VAR");
+      const r = await bir(
+        c,
+        `INSERT INTO terminal_cihaz (firma_id, ad, anahtar_ozeti, anahtar_onek, olusturan)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id, ad, anahtar_onek, aktif, olusturma_zamani`,
+        [req.ctx.firmaId, ad, terminal.anahtarOzeti(anahtar), anahtar.slice(0, 10), req.ctx.kullaniciId],
+      );
+      await izYaz(c, req.ctx, { tablo: "terminal_cihaz", kayitId: r.id, islem: "EKLEME", degisiklikler: [{ alan: "ad", eski: null, yeni: ad }] });
+      return r;
+    });
+    res.status(201).json({ ...yeni, anahtar });
+  }),
+);
+
+// POST /api/tanimlar/terminal/cihazlar/:id/iptal  { gerekce }  -> anahtar o an gecersiz olur, acik oturum kapanir
+router.post(
+  "/terminal/cihazlar/:id/iptal",
+  rol(ROLLER.ADMIN),
+  sar(async (req, res) => {
+    const gerekce = d.metin(req.body?.gerekce, "Gerekce", { max: 500 });
+    if (gerekce.length < 3) throw hatalar.gecersiz("Gerekce en az 3 karakter olmali");
+    await tx(async (c) => {
+      const cihaz = await bir(c, "SELECT * FROM terminal_cihaz WHERE id = $1 AND firma_id = $2 FOR UPDATE", [req.params.id, req.ctx.firmaId]);
+      if (!cihaz) throw hatalar.bulunamadi("Cihaz bulunamadi");
+      if (!cihaz.aktif) throw hatalar.engel(`${cihaz.ad} zaten iptal edilmis`, "YANLIS_DURUM");
+      await c.query("UPDATE terminal_cihaz SET aktif = false, iptal_zamani = now() WHERE id = $1", [cihaz.id]);
+      await c.query("UPDATE terminal_oturum SET bitis = now() WHERE cihaz_id = $1 AND bitis IS NULL", [cihaz.id]);
+      await izYaz(c, req.ctx, { tablo: "terminal_cihaz", kayitId: cihaz.id, islem: "IPTAL", degisiklikler: [{ alan: "aktif", eski: "true", yeni: "false" }], gerekce });
+    });
+    res.json(await terminalDurumu(pool, req.ctx.firmaId));
+  }),
+);
+
 // ---- Genel tanim uclari ----
 
 // GET /api/tanimlar/:tur?hepsi=1  (hepsi=1 pasifleri de getirir)
