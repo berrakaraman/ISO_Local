@@ -182,4 +182,12 @@ async function etiketBas(client, ctx, birimId, neden) {
   };
 }
 
-module.exports = { etiketBas, etiketVerisi, zplUret, olcumSatiri };
+// Bir birimin etiket baski durumu (LEFT JOIN LATERAL ... ON true icin). alias: birim tablosunun takma adi.
+// Donen sutunlar: etiket_kopya (0 = hic basilmadi), etiket_zamani ve etiket_kisi (ilk baski)
+const etiketDurumuSql = (alias, ad = "et") => `LEFT JOIN LATERAL (
+    SELECT count(*)::int AS etiket_kopya, min(e.zaman) AS etiket_zamani,
+           (array_agg(ek.ad_soyad ORDER BY e.kopya_no))[1] AS etiket_kisi
+      FROM etiket_baskisi e LEFT JOIN kullanici ek ON ek.id = e.kullanici_id
+     WHERE e.birim_id = ${alias}.id) ${ad} ON true`;
+
+module.exports = { etiketBas, etiketVerisi, zplUret, olcumSatiri, etiketDurumuSql };

@@ -344,7 +344,7 @@ async function makaraBitti(ctx, ie, govde) {
   if (!(metraj > 0)) return v.sonuc("HATA", "METRAJ GİRİN", ["Metraj 0'dan büyük olmalı"], { isEmri: ie });
   let r;
   try {
-    r = await tx((c) => makaraKapat(c, ctx, ie.no, { metraj }));
+    r = await tx((c) => makaraKapat(c, ctx, ie.no, { metraj, etiketKaydi: false }));
   } catch (err) {
     if (!(err instanceof HttpHata)) throw err;
     const g = await v.isEmriBul(pool, ctx.firmaId, ie.no);
@@ -375,7 +375,7 @@ async function makaraBitti(ctx, ie, govde) {
   return v.sonuc(
     "OK",
     "MAKARA KAPATILDI",
-    [`${r.lot.no} · ${n1(metraj)} ${birimAdi(ie)}`, `Toplam: ${n1(r.sayaclar.uretilen)} / ${n1(ie.hedef_miktar)} ${birimAdi(ie)}`, "Etiketi web'den basın"],
+    [`${r.lot.no} · ${n1(metraj)} ${birimAdi(ie)}`, `Toplam: ${n1(r.sayaclar.uretilen)} / ${n1(ie.hedef_miktar)} ${birimAdi(ie)}`, K.ETIKET_TALIMATI],
     { sonraki: r.olcumBekleniyor ? "Kalite ölçümünü bekleyin" : "Sonraki makaraya devam edin", adimTamam: true, isEmri: g },
   );
 }
@@ -405,7 +405,7 @@ async function karantina(ctx, ie, govde) {
   let r;
   try {
     r = await tx((c) =>
-      karantinaAyir(c, ctx, ie.no, { hataKodu: kod.kod, miktar, not: kod.terminalKodu ? `Terminal kodu: ${kod.terminalKodu}` : undefined }),
+      karantinaAyir(c, ctx, ie.no, { hataKodu: kod.kod, miktar, not: kod.terminalKodu ? `Terminal kodu: ${kod.terminalKodu}` : undefined, etiketKaydi: false }),
     );
   } catch (err) {
     if (!(err instanceof HttpHata)) throw err;
@@ -415,7 +415,7 @@ async function karantina(ctx, ie, govde) {
   }
   const g = await v.isEmriBul(pool, ctx.firmaId, ie.no);
   return v.sonuc("OK", "KARANTİNAYA ALINDI", [r.karantina.barkod, `${kod.kod} · ${kod.aciklama}`, `${n1(miktar)} ${birimAdi(ie)}`], {
-    sonraki: "Etiketi web'den basın",
+    sonraki: K.ETIKET_TALIMATI,
     adimTamam: true,
     isEmri: g,
   });

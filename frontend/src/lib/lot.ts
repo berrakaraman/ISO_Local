@@ -8,6 +8,7 @@ export type LotSatiri = {
   kesilmemis: number; uygun: number; sevkEdilen: number; kaliteBekleyen: number; fgKarantina: number; ret: number; parcaSayisi: number; blokeParca: number;
   karantina: number; karantinaBekleyen: number; karantinaOlumlu: number; karantinaHurda: number; kesimFiresi: number; topHurda: number;
   olcumFazlasi: number; numune: number; hammaddeLotlari: string | null; numuneBarkod: string | null;
+  etiketKopya?: number; etiketZamani?: string | null; etiketKisi?: string | null; // makara etiketinin baski durumu
   // Backend'in hesapladigi miktar dengesi (services/denge.js)
   toplam: number; hurdaToplam: number; fireYuzde: number;
   denge: {

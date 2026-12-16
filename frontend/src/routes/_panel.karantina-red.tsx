@@ -5,6 +5,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { EtiketBasDugmesi } from "@/components/barkod/EtiketBasma";
 import { Gavel, Loader2, Plus, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/iso/PageHeader";
@@ -28,6 +29,7 @@ type KR = {
   olusturmaZamani: string; urunKod: string | null; lotNo: string | null; isEmriNo: string | null; makineKod: string | null;
   kaydedenAd: string | null; kaydedenSicil: string | null;
   kararZamani: string | null; kararNotu: string | null; kararVerenAd: string | null; yeniBarkod: string | null;
+  etiketKopya?: number; etiketZamani?: string | null; etiketKisi?: string | null;
 };
 
 const BEKLEYEN = ["KARAR_BEKLIYOR", "YENIDEN_ISLEME"];
@@ -106,13 +108,20 @@ function KarantinaRed() {
             return <DurumRozeti renk={renk} alt={k.kararVerenAd ? `${tr(k.kararVerenAd)} · ${tarihSaat(k.kararZamani)}` : undefined}>{yazi}</DurumRozeti>;
           }}
           bendeMi={(s) => kalite && bekliyorMu(bul(s.anahtar))}
-          ekIslem={(s) =>
-            kalite && bekliyorMu(bul(s.anahtar)) ? (
-              <SatirDugmesi vurgu onClick={() => setSecili({ no: s.anahtar, karar: true })}>
-                <Gavel className="h-3.5 w-3.5" /> Karar ver
-              </SatirDugmesi>
-            ) : null
-          }
+          ekIslem={(s) => {
+            const k = bul(s.anahtar)!;
+            return (
+              <>
+                {/* Karantina etiketi: el terminalinden gelenler "basilmadi" olarak baslar (Uretim Emri ile ayni durum) */}
+                {k.tip === "KR" && !k.etiketKopya && <EtiketBasDugmesi barkod={k.barkod} d={k} />}
+                {kalite && bekliyorMu(k) && (
+                  <SatirDugmesi vurgu onClick={() => setSecili({ no: s.anahtar, karar: true })}>
+                    <Gavel className="h-3.5 w-3.5" /> Karar ver
+                  </SatirDugmesi>
+                )}
+              </>
+            );
+          }}
           araclar={
             ayirabilir && (
               <Button onClick={() => setYeni(true)} className="h-10 gap-2 bg-unity px-4 font-semibold hover:bg-unity-koyu">

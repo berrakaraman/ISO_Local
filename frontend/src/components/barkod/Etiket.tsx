@@ -109,7 +109,8 @@ function satirlar(v: Record<string, any>): { baslik: string; vurgulu?: boolean; 
   }
 }
 
-export function EtiketOnizleme({ barkod }: { barkod: string }) {
+// basildi: yazdirma penceresi acildiktan sonra cagrilir (ornek: ilk baskiyi sunucuya kaydetmek)
+export function EtiketOnizleme({ barkod, basildi }: { barkod: string; basildi?: () => void }) {
   const s = useQuery({ queryKey: ["etiket", barkod], queryFn: () => api<EtiketCevabi>(`/birimler/${encodeURIComponent(barkod)}/etiket`) });
   const [zplAcik, setZplAcik] = useState(false);
   const [kopyalandi, setKopyalandi] = useState(false);
@@ -126,6 +127,7 @@ export function EtiketOnizleme({ barkod }: { barkod: string }) {
     setBaskiHatasi(null);
     try {
       etiketiYazdir(tip, { barkod: veri.barkod, baslik: e.baslik, vurgulu: e.vurgulu, satirlar: e.satirlar, qrAdresi });
+      basildi?.();
     } catch (err) {
       setBaskiHatasi(err instanceof Error ? err.message : "Yazdırma başlatılamadı.");
     }
@@ -216,7 +218,7 @@ export function EtiketOnizleme({ barkod }: { barkod: string }) {
         </div>
         <p className="mt-2.5 text-xs leading-relaxed text-tas-500">
           Etiket 100 × 50 mm basılır. Yazdırma penceresinde yazıcıyı seçin; kenar boşlukları <b>Yok</b>, ölçek <b>%100</b>,
-          üstbilgi ve altbilgi <b>kapalı</b> olsun. Deneme baskısıdır, kayda geçmez.
+          üstbilgi ve altbilgi <b>kapalı</b> olsun. {basildi ? "İlk baskı kayda geçer (kim, ne zaman)." : "Deneme baskısıdır, kayda geçmez."}
         </p>
         {baskiHatasi && <p className="mt-2 text-xs text-unity">{baskiHatasi}</p>}
       </div>

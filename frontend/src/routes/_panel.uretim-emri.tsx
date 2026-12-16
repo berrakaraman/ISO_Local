@@ -8,7 +8,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, AlertTriangle, Ban, CheckCircle2, Flag, Pause, Play, Plus, Loader2, ScanBarcode, ShieldAlert, Ruler, XCircle } from "lucide-react";
+import { Activity, AlertTriangle, Ban, CheckCircle2, ChevronDown, Flag, Pause, Play, Plus, Loader2, ScanBarcode, ShieldAlert, Ruler, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/iso/PageHeader";
 import { KayitTablosu, type KayitSatiri } from "@/components/iso/KayitTablosu";
@@ -30,6 +30,7 @@ import { cogul, durumAdi, sayi, tarihSaat, tr } from "@/lib/sozluk";
 import { useAletler } from "@/lib/kys";
 import { barkodAyikla } from "@/components/izle/BarkodArama";
 import { cn } from "@/lib/utils";
+import { EtiketBasDugmesi, EtiketRozeti, type EtiketDurumu } from "@/components/barkod/EtiketBasma";
 
 export const Route = createFileRoute("/_panel/uretim-emri")({ component: UretimEmri });
 
@@ -38,6 +39,7 @@ type IsEmriSatiri = {
   baslangic: string | null; bitis: string | null; olusturmaZamani: string;
   urunKod: string; urunAd: string; olcuBirimi: string; makineKod: string; ciktiAdi: string | null; musteri: string | null;
   uretilen: number; karantina: number; olusturanAd: string | null;
+  topSayisi: number; krSayisi: number; bekleyenEtiket: number;
   iptalEdenAd: string | null; iptalZamani: string | null; iptalGerekcesi: string | null;
   onayId: string | null; onayDurum: OnayDurum | null; onayAtananId: string | null; onayAtananAd: string | null;
   onayKararZamani: string | null; onayKararNotu: string | null; onayKararVerenAd: string | null;
@@ -66,11 +68,20 @@ function UretimEmri() {
   const [yeni, setYeni] = useState(false);
   const [secili, setSecili] = useState<string | null>(arama.ac || null);
   const [iptalNo, setIptalNo] = useState<string | null>(null);
+  // Satirin altinda acik olan is emirleri (makara / karantina listesi ve etiket basma)
+  const [acik, setAcik] = useState<Set<string>>(new Set());
+  const ac = (no: string) =>
+    setAcik((x) => {
+      const y = new Set(x);
+      if (y.has(no)) y.delete(no);
+      else y.add(no);
+      return y;
+    });
   useEffect(() => {
     if (arama.ac) setSecili(arama.ac);
   }, [arama.ac]);
 
-  const liste = useQuery({ queryKey: ["is-emirleri"], queryFn: () => api<IsEmriSatiri[]>("/is-emirleri"), refetchInterval: 20_000 });
+  const liste = useQuery({ queryKey: ["is-emirleri"], queryFn: () => api<IsEmriSatiri[]>("/is-emirleri"), refetchInterval: 10_000 });
 
   const satirlar: KayitSatiri[] = useMemo(
     () =>
@@ -111,6 +122,11 @@ function UretimEmri() {
           onSatir={(s) => setSecili(s.anahtar)}
           onIptal={sef ? (s) => setIptalNo(s.anahtar) : undefined}
           iptalEdilebilir={(s) => liste.data?.find((x) => x.no === s.anahtar)?.durum === "PLANLANDI"}
+          ekIslem={(s) => {
+            const r = liste.data?.find((x) => x.no === s.anahtar);
+            return r ? <CiktiDugmesi r={r} acik={acik.has(r.no)} ac={() => ac(r.no)} /> : null;
+          }}
+          altSatir={(s) => (acik.has(s.anahtar) ? <IsEmriCiktilari no={s.anahtar} ciktiAdi={liste.data?.find((x) => x.no === s.anahtar)?.ciktiAdi} /> : null)}
           araclar={
             sef && (
               <Button onClick={() => setYeni(true)} className="h-10 gap-2 bg-unity px-4 font-semibold hover:bg-unity-koyu">
@@ -123,6 +139,91 @@ function UretimEmri() {
       {yeni && <YeniIsEmri kapat={() => setYeni(false)} acildi={(no) => setSecili(no)} />}
       {secili && <IsEmriAyrinti no={secili} satir={liste.data?.find((x) => x.no === secili)} kapat={() => setSecili(null)} iptalEt={sef ? setIptalNo : undefined} />}
       {iptalNo && <IptalPenceresi kayitNo={iptalNo} yol={`/is-emirleri/${iptalNo}/iptal`} acik kapat={() => setIptalNo(null)} />}
+    </div>
+  );
+}
+
+// Satirdaki dugme: "Makara 2 · Karantina 1" (+ basilmamis etiket sayisi). Tiklayinca satirin alti acilir.
+function CiktiDugmesi({ r, acik, ac }: { r: IsEmriSatiri; acik: boolean; ac: () => void }) {
+  if (!r.topSayisi && !r.krSayisi) return null;
+  const ad = r.ciktiAdi || "Makara";
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        ac();
+      }}
+      title={`${ad} ve karantinaları göster, etiket bas`}
+      className={cn(
+        "flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 text-xs font-semibold transition",
+        acik ? "border-murekkep bg-murekkep text-white" : "border-tas-200 text-tas-600 hover:border-unity hover:text-unity",
+      )}
+    >
+      {ad} {r.topSayisi} · KR {r.krSayisi}
+      {r.bekleyenEtiket > 0 && (
+        <span className="rounded-full bg-unity px-1.5 py-px text-[10px] font-bold text-white" title="Etiketi basılmamış">
+          {r.bekleyenEtiket} etiket
+        </span>
+      )}
+      <ChevronDown className={cn("h-3.5 w-3.5 transition", acik && "rotate-180")} />
+    </button>
+  );
+}
+
+type Cikti = EtiketDurumu & {
+  barkod: string; tip: "FG_LOT" | "KR"; ilkMiktar: number; olcuBirimi: string; durum: string; olusturmaZamani: string;
+  hataKodu: string | null; hataAciklama: string | null; kaydedenAd: string | null;
+};
+
+// Satirin altinda: is emrinin makaralari ve karantina parcalari, etiket durumu ve "Etiket bas"
+function IsEmriCiktilari({ no, ciktiAdi }: { no: string; ciktiAdi?: string | null }) {
+  const q = useQuery({ queryKey: ["is-emirleri", no, "ciktilar"], queryFn: () => api<Cikti[]>(`/is-emirleri/${encodeURIComponent(no)}/ciktilar`), refetchInterval: 10_000 });
+  if (q.isLoading) return <Loader2 className="my-2 h-4 w-4 animate-spin text-tas-400" />;
+  if (q.isError) return <p className="text-sm text-unity">{hataMesaji(q.error, "Liste yüklenemedi.")}</p>;
+  const liste = q.data || [];
+  if (!liste.length) return <p className="text-sm text-tas-400">Bu iş emrinde henüz {(ciktiAdi || "makara").toLocaleLowerCase("tr")} ya da karantina yok.</p>;
+  return (
+    <div className="overflow-hidden rounded-lg border border-tas-200 bg-white" onClick={(e) => e.stopPropagation()}>
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-b border-tas-200 bg-tas-50 text-left text-[10px] font-bold uppercase tracking-wider text-tas-500">
+            <th className="px-3 py-2">Barkod</th>
+            <th className="px-3 py-2">Tür</th>
+            <th className="px-3 py-2 text-right">Miktar</th>
+            <th className="px-3 py-2">Kaydeden</th>
+            <th className="px-3 py-2">Etiket</th>
+            <th className="px-3 py-2 text-right" />
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-tas-100">
+          {liste.map((c) => (
+            <tr key={c.barkod}>
+              <td className="whitespace-nowrap px-3 py-2">
+                <BarkodLink barkod={c.barkod} />
+              </td>
+              <td className="whitespace-nowrap px-3 py-2 text-xs text-tas-600">
+                {c.tip === "FG_LOT" ? ciktiAdi || "Makara" : "Karantina"}
+                {c.hataKodu && <span className="ml-1 text-tas-400">· {c.hataKodu}{c.hataAciklama ? ` ${tr(c.hataAciklama)}` : ""}</span>}
+              </td>
+              <td className="sayi whitespace-nowrap px-3 py-2 text-right">
+                {sayi(c.ilkMiktar)} {c.olcuBirimi}
+              </td>
+              <td className="whitespace-nowrap px-3 py-2 text-xs text-tas-500">
+                {tr(c.kaydedenAd) || "—"} · {tarihSaat(c.olusturmaZamani)}
+              </td>
+              <td className="px-3 py-2">
+                <EtiketRozeti d={c} />
+              </td>
+              <td className="px-3 py-1.5">
+                <div className="flex justify-end">
+                  <EtiketBasDugmesi barkod={c.barkod} d={c} />
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

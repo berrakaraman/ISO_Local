@@ -139,6 +139,10 @@ const BOBIN_RED_BASLIGI = {
 // o da yoksa terminal "HATA KODU YOK" der, kayit yazilmaz.
 const HATA_KOD_ESLEME = {};
 
+// ---- Etiket: terminal yaziciya bagli degil. Makara / karantina etiketi kiosk'ta, Uretim Emri listesinde
+// is emrinin satirindan basilir (etiket basilana kadar orada "Etiket basilmadi" gorunur).
+const ETIKET_TALIMATI = "Etiketi kiosk'tan basın";
+
 // ---- Is emri onay bildirimi: hangi kararlar terminale bildirim olarak duser ----
 const ONAY_BILDIRIMI = { ONAYLANDI: "İŞ EMRİ ONAYLANDI", REDDEDILDI: "İŞ EMRİ REDDEDİLDİ" };
 
@@ -179,4 +183,5 @@ module.exports = {
   HENUZ_ACIK_DEGIL,
   HATA_KOD_ESLEME,
   ONAY_BILDIRIMI,
+  ETIKET_TALIMATI,
 };

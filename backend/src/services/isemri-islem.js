@@ -273,7 +273,7 @@ async function dengeHesapla(c, ie, toleransYuzde) {
 }
 
 // Karantinaya ayirma (bolum 7.3): hatali parca KR birimi olur, karar bekler
-async function karantinaAyir(c, ctx, no, { hataKodu, miktar, not }) {
+async function karantinaAyir(c, ctx, no, { hataKodu, miktar, not, etiketKaydi = true }) {
   const F = ctx.firmaId;
   const ie = await isEmriBul(c, F, no);
   durumBekle(ie, [S.URETIMDE, S.ILK_PARCA_BEKLIYOR, S.OLCUM_BEKLIYOR, S.DURAKLATILDI], "karantina kaydi");
@@ -290,12 +290,13 @@ async function karantinaAyir(c, ctx, no, { hataKodu, miktar, not }) {
     tip: OLAY.KARANTINAYA_AYIRMA, birimId: kr.id, isEmriId: ie.id, miktar, olcuBirimi: ie.urun_birimi,
     aciklama: `${hata.kod} ${hata.aciklama}`,
   });
-  const etiket = await etiketBas(c, ctx, kr.id);
+  // etiketKaydi: false -> etiket henuz basilmadi (el terminali; kiosk'tan basilinca kaydedilir)
+  const etiket = etiketKaydi ? await etiketBas(c, ctx, kr.id) : null;
   return { karantina: kr, etiket, sayaclar: await sayaclar(c, ie.id) };
 }
 
 // Makara / top kapatma (bolum 8.1): bitmis urun lotu (FG) olusur, bagli hammaddeler soy agacina baglanir
-async function makaraKapat(c, ctx, no, { metraj, agirlik }) {
+async function makaraKapat(c, ctx, no, { metraj, agirlik, etiketKaydi = true }) {
   const F = ctx.firmaId;
   const ie = await isEmriBul(c, F, no);
   if (ie.durum === S.ILK_PARCA_BEKLIYOR) throw hatalar.engel("Ilk parca onayi verilmeden top bitirilemez", "ILK_PARCA_YOK");
@@ -356,7 +357,7 @@ async function makaraKapat(c, ctx, no, { metraj, agirlik }) {
   }
 
   await olayYaz(c, ctx, { tip: OLAY.URETIM, birimId: top.id, isEmriId: ie.id, miktar: metraj, olcuBirimi: ie.urun_birimi, veri: { agirlik } });
-  const etiket = await etiketBas(c, ctx, top.id);
+  const etiket = etiketKaydi ? await etiketBas(c, ctx, top.id) : null;
 
   // Agirlik girildiyse metrajla tutarli mi? (bolum 11)
   let uyari = null;

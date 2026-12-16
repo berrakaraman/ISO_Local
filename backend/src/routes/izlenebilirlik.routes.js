@@ -75,6 +75,24 @@ router.post(
   }),
 );
 
+// POST /api/birimler/:barkod/ilk-etiket -> etiketi hic basilmamis birimin ILK baskisi (gerekce istemez).
+// El terminalinden kapatilan makara / karantina kiosk'ta ilk kez basilinca kaydedilir. Daha once basilmissa
+// 409 ZATEN_BASILDI: yeniden baski gerekceyle POST /birimler/:barkod/etiket ile yapilir.
+router.post(
+  "/birimler/:barkod/ilk-etiket",
+  sar(async (req, res) => {
+    const sonuc = await tx(async (c) => {
+      const b = await birimBul(c, req.ctx.firmaId, req.params.barkod); // birim satiri kilitlenir: ayni anda iki ilk baski olmaz
+      const onceki = await c.query("SELECT 1 FROM etiket_baskisi WHERE birim_id = $1 LIMIT 1", [b.id]);
+      if (onceki.rowCount) throw hatalar.engel("Bu etiket daha once basildi. Yeniden basmak icin neden girin.", "ZATEN_BASILDI");
+      const etiket = await etiketBas(c, req.ctx, b.id);
+      await olayYaz(c, req.ctx, { tip: OLAY.ETIKET_BASKISI, birimId: b.id, aciklama: "Kopya 1 - ilk baski" });
+      return etiket;
+    });
+    res.json(sonuc);
+  }),
+);
+
 // POST /api/birimler/:barkod/yerlestir  { yerKodu }  -> rafa yerlestirme (bolum 9.3)
 router.post(
   "/birimler/:barkod/yerlestir",

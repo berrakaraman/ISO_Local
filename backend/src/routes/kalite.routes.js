@@ -8,7 +8,7 @@ const { ROLLER, BIRIM_DURUM: D, OLAY } = require("../lib/sabitler");
 const { rol } = require("../middleware/auth");
 const { altNumara } = require("../services/numara");
 const { olayYaz, birimDurumu, izYaz } = require("../services/iz");
-const { etiketBas } = require("../services/etiket");
+const { etiketBas, etiketDurumuSql } = require("../services/etiket");
 const { birimBul, birimOlustur, bagla, birimGuncelle, blokeKontrol } = require("../services/birim");
 const { yuvarla, sifirMi } = require("../lib/miktar");
 
@@ -347,7 +347,8 @@ router.get(
               u.kod AS urun_kod, l.no AS lot_no, ie.no AS is_emri_no, m.kod AS makine_kod,
               ko.ad_soyad AS kaydeden_ad, ko.sicil_no AS kaydeden_sicil,
               kr.zaman AS karar_zamani, kr.aciklama AS karar_notu, kk.ad_soyad AS karar_veren_ad,
-              kr.veri->>'yeniBarkod' AS yeni_barkod
+              kr.veri->>'yeniBarkod' AS yeni_barkod,
+              et.etiket_kopya, et.etiket_zamani, et.etiket_kisi
          FROM birim b
          LEFT JOIN urun u ON u.id = b.urun_id
          LEFT JOIN lot l ON l.id = b.lot_id
@@ -357,6 +358,7 @@ router.get(
          LEFT JOIN LATERAL (
            SELECT o.* FROM olay o WHERE o.birim_id = b.id AND o.tip = 'KARANTINA_KARARI' ORDER BY o.zaman DESC LIMIT 1) kr ON true
          LEFT JOIN kullanici kk ON kk.id = kr.kullanici_id
+         ${etiketDurumuSql("b")}
         WHERE b.firma_id = $1
           AND (b.tip = 'KR' OR (b.tip = 'FG_LOT' AND EXISTS (
                 SELECT 1 FROM olay x WHERE x.birim_id = b.id AND x.tip = 'KARANTINAYA_AYIRMA')))

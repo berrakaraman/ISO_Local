@@ -8,7 +8,7 @@ const { ROLLER, BIRIM_DURUM: D, IS_EMRI_DURUM: S, OLAY } = require("../lib/sabit
 const { rol } = require("../middleware/auth");
 const { yeniNumara } = require("../services/numara");
 const { olayYaz, izYaz, farklar } = require("../services/iz");
-const { etiketBas } = require("../services/etiket");
+const { etiketBas, etiketDurumuSql } = require("../services/etiket");
 const { birimBul, birimOlustur, bagla, birimGuncelle, blokeKontrol, firmaAyarlari } = require("../services/birim");
 const { onayOlustur, onayKontrol, onaySifirla, onayEsitle } = require("../services/onay");
 const { yuvarla, sifirMi } = require("../lib/miktar");
@@ -95,6 +95,7 @@ router.get(
               ie.baslangic, ie.bitis, ie.olusturma_zamani, ie.denge,
               u.kod AS urun_kod, u.ad AS urun_ad, u.olcu_birimi, m.kod AS makine_kod, m.cikti_adi, mu.unvan AS musteri,
               COALESCE(s.uretilen, 0) AS uretilen, COALESCE(s.karantina, 0) AS karantina,
+              COALESCE(s.top_sayisi, 0) AS top_sayisi, COALESCE(s.kr_sayisi, 0) AS kr_sayisi, COALESCE(s.bekleyen_etiket, 0) AS bekleyen_etiket,
               ko.ad_soyad AS olusturan_ad, ki.ad_soyad AS iptal_eden_ad, ie.iptal_zamani, ie.iptal_gerekcesi,
               o.id AS onay_id, o.durum AS onay_durum, o.atanan AS onay_atanan_id, ka.ad_soyad AS onay_atanan_ad,
               o.karar_zamani AS onay_karar_zamani, o.karar_notu AS onay_karar_notu, kk.ad_soyad AS onay_karar_veren_ad
@@ -109,12 +110,37 @@ router.get(
          LEFT JOIN kullanici kk ON kk.id = o.karar_veren
          LEFT JOIN LATERAL (
            SELECT sum(ilk_miktar) FILTER (WHERE tip = 'FG_LOT') AS uretilen,
-                  sum(ilk_miktar) FILTER (WHERE tip = 'KR') AS karantina
-             FROM birim WHERE is_emri_id = ie.id AND durum <> 'IPTAL') s ON true
+                  sum(ilk_miktar) FILTER (WHERE tip = 'KR') AS karantina,
+                  count(*) FILTER (WHERE tip = 'FG_LOT')::int AS top_sayisi,
+                  count(*) FILTER (WHERE tip = 'KR')::int AS kr_sayisi,
+                  -- Etiketi henuz basilmamis makara / karantina (el terminalinden gelenler)
+                  count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM etiket_baskisi e WHERE e.birim_id = birim.id))::int AS bekleyen_etiket
+             FROM birim WHERE is_emri_id = ie.id AND tip IN ('FG_LOT','KR') AND durum <> 'IPTAL') s ON true
         WHERE ie.firma_id = $1 AND ($2::text[] IS NULL OR ie.durum = ANY($2)) AND ($3::text IS NULL OR m.kod = $3)
         ORDER BY ie.olusturma_zamani DESC
         LIMIT 500`,
       [req.ctx.firmaId, durum, makine],
+    );
+    res.json(r.rows);
+  }),
+);
+
+// GET /api/is-emirleri/:no/ciktilar -> is emrinin makaralari ve karantina parcalari + etiket durumu
+// (Uretim Emri listesinde satirin altinda acilir; kiosk'ta etiket buradan basilir)
+router.get(
+  "/:no/ciktilar",
+  sar(async (req, res) => {
+    const ie = await isEmriBul(pool, req.ctx.firmaId, req.params.no, { kilit: false });
+    const r = await pool.query(
+      `SELECT b.barkod, b.tip, b.ilk_miktar, b.olcu_birimi, b.durum, b.olusturma_zamani, b.ek->>'hataKodu' AS hata_kodu,
+              h.aciklama AS hata_aciklama, k.ad_soyad AS kaydeden_ad, et.etiket_kopya, et.etiket_zamani, et.etiket_kisi
+         FROM birim b
+         LEFT JOIN kullanici k ON k.id = b.olusturan
+         LEFT JOIN hata_kodu h ON h.firma_id = b.firma_id AND h.kod = b.ek->>'hataKodu'
+         ${etiketDurumuSql("b")}
+        WHERE b.is_emri_id = $1 AND b.tip IN ('FG_LOT','KR') AND b.durum <> 'IPTAL'
+        ORDER BY b.olusturma_zamani DESC`,
+      [ie.id],
     );
     res.json(r.rows);
   }),

@@ -334,6 +334,32 @@ async function main() {
   sonuc("Bobin: 4,5 kg, depoda, kullanilabilir (KABUL)", Number(p4Db[0].miktar) === 4.5 && p4Db[0].yer === "DEPO" && p4Db[0].durum === "KABUL", JSON.stringify(p4Db));
   const iadeOlay = await sql("SELECT miktar, cihaz FROM olay WHERE tip = 'IADE' AND birim_id = (SELECT id FROM birim WHERE barkod = $1)", [p4]);
   sonuc("Olay gunlugu: 4,5 kg iade, cihaz ET-T1", iadeOlay.length === 1 && Number(iadeOlay[0].miktar) === 4.5 && iadeOlay[0].cihaz === "ET-T1", JSON.stringify(iadeOlay));
+
+  console.log("\n16) Etiket: terminalden gelen makara / karantina kiosk'tan basilir");
+  sonuc("Terminal mesaji: 'Etiketi kiosk'tan basın'", mak.veri.satirlar.includes("Etiketi kiosk'tan basın") && kr.veri.sonraki_talimat === "Etiketi kiosk'tan basın", JSON.stringify([mak.veri.satirlar, kr.veri.sonraki_talimat]));
+  const fgNo = fg[0].no;
+  const basilmamis = await sql("SELECT count(*)::int AS n FROM etiket_baskisi e JOIN birim b ON b.id = e.birim_id JOIN is_emri ie ON ie.id = b.is_emri_id WHERE ie.no = $1", [IE]);
+  sonuc("Terminalden gelenlerde etiket 'basildi' yazilmadi", basilmamis[0].n === 0, JSON.stringify(basilmamis));
+  const satir = (await web(op, "GET", "/is-emirleri")).find((x) => x.no === IE);
+  sonuc("Uretim Emri listesi: 1 makara, 3 karantina, 4 etiket bekliyor", satir.topSayisi === 1 && satir.krSayisi === 3 && satir.bekleyenEtiket === 4, JSON.stringify(satir && { t: satir.topSayisi, k: satir.krSayisi, b: satir.bekleyenEtiket }));
+  const cikti = await web(op, "GET", `/is-emirleri/${IE}/ciktilar`);
+  sonuc("Satirin altindaki liste: 4 kayit, hepsi basilmadi, hata kodu acikmasiyla", cikti.length === 4 && cikti.every((x) => x.etiketKopya === 0) && cikti.some((x) => x.hataKodu === "H-06" && x.hataAciklama), JSON.stringify(cikti).slice(0, 300));
+  const ilk = await web(op, "POST", `/birimler/${fgNo}/ilk-etiket`, {});
+  sonuc("Ilk baski: kopya 1", ilk.kopyaNo === 1 && ilk.barkod === fgNo, JSON.stringify(ilk).slice(0, 200));
+  const ikinci = await fetch(`${API}/birimler/${fgNo}/ilk-etiket`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${op}` }, body: "{}" });
+  const ikinciV = await ikinci.json();
+  sonuc("Ayni etiket ikinci kez 'ilk baski' olamaz: 409 ZATEN_BASILDI", ikinci.status === 409 && ikinciV?.hata?.kod === "ZATEN_BASILDI", JSON.stringify(ikinciV));
+  const yeniden = await web(op, "POST", `/birimler/${fgNo}/etiket`, { neden: "Etiket yirtildi" });
+  sonuc("Yeniden baski gerekceyle: kopya 2", yeniden.kopyaNo === 2);
+  const cikti2 = (await web(op, "GET", `/is-emirleri/${IE}/ciktilar`)).find((x) => x.barkod === fgNo);
+  sonuc("Makara: 2 kopya, ilk baski Ahmet Yilmaz", cikti2.etiketKopya === 2 && cikti2.etiketKisi === "Ahmet Yılmaz" && !!cikti2.etiketZamani, JSON.stringify(cikti2));
+  sonuc("Liste: 3 etiket bekliyor", (await web(op, "GET", "/is-emirleri")).find((x) => x.no === IE).bekleyenEtiket === 3);
+  const lotSatir = (await web(op, "GET", "/lotlar")).find((x) => x.no === fgNo);
+  sonuc("F-03 Uretim Lot satirinda ayni durum (2 kopya)", lotSatir?.etiketKopya === 2, JSON.stringify(lotSatir && { k: lotSatir.etiketKopya }));
+  const krSatir = (await web(op, "GET", "/kalite/karantinalar")).find((x) => x.barkod === krNo);
+  sonuc("F-04 Karantina satirinda ayni durum (basilmadi)", krSatir?.etiketKopya === 0, JSON.stringify(krSatir && { k: krSatir.etiketKopya }));
+  const olayE = await sql("SELECT aciklama FROM olay WHERE tip = 'ETIKET_BASKISI' AND birim_id = (SELECT id FROM birim WHERE barkod = $1) ORDER BY zaman", [fgNo]);
+  sonuc("Olay gunlugu: ilk baski + yeniden baski (nedeniyle)", olayE.length === 2 && olayE[1].aciklama.includes("Etiket yirtildi"), JSON.stringify(olayE));
 }
 
 main()

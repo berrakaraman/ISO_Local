@@ -13,6 +13,7 @@
 // Kural: bir parca hurdaya/redde gittiginde miktari sifirlanir ve miktar HURDA olayina yazilir.
 // Boylece "hurda" tek kaynaktan (olay) gelir, ayni metre iki kez sayilmaz.
 const { yuvarla, sifirMi } = require("../lib/miktar");
+const { etiketDurumuSql } = require("./etiket");
 
 const UYGUN_DURUMLAR = "('SERBEST','DEPODA','SIPARISE_AYRILDI','SEVK_EDILDI')";
 
@@ -33,13 +34,15 @@ const LOT_SECIM = `
          COALESCE(h.ret, 0) AS ret, COALESCE(h.karantina_hurda, 0) AS karantina_hurda,
          COALESCE(dz.olcum_fazlasi, 0) AS olcum_fazlasi,
          COALESCE(nm.ilk_miktar, 0) AS numune, nm.barkod AS numune_barkod,
-         rm.hammadde_lotlari
+         rm.hammadde_lotlari,
+         et.etiket_kopya, et.etiket_zamani, et.etiket_kisi
     FROM lot l
     JOIN urun u ON u.id = l.urun_id
     LEFT JOIN is_emri ie ON ie.id = l.is_emri_id
     LEFT JOIN makine m ON m.id = ie.makine_id
     LEFT JOIN kullanici ko ON ko.id = l.olusturan
     LEFT JOIN birim t ON t.lot_id = l.id AND t.tip = 'FG_LOT'
+    ${etiketDurumuSql("t")}
     LEFT JOIN LATERAL (
       SELECT sum(b.miktar) FILTER (WHERE b.durum IN ${UYGUN_DURUMLAR}) AS uygun,
              sum(b.miktar) FILTER (WHERE b.durum = 'SEVK_EDILDI') AS sevk_edilen,

@@ -3,7 +3,7 @@
 // Kaydeden, Sorumlu, Onay ve Islem (Akis, onay dugmeleri, Iptal).
 // Hicbir kayit silinmez: iptal edilenler ustu cizili kalir.
 // Arama kutusuna barkod okutulabilir: okuyucu yazip Enter'a basar, satir bulunur.
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Ban, GitBranch, Loader2, ScanBarcode } from "lucide-react";
 import type { TableDef } from "@/lib/iso-data";
@@ -45,6 +45,7 @@ export function KayitTablosu({
   bendeMi,
   onaySutunlariYok,
   bosMesaj,
+  altSatir,
 }: {
   table: TableDef;
   satirlar: KayitSatiri[];
@@ -61,6 +62,7 @@ export function KayitTablosu({
   bendeMi?: (s: KayitSatiri) => boolean; // "Onayimi bekleyen" sekmesi icin ozel kural
   onaySutunlariYok?: boolean; // rapor formlarinda (YP) Sorumlu/Onay sutunlari yok
   bosMesaj?: string;
+  altSatir?: (s: KayitSatiri) => ReactNode; // satirin altinda acilan ek bolum (null: kapali)
 }) {
   const oturum = useOturum();
   const nav = useNavigate();
@@ -214,9 +216,10 @@ export function KayitTablosu({
             )}
             {filtreli.map((s) => {
               const iptal = !!s.iptal;
+              const alt = altSatir?.(s);
               return (
+                <Fragment key={s.anahtar}>
                 <tr
-                  key={s.anahtar}
                   ref={(el) => {
                     satirRef.current[s.anahtar] = el;
                   }}
@@ -328,6 +331,15 @@ export function KayitTablosu({
                     </div>
                   </td>
                 </tr>
+                {alt && (
+                  <tr className="bg-tas-50/60">
+                    <td colSpan={table.columns.length + (onaySutunlariYok ? 2 : 4)} className="p-0">
+                      {/* Genis tabloda yana kaydirilsa da bolum ekranin solunda kalsin */}
+                      <div className="sticky left-0 w-[min(100%,calc(100vw-22rem))] px-4 py-3">{alt}</div>
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               );
             })}
           </tbody>

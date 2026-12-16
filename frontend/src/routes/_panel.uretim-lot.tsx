@@ -23,6 +23,7 @@ import { useTanimlar } from "@/lib/tanimlar";
 import { BIRIM_TIPI, durumAdi, sayi, tarihSaat, tr } from "@/lib/sozluk";
 import { cn } from "@/lib/utils";
 import { lotHesap, vardiya, type LotSatiri } from "@/lib/lot";
+import { EtiketBasDugmesi } from "@/components/barkod/EtiketBasma";
 
 export const Route = createFileRoute("/_panel/uretim-lot")({ component: UretimLot });
 
@@ -109,6 +110,8 @@ function UretimLot() {
             const l = bul(s.anahtar)!;
             return (
               <>
+                {/* Makara etiketi: el terminalinden gelenler "basilmadi" olarak baslar (Uretim Emri ile ayni durum) */}
+                {l.topBarkod && !l.etiketKopya && <EtiketBasDugmesi barkod={l.topBarkod} d={l} />}
                 {numuneAlabilir && l.topDurum === "KESIM_BEKLIYOR" && !l.numuneBarkod && (
                   <SatirDugmesi vurgu onClick={() => setSecili({ no: l.no, islem: "numune" })}>
                     <Archive className="h-3.5 w-3.5" /> Numune al
