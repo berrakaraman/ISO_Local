@@ -118,7 +118,7 @@ router.get(
 );
 
 // ---- Kullanicilar (yalnizca ADMIN) ----
-const KULLANICI_ALANLARI = "id, kullanici_adi, ad_soyad, sicil_no, roller, aktif, son_giris, olusturma_zamani";
+const KULLANICI_ALANLARI = "id, kullanici_adi, ad_soyad, sicil_no, roller, aktif, son_giris, olusturma_zamani, kart_kodu, kart_zamani, pin_ozeti IS NOT NULL AS pin_var";
 const rolDogrula = (roller) => {
   d.dizi(roller, "Roller");
   for (const r of roller) d.secim(r, "Rol", Object.values(ROLLER));
@@ -182,8 +182,23 @@ router.patch(
       if ("adSoyad" in b) yeni.ad_soyad = d.metin(b.adSoyad, "Ad soyad", { max: 100 });
       if ("roller" in b) yeni.roller = rolDogrula(b.roller);
       if ("aktif" in b) yeni.aktif = d.bool(b.aktif);
+      if ("sicilNo" in b) {
+        const sicil = d.metin(b.sicilNo, "Sicil no", { zorunlu: false, max: 30 }) || null;
+        if (sicil !== eski.sicil_no) {
+          if (sicil && !/^[A-Za-z0-9]{1,30}$/.test(sicil)) throw hatalar.gecersiz("Sicil no yalnizca harf ve rakam olmali");
+          if (sicil && !eski.pin_ozeti && !b.pin) throw hatalar.gecersiz("Sicil no verildiyse PIN de gerekli");
+          if (!sicil && !eski.kullanici_adi) throw hatalar.gecersiz("Kullanici adi olmayan kisinin sicil no'su silinemez");
+          yeni.sicil_no = sicil;
+          // Sicil degisince eski kart gecersiz olur (kart kodu sicili icerir); yeni kart basilmali
+          if (eski.kart_kodu) {
+            yeni.kart_kodu = null;
+            yeni.kart_zamani = null;
+          }
+        }
+      }
       if (eski.id === req.ctx.kullaniciId && yeni.aktif === false) throw hatalar.engel("Kendi hesabinizi pasife alamazsiniz");
-      const degisiklikler = farklar(eski, yeni, ["ad_soyad", "roller", "aktif"]);
+      const degisiklikler = farklar(eski, yeni, ["ad_soyad", "roller", "aktif", "sicil_no"]);
+      if ("kart_kodu" in yeni) degisiklikler.push({ alan: "kart", eski: kartMaskele(eski.kart_kodu), yeni: "(sicil degisti, kart gecersiz)" });
       if (b.sifre) {
         if (String(b.sifre).length < 8) throw hatalar.gecersiz("Sifre en az 8 karakter olmali");
         yeni.sifre_ozeti = await bcrypt.hash(String(b.sifre), 10);
@@ -197,6 +212,10 @@ router.patch(
       const kolonlar = Object.keys(yeni);
       if (!kolonlar.length) throw hatalar.gecersiz("Degistirilecek alan yok");
       const set = kolonlar.map((k, i) => `${k} = $${i + 3}`).join(", ");
+      if (yeni.sicil_no) {
+        const ayni = await c.query("SELECT 1 FROM kullanici WHERE firma_id = $1 AND sicil_no = $2 AND id <> $3", [req.ctx.firmaId, yeni.sicil_no, eski.id]);
+        if (ayni.rowCount) throw hatalar.engel(`${yeni.sicil_no} sicil numarasi baska bir kisiye ait`, "ZATEN_VAR");
+      }
       const r = await bir(c, `UPDATE kullanici SET ${set} WHERE id = $1 AND firma_id = $2 RETURNING ${KULLANICI_ALANLARI}`, [
         eski.id,
         req.ctx.firmaId,
@@ -206,6 +225,70 @@ router.patch(
       return r;
     });
     res.json(guncel);
+  }),
+);
+
+// ---- Personel kartlari (yalnizca ADMIN) ----
+// Kart kodu: PR-<sicil>-<4 rastgele> (services/personelKarti.js). Kart basilinca kisi terminalde ve
+// kiosk'ta yalnizca bu kodla taninir; yenilenince eski kart o an gecersiz olur.
+async function kartVer(c, ctx, kisi, gerekce) {
+  for (let deneme = 0; deneme < 5; deneme++) {
+    const kod = kartKoduUret(kisi.sicil_no);
+    const cakisma = await c.query("SELECT 1 FROM kullanici WHERE firma_id = $1 AND kart_kodu = $2", [ctx.firmaId, kod]);
+    if (cakisma.rowCount) continue;
+    const r = await bir(c, `UPDATE kullanici SET kart_kodu = $2, kart_zamani = now() WHERE id = $1 RETURNING ${KULLANICI_ALANLARI}`, [kisi.id, kod]);
+    await izYaz(c, ctx, {
+      tablo: "kullanici",
+      kayitId: kisi.id,
+      islem: "GUNCELLEME",
+      degisiklikler: [{ alan: "kart", eski: kartMaskele(kisi.kart_kodu), yeni: kartMaskele(kod) }],
+      gerekce: gerekce || (kisi.kart_kodu ? null : "Ilk personel karti"),
+    });
+    return r;
+  }
+  throw hatalar.engel("Kart kodu uretilemedi, tekrar deneyin");
+}
+
+// POST /api/tanimlar/kullanicilar/:id/kart  { gerekce? }  -> kart yoksa olusturur, varsa YENILER (gerekce zorunlu)
+router.post(
+  "/kullanicilar/:id/kart",
+  rol(ROLLER.ADMIN),
+  sar(async (req, res) => {
+    const gerekce = d.metin(req.body?.gerekce, "Gerekce", { zorunlu: false, max: 500 });
+    const sonuc = await tx(async (c) => {
+      const k = await bir(c, "SELECT * FROM kullanici WHERE id = $1 AND firma_id = $2 FOR UPDATE", [req.params.id, req.ctx.firmaId]);
+      if (!k) throw hatalar.bulunamadi("Kullanici bulunamadi");
+      if (!k.aktif) throw hatalar.engel("Pasif kullaniciya kart verilmez", "YANLIS_DURUM");
+      if (!k.sicil_no) throw hatalar.engel("Kart icin once sicil no girin (Duzenle)", "SICIL_YOK");
+      if (k.kart_kodu && (!gerekce || gerekce.length < 3)) throw hatalar.gecersiz("Karti yenilemek icin gerekce yazin (orn. kart kayboldu)");
+      return kartVer(c, req.ctx, k, gerekce);
+    });
+    res.json(sonuc);
+  }),
+);
+
+// POST /api/tanimlar/kullanicilar/kartlar  -> karti olmayan aktif ve sicilli herkese kart olusturur;
+// basilacak liste olarak tum aktif ve sicilli kisileri doner (mevcut kartlar DEGISMEZ)
+router.post(
+  "/kullanicilar/kartlar",
+  rol(ROLLER.ADMIN),
+  sar(async (req, res) => {
+    const liste = await tx(async (c) => {
+      const kisiler = await c.query(
+        "SELECT * FROM kullanici WHERE firma_id = $1 AND aktif AND sicil_no IS NOT NULL ORDER BY ad_soyad FOR UPDATE",
+        [req.ctx.firmaId],
+      );
+      const sonuc = [];
+      for (const k of kisiler.rows) {
+        if (k.kart_kodu) {
+          sonuc.push(await bir(c, `SELECT ${KULLANICI_ALANLARI} FROM kullanici WHERE id = $1`, [k.id]));
+        } else {
+          sonuc.push(await kartVer(c, req.ctx, k, null));
+        }
+      }
+      return sonuc;
+    });
+    res.json(liste);
   }),
 );
 
@@ -398,6 +481,7 @@ router.post(
 // Terminal yazilimi yalnizca OPERATOR / DEPO / SEF / ADMIN rollerini tanir. Bizim rollerimizin
 // terminalde hangi rolu acacagi burada secilir; rol adlarimiz degisse de terminal yazilimi degismez.
 const terminal = require("../services/terminal");
+const { kartKoduUret, kartMaskele } = require("../services/personelKarti");
 const terminalKurallar = require("../services/terminal-kurallar");
 
 async function terminalDurumu(db, F) {
@@ -415,6 +499,7 @@ async function terminalDurumu(db, F) {
     terminalRolleri: terminal.TERMINAL_ROLLERI,
     eslesme: ayar.eslesme,
     pinZorunlu: ayar.pinZorunlu,
+    makineZorunlu: ayar.makineZorunlu,
     varsayilan: ayar.varsayilan,
   };
 }
@@ -435,7 +520,7 @@ router.get(
     const F = req.ctx.firmaId;
     const ayar = await terminal.ayarOku(pool, F);
     const [personel, makineler, hammadde, isEmirleri, raflar] = await Promise.all([
-      pool.query("SELECT sicil_no, ad_soyad, roller FROM kullanici WHERE firma_id = $1 AND aktif AND sicil_no IS NOT NULL ORDER BY sicil_no", [F]),
+      pool.query("SELECT sicil_no, ad_soyad, roller, kart_kodu FROM kullanici WHERE firma_id = $1 AND aktif AND sicil_no IS NOT NULL ORDER BY sicil_no", [F]),
       pool.query("SELECT kod, ad FROM makine WHERE firma_id = $1 AND aktif ORDER BY kod LIMIT 12", [F]),
       pool.query(
         `SELECT b.barkod, m.ad, b.yer FROM birim b LEFT JOIN malzeme m ON m.id = b.malzeme_id
@@ -452,7 +537,7 @@ router.get(
     ]);
     res.json({
       personel: personel.rows
-        .map((k) => ({ barkod: `PR-${k.sicil_no}`, ad: k.ad_soyad, roller: terminal.terminalRolleri(k.roller, ayar.eslesme) }))
+        .map((k) => ({ barkod: k.kart_kodu || `PR-${k.sicil_no}`, ad: k.ad_soyad, roller: terminal.terminalRolleri(k.roller, ayar.eslesme) }))
         .filter((k) => k.roller.length),
       makineler: makineler.rows.map((m) => ({ barkod: m.kod, ad: m.ad })),
       hammadde: hammadde.rows.map((b) => ({ barkod: b.barkod, ad: b.ad || "", yer: b.yer || "" })),
@@ -482,20 +567,68 @@ router.patch(
 
     await tx(async (c) => {
       const eski = await terminal.ayarOku(c, req.ctx.firmaId);
+      // Gonderilmezse eski deger korunur (eski istemciler bu alani bilmez)
+      const makineZorunlu = b.makineZorunlu === undefined ? eski.makineZorunlu : !!b.makineZorunlu;
       await c.query(
-        `INSERT INTO terminal_ayar (firma_id, rol_eslesme, pin_zorunlu, guncelleme) VALUES ($1, $2, $3, now())
-         ON CONFLICT (firma_id) DO UPDATE SET rol_eslesme = EXCLUDED.rol_eslesme, pin_zorunlu = EXCLUDED.pin_zorunlu, guncelleme = now()`,
-        [req.ctx.firmaId, eslesme, pinZorunlu],
+        `INSERT INTO terminal_ayar (firma_id, rol_eslesme, pin_zorunlu, makine_dogrulama_zorunlu, guncelleme) VALUES ($1, $2, $3, $4, now())
+         ON CONFLICT (firma_id) DO UPDATE SET rol_eslesme = EXCLUDED.rol_eslesme, pin_zorunlu = EXCLUDED.pin_zorunlu,
+                                             makine_dogrulama_zorunlu = EXCLUDED.makine_dogrulama_zorunlu, guncelleme = now()`,
+        [req.ctx.firmaId, eslesme, pinZorunlu, makineZorunlu],
       );
+      const alanlar = ["rol_eslesme", "pin_zorunlu", "makine_dogrulama_zorunlu"];
       await izYaz(c, req.ctx, {
         tablo: "terminal_ayar",
         kayitId: req.ctx.firmaId,
         islem: "GUNCELLEME",
-        degisiklikler: farklar({ rol_eslesme: eski.eslesme, pin_zorunlu: eski.pinZorunlu }, { rol_eslesme: eslesme, pin_zorunlu: pinZorunlu }, ["rol_eslesme", "pin_zorunlu"]),
+        degisiklikler: farklar(
+          { rol_eslesme: eski.eslesme, pin_zorunlu: eski.pinZorunlu, makine_dogrulama_zorunlu: eski.makineZorunlu },
+          { rol_eslesme: eslesme, pin_zorunlu: pinZorunlu, makine_dogrulama_zorunlu: makineZorunlu },
+          alanlar,
+        ),
         gerekce,
       });
     });
     res.json(await terminalDurumu(pool, req.ctx.firmaId));
+  }),
+);
+
+// GET /api/tanimlar/terminal/sorunlar?tumu=1 -> baglanti yokken okutulup sonradan gelen ve kurala uymayan okutmalar
+// (kayit yazilmadi). Varsayilan: gorulmemisler; tumu=1 ile son 200 kayit.
+router.get(
+  "/terminal/sorunlar",
+  rol(ROLLER.ADMIN, ROLLER.SEF),
+  sar(async (req, res) => {
+    const tumu = String(req.query.tumu || "") === "1";
+    const r = await pool.query(
+      `SELECT s.id, s.olay_zamani, s.kayit_zamani, s.is_emri_no, s.barkod, s.baslik, s.satirlar, s.goruldu, s.gorulme_zamani,
+              c.ad AS cihaz, k.ad_soyad AS personel, g.ad_soyad AS goren
+         FROM terminal_sorun s
+         LEFT JOIN terminal_cihaz c ON c.id = s.cihaz_id
+         LEFT JOIN kullanici k ON k.id = s.kullanici_id
+         LEFT JOIN kullanici g ON g.id = s.goren
+        WHERE s.firma_id = $1 AND ($2 OR NOT s.goruldu)
+        ORDER BY s.kayit_zamani DESC LIMIT 200`,
+      [req.ctx.firmaId, tumu],
+    );
+    const sayi = await pool.query("SELECT count(*)::int AS n FROM terminal_sorun WHERE firma_id = $1 AND NOT goruldu", [req.ctx.firmaId]);
+    res.json({ gorulmemis: sayi.rows[0].n, kayitlar: r.rows });
+  }),
+);
+
+// POST /api/tanimlar/terminal/sorunlar/:id/goruldu -> sef inceledi (kayit silinmez)
+router.post(
+  "/terminal/sorunlar/:id/goruldu",
+  rol(ROLLER.ADMIN, ROLLER.SEF),
+  sar(async (req, res) => {
+    const id = String(req.params.id);
+    if (!/^[0-9a-f-]{36}$/i.test(id)) throw hatalar.bulunamadi("Kayit bulunamadi");
+    const r = await pool.query(
+      `UPDATE terminal_sorun SET goruldu = true, goren = $3, gorulme_zamani = now()
+        WHERE id = $1 AND firma_id = $2 AND NOT goruldu RETURNING id`,
+      [id, req.ctx.firmaId, req.ctx.kullaniciId],
+    );
+    if (!r.rowCount) throw hatalar.bulunamadi("Kayit bulunamadi ya da zaten goruldu");
+    res.json({ id, goruldu: true });
   }),
 );
 

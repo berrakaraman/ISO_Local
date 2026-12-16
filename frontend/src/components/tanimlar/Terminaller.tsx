@@ -1,9 +1,10 @@
-// Tanimlar -> Terminaller (yalnizca yonetici): el terminali cihazlari, anahtarlari, rol eslesmesi ve PIN ayari.
+// Tanimlar -> Terminaller (yalnizca yonetici): el terminali cihazlari, anahtarlari, rol eslesmesi, PIN ve
+// makine dogrulama ayari, baglanti yokken okutulup reddedilen ("sorunlu") okutmalar.
 // Terminal yazilimi yalnizca dort rol tanir (OPERATOR, DEPO, SEF, ADMIN). Bizim rollerimizin terminalde
 // hangisini acacagi burada secilir; rol adlarimiz degisse de terminale dokunmak gerekmez.
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, Check, Copy, Loader2, Plus, ScanBarcode, Smartphone } from "lucide-react";
+import { AlertTriangle, Ban, Check, CheckCheck, Copy, Loader2, Plus, ScanBarcode, Smartphone } from "lucide-react";
 import { toast } from "sonner";
 import { Barkod128 } from "@/components/barkod/Etiket";
 import { Alan, Bolum, PencereBasligi, girdi } from "@/components/iso/FormParcalari";
@@ -32,7 +33,22 @@ type Durum = {
   terminalRolleri: string[];
   eslesme: Record<string, string[]>;
   pinZorunlu: boolean;
+  makineZorunlu: boolean;
   varsayilan: boolean;
+};
+type Sorun = {
+  id: string;
+  olayZamani: string | null;
+  kayitZamani: string;
+  isEmriNo: string | null;
+  barkod: string | null;
+  baslik: string;
+  satirlar: string[];
+  goruldu: boolean;
+  gorulmeZamani: string | null;
+  cihaz: string | null;
+  personel: string | null;
+  goren: string | null;
 };
 
 const TERMINAL_ROL_ADI: Record<string, string> = {
@@ -44,14 +60,21 @@ const TERMINAL_ROL_ADI: Record<string, string> = {
 
 const cevrimici = (s: string | null) => !!s && Date.now() - new Date(s).getTime() < 3 * 60 * 1000;
 
-export function Terminaller() {
+export function Terminaller({ yonetici = true }: { yonetici?: boolean }) {
+  // Uretim sefi: yalnizca sorunlu okutmalar (cihaz anahtarlari ve yetkiler yoneticide)
+  if (!yonetici) return <Sorunlar />;
+  return <TerminalYonetimi />;
+}
+
+function TerminalYonetimi() {
   const durum = useQuery({ queryKey: ["tanimlar", "terminal"], queryFn: () => api<Durum>("/tanimlar/terminal"), refetchInterval: 30_000 });
   if (durum.isLoading) return <Loader2 className="mx-auto my-8 h-5 w-5 animate-spin text-tas-400" />;
   if (durum.isError || !durum.data) return <p className="text-sm text-unity">{hataMesaji(durum.error, "Terminal bilgileri yüklenemedi.")}</p>;
   return (
     <div className="space-y-6">
       <Cihazlar cihazlar={durum.data.cihazlar} />
-      <Yetkiler d={durum.data} key={JSON.stringify([durum.data.eslesme, durum.data.pinZorunlu])} />
+      <Sorunlar />
+      <Yetkiler d={durum.data} key={JSON.stringify([durum.data.eslesme, durum.data.pinZorunlu, durum.data.makineZorunlu])} />
     </div>
   );
 }
@@ -269,12 +292,15 @@ function Yetkiler({ d }: { d: Durum }) {
   const qc = useQueryClient();
   const [eslesme, setEslesme] = useState<Record<string, string[]>>(() => Object.fromEntries(d.roller.map((r) => [r, d.eslesme[r] || []])));
   const [pin, setPin] = useState(d.pinZorunlu);
+  const [makine, setMakine] = useState(d.makineZorunlu);
   const [gerekce, setGerekce] = useState("");
-  const degisti = JSON.stringify(eslesme) !== JSON.stringify(Object.fromEntries(d.roller.map((r) => [r, d.eslesme[r] || []]))) || pin !== d.pinZorunlu;
+  const degisti =
+    JSON.stringify(eslesme) !== JSON.stringify(Object.fromEntries(d.roller.map((r) => [r, d.eslesme[r] || []]))) || pin !== d.pinZorunlu || makine !== d.makineZorunlu;
   const kaydet = useMutation({
-    mutationFn: () => api("/tanimlar/terminal/ayar", { yontem: "PATCH", govde: { eslesme, pinZorunlu: pin, gerekce: gerekce.trim() || undefined } }),
+    mutationFn: () =>
+      api("/tanimlar/terminal/ayar", { yontem: "PATCH", govde: { eslesme, pinZorunlu: pin, makineZorunlu: makine, gerekce: gerekce.trim() || undefined } }),
     onSuccess: () => {
-      toast.success("Terminal yetkileri kaydedildi. Terminaller bir sonraki girişte yeni yetkileri alır.");
+      toast.success("Terminal ayarları kaydedildi. Yetkiler bir sonraki girişte, makine kuralı hemen geçerli olur.");
       setGerekce("");
       qc.invalidateQueries({ queryKey: ["tanimlar", "terminal"] });
     },
@@ -288,7 +314,7 @@ function Yetkiler({ d }: { d: Durum }) {
 
   return (
     <Bolum
-      baslik="Terminal yetkileri"
+      baslik="Terminal yetkileri ve ayarlar"
       sag={d.varsayilan ? <span className="text-xs text-tas-400">Henüz kaydedilmedi, varsayılan eşleşme kullanılıyor</span> : undefined}
     >
       <p className="mb-3 text-xs text-tas-500">
@@ -330,6 +356,16 @@ function Yetkiler({ d }: { d: Durum }) {
           </span>
         </span>
       </label>
+      <label className="mt-3 flex items-start gap-2 text-sm">
+        <input type="checkbox" className="mt-0.5" checked={makine} onChange={(e) => setMakine(e.target.checked)} />
+        <span>
+          Terminalden başlatmadan önce makine etiketi okutulsun
+          <span className="block text-[11px] text-tas-400">
+            Açıkken operatör işi başlatmadan önce makinenin etiketini okutur; yanlış makine okutulursa terminal uyarır. Web ekranından başlatma
+            bu ayardan etkilenmez.
+          </span>
+        </span>
+      </label>
       <div className="mt-4 flex flex-wrap items-end gap-3">
         <div className="min-w-[240px] flex-1">
           <Alan etiket="Değişiklik gerekçesi (isteğe bağlı)">
@@ -337,9 +373,110 @@ function Yetkiler({ d }: { d: Durum }) {
           </Alan>
         </div>
         <Button onClick={() => kaydet.mutate()} disabled={!degisti || kaydet.isPending} className="bg-unity font-semibold hover:bg-unity-koyu">
-          {kaydet.isPending && <Loader2 className="h-4 w-4 animate-spin" />} Yetkileri kaydet
+          {kaydet.isPending && <Loader2 className="h-4 w-4 animate-spin" />} Kaydet
         </Button>
       </div>
+    </Bolum>
+  );
+}
+
+// Baglanti yokken okutulup sonradan gelen ve kurala uymayan okutmalar: kayit YAZILMADI, sef bakip gerekeni yapar.
+function Sorunlar() {
+  const qc = useQueryClient();
+  const [tumu, setTumu] = useState(false);
+  const q = useQuery({
+    queryKey: ["tanimlar", "terminal", "sorunlar", tumu],
+    queryFn: () => api<{ gorulmemis: number; kayitlar: Sorun[] }>(`/tanimlar/terminal/sorunlar${tumu ? "?tumu=1" : ""}`),
+    refetchInterval: 60_000,
+  });
+  const gor = useMutation({
+    mutationFn: (id: string) => api(`/tanimlar/terminal/sorunlar/${id}/goruldu`, { govde: {} }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["tanimlar", "terminal", "sorunlar"] }),
+    onError: (e) => toast.error(hataMesaji(e, "İşaretlenemedi.")),
+  });
+  const kayitlar = q.data?.kayitlar || [];
+  const sayi = q.data?.gorulmemis || 0;
+  return (
+    <Bolum
+      baslik="Sorunlu okutmalar"
+      sag={
+        <button onClick={() => setTumu((x) => !x)} className="text-xs font-semibold text-tas-500 hover:text-unity">
+          {tumu ? "Yalnızca görülmemişler" : "Görülenleri de göster"}
+        </button>
+      }
+    >
+      <p className="mb-3 text-xs text-tas-500">
+        Terminal bağlantı yokken okutulan kayıtları saklar, bağlantı gelince gönderir. Sunucu kuralları o an yeniden kontrol eder; kurala uymayan
+        okutma <b>kaydedilmez</b> ve buraya düşer (örneğin kalite onayı olmayan bobin). Kontrol edip gerekeni yaptıktan sonra "Gördüm" deyin.
+      </p>
+      {q.isLoading ? (
+        <Loader2 className="mx-auto my-4 h-5 w-5 animate-spin text-tas-400" />
+      ) : kayitlar.length === 0 ? (
+        <p className="flex items-center gap-2 rounded-lg bg-uygun-acik px-3 py-2.5 text-sm text-uygun">
+          <CheckCheck className="h-4 w-4" /> {tumu ? "Hiç sorunlu okutma olmadı." : "Bakılmayı bekleyen sorunlu okutma yok."}
+        </p>
+      ) : (
+        <div className="overflow-x-auto rounded-lg border border-tas-200">
+          {!tumu && sayi > 0 && (
+            <div className="flex items-center gap-2 border-b border-tas-200 bg-unity-acik px-4 py-2 text-xs font-semibold text-unity">
+              <AlertTriangle className="h-3.5 w-3.5" /> {sayi} okutma bakılmayı bekliyor
+            </div>
+          )}
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-tas-200 bg-tas-50 text-left text-[11px] font-bold uppercase tracking-wider text-tas-500">
+                <th className="px-4 py-2.5">Okutulduğu an</th>
+                <th className="px-4 py-2.5">İş emri / barkod</th>
+                <th className="px-4 py-2.5">Sonuç</th>
+                <th className="px-4 py-2.5">Kim / cihaz</th>
+                <th className="px-4 py-2.5 text-right">İşlem</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-tas-100">
+              {kayitlar.map((s) => (
+                <tr key={s.id} className={cn("align-top", s.goruldu && "text-tas-400")}>
+                  <td className="whitespace-nowrap px-4 py-2.5 text-xs">
+                    {tarihSaat(s.olayZamani || s.kayitZamani)}
+                    <div className="text-[11px] text-tas-400">Geldi: {tarihSaat(s.kayitZamani)}</div>
+                  </td>
+                  <td className="px-4 py-2.5 font-mono text-xs">
+                    {s.isEmriNo || "—"}
+                    <div className="text-[11px] text-tas-500">{s.barkod || ""}</div>
+                  </td>
+                  <td className="px-4 py-2.5 text-xs">
+                    <div className="font-semibold text-unity">{s.baslik}</div>
+                    {(s.satirlar || []).map((x, i) => (
+                      <div key={i} className="text-[11px] text-tas-500">
+                        {x}
+                      </div>
+                    ))}
+                  </td>
+                  <td className="px-4 py-2.5 text-xs">
+                    {s.personel ? tr(s.personel) : "—"}
+                    <div className="font-mono text-[11px] text-tas-400">{s.cihaz || ""}</div>
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2 text-right">
+                    {s.goruldu ? (
+                      <span className="text-[11px]">
+                        Görüldü{s.goren ? ` · ${tr(s.goren)}` : ""}
+                        <div>{tarihSaat(s.gorulmeZamani)}</div>
+                      </span>
+                    ) : (
+                      <button
+                        onClick={() => gor.mutate(s.id)}
+                        disabled={gor.isPending}
+                        className="inline-flex h-8 items-center gap-1 rounded-md border border-tas-200 px-2.5 text-xs font-semibold text-tas-600 hover:border-unity hover:text-unity"
+                      >
+                        <Check className="h-3.5 w-3.5" /> Gördüm
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </Bolum>
   );
 }

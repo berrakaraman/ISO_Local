@@ -68,13 +68,14 @@ function suAnkiVardiya(vardiyalar, simdi = new Date(), saatDilimi = "Europe/Ista
 }
 
 async function ayarOku(db, firmaId) {
-  const r = await db.query("SELECT rol_eslesme, pin_zorunlu FROM terminal_ayar WHERE firma_id = $1", [firmaId]);
+  const r = await db.query("SELECT rol_eslesme, pin_zorunlu, makine_dogrulama_zorunlu FROM terminal_ayar WHERE firma_id = $1", [firmaId]);
   const a = r.rows[0];
   const kaynak = a && a.rol_eslesme && Object.keys(a.rol_eslesme).length ? a.rol_eslesme : VARSAYILAN_ESLESME;
   // Her zaman ayni sira: once bizim rol listemiz, sonra (varsa) eski kayitlardan kalan roller
   const eslesme = {};
   for (const r of [...Object.values(ROLLER), ...Object.keys(kaynak)]) if (!(r in eslesme)) eslesme[r] = kaynak[r] || [];
-  return { eslesme, pinZorunlu: !!a?.pin_zorunlu, varsayilan: !a };
+  // Makine dogrulama: ayar kaydi yoksa varsayilan ACIK (Tanimlar -> Terminaller'den kapatilabilir)
+  return { eslesme, pinZorunlu: !!a?.pin_zorunlu, makineZorunlu: a ? a.makine_dogrulama_zorunlu !== false : true, varsayilan: !a };
 }
 
 module.exports = {

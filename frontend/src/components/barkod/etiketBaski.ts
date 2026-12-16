@@ -126,6 +126,10 @@ html, body { margin: 0; padding: 0; background: #fff; }
 // Etiketi gorunmeyen bir cerceveye yazar ve yazdirma penceresini acar.
 // Ana sayfanin stilleri (menu, renkler) baskiya karismaz.
 export function etiketiYazdir(tip: BaskiTipi, e: EtiketIcerik) {
+  sayfayiYazdir(etiketSayfasi(tip, e));
+}
+
+function sayfayiYazdir(html: string) {
   const cerceve = document.createElement("iframe");
   cerceve.setAttribute("aria-hidden", "true");
   Object.assign(cerceve.style, { position: "fixed", right: "0", bottom: "0", width: "0", height: "0", border: "0", visibility: "hidden" });
@@ -138,7 +142,7 @@ export function etiketiYazdir(tip: BaskiTipi, e: EtiketIcerik) {
     throw new Error("Yazdırma sayfası açılamadı");
   }
   belge.open();
-  belge.write(etiketSayfasi(tip, e));
+  belge.write(html);
   belge.close();
 
   let kaldirildi = false;
@@ -153,4 +157,39 @@ export function etiketiYazdir(tip: BaskiTipi, e: EtiketIcerik) {
     pencere.print();
     setTimeout(kaldir, 60_000); // afterprint gelmezse (bazi tarayicilar) bir dakika sonra temizle
   }, 200);
+}
+
+// ---- Personel karti (100 x 50 mm, ayni rulo) ----
+// Ust: "PERSONEL KARTI" ve firma; orta: ad soyad, sicil ve yetkiler; alt: Code 128 (kart kodu) ve kod yazisi.
+// Birden fazla kart tek baski isinde, her biri ayri etikete basilir.
+export type PersonelKarti = { kod: string; adSoyad: string; sicilNo: string; yetkiler: string; firma?: string };
+
+function personelKarti(k: PersonelKarti): string {
+  const kenar = 4;
+  const b = barkodSvg(k.kod, 17, GENISLIK - 2 * kenar, 4);
+  return (
+    kutu(kenar, 3, "PERSONEL KARTI", "font-size:2.6mm;font-weight:700;letter-spacing:0.6mm;") +
+    (k.firma ? kutu(GENISLIK / 2, 3, kac(k.firma), `width:${mm(GENISLIK / 2 - kenar)};text-align:right;font-size:2.6mm;` + TEK_SATIR) : "") +
+    kutu(kenar, 7.5, kac(k.adSoyad), `width:${mm(GENISLIK - 2 * kenar)};font-size:6.2mm;line-height:7.5mm;font-weight:700;` + TEK_SATIR) +
+    kutu(kenar, 15.5, kac(`Sicil ${k.sicilNo}${k.yetkiler ? ` · ${k.yetkiler}` : ""}`), `width:${mm(GENISLIK - 2 * kenar)};font-size:3.2mm;` + TEK_SATIR) +
+    kutu((GENISLIK - b.genislik) / 2, 21.5, b.svg) +
+    kutu(0, 39.5, kac(k.kod), `width:${mm(GENISLIK)};text-align:center;font-size:4.2mm;font-weight:700;letter-spacing:0.4mm;font-family:'Courier New',monospace`)
+  );
+}
+
+export function personelKartlariSayfasi(kartlar: PersonelKarti[]): string {
+  const govde = kartlar.map((k) => `<div class="etiket">${personelKarti(k)}</div>`).join("");
+  return `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Personel kartları</title><style>
+@page { size: ${GENISLIK}mm ${YUKSEKLIK}mm; margin: 0; }
+html, body { margin: 0; padding: 0; background: #fff; }
+.etiket { position: relative; width: ${GENISLIK}mm; height: ${YUKSEKLIK - 0.2}mm; overflow: hidden; color: #000;
+  font-family: Arial, Helvetica, sans-serif; break-after: page; page-break-after: always;
+  -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.etiket:last-child { break-after: auto; page-break-after: auto; }
+</style></head><body>${govde}</body></html>`;
+}
+
+export function personelKartlariniYazdir(kartlar: PersonelKarti[]) {
+  if (!kartlar.length) throw new Error("Basılacak kart yok");
+  sayfayiYazdir(personelKartlariSayfasi(kartlar));
 }

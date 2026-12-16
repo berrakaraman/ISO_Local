@@ -6,7 +6,7 @@ const env = require("../config/env");
 const { pool } = require("../config/db");
 const { sar, hatalar } = require("../lib/hata");
 const { metin } = require("../lib/dogrula");
-const { kartSicil } = require("../services/terminal");
+const { kartlaKullaniciBul } = require("../services/personelKarti");
 const { oturum } = require("../middleware/auth");
 
 const router = express.Router();
@@ -83,16 +83,17 @@ router.post(
 router.post(
   "/kiosk",
   sar(async (req, res) => {
-    let sicil = req.body.sicilNo ? String(req.body.sicilNo).trim() : null;
-    // Kart onegi koda bagli degil: PR-1215, S-1215 ya da 1215 -> 1215 (terminal ile ayni kural)
-    if (!sicil && req.body.kart) sicil = kartSicil(req.body.kart);
-    sicil = metin(sicil, "Personel karti / sicil no", { max: 30 });
+    const sicilYazilan = req.body.sicilNo ? String(req.body.sicilNo).trim() : null;
+    const kart = !sicilYazilan && req.body.kart ? String(req.body.kart) : null;
+    const kimlik = metin(sicilYazilan || kart, "Personel karti / sicil no", { max: 60 });
     const pin = metin(req.body.pin, "PIN", { max: 12 });
     const firmaKodu = metin(req.body.firmaKodu, "Firma kodu", { zorunlu: false, max: 40 });
-    const anahtar = `${req.ip}:kiosk:${sicil}`;
+    const anahtar = `${req.ip}:kiosk:${kimlik.toUpperCase()}`;
     denemeKontrol(anahtar);
 
-    const k = await kullaniciBul("sicil_no", sicil, firmaKodu);
+    // Kart okutulduysa terminal ile ayni kural (kart kodu; karti basilmamis kiside sicil no).
+    // Sicil numarasi elle yazildiysa PIN zaten soruldugu icin sicil ile aranir.
+    const k = kart ? await kartlaKullaniciBul(pool, kart, { firmaKodu }) : await kullaniciBul("sicil_no", kimlik, firmaKodu);
     const dogru = k && k.pin_ozeti && (await bcrypt.compare(pin, k.pin_ozeti));
     if (!dogru) {
       denemeHatali(anahtar);

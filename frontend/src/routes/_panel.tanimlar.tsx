@@ -6,7 +6,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, KeyRound, Loader2, Lock, Pencil, Plus, RotateCcw, Search } from "lucide-react";
+import { Ban, IdCard, KeyRound, Loader2, Lock, Pencil, Plus, Printer, RefreshCw, RotateCcw, Search } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/iso/PageHeader";
 import { Alan, Bolum, PencereBasligi, girdi } from "@/components/iso/FormParcalari";
@@ -19,6 +19,7 @@ import { ROL_ADLARI, rolVar, useOturum, type Rol } from "@/lib/oturum";
 import { OLCUM_KURALI, OLCUMU_YAPAN, sayi, tarihSaat, tr } from "@/lib/sozluk";
 import { cn } from "@/lib/utils";
 import { Terminaller } from "@/components/tanimlar/Terminaller";
+import { personelKartlariniYazdir, type PersonelKarti } from "@/components/barkod/etiketBaski";
 
 export const Route = createFileRoute("/_panel/tanimlar")({ component: TanimlarSayfasi });
 
@@ -112,11 +113,14 @@ type Satir = Record<string, any> & { id: string; aktif?: boolean };
 function TanimlarSayfasi() {
   const oturum = useOturum();
   const yonetici = rolVar(oturum, "ADMIN");
+  const sef = rolVar(oturum, "SEF");
   const [secili, setSecili] = useState("makine-cinsleri");
 
   const sekmeler = [
     ...TURLER.map((t) => ({ id: t.id, ad: t.ad })),
     ...(yonetici ? [{ id: "kullanicilar", ad: "Kullanıcılar" }, { id: "terminaller", ad: "Terminaller" }, { id: "firma", ad: "Firma ayarları" }] : []),
+    // Uretim sefi terminal sekmesinde yalnizca "Sorunlu okutmalar"i gorur
+    ...(!yonetici && sef ? [{ id: "terminaller", ad: "Terminal okutmaları" }] : []),
   ];
 
   return (
@@ -151,7 +155,7 @@ function TanimlarSayfasi() {
           {secili === "kullanicilar" ? (
             <Kullanicilar />
           ) : secili === "terminaller" ? (
-            <Terminaller />
+            <Terminaller yonetici={yonetici} />
           ) : secili === "firma" ? (
             <FirmaAyarlari />
           ) : (
@@ -465,7 +469,18 @@ function PasifPenceresi({ baslik, aktifEt, yol, kapat }: { baslik: string; aktif
 // ---------------------------------------------------------------------------------
 // Kullanicilar (yalnizca yonetici): ekle, rol degistir, sifre sifirla, pasife al
 // ---------------------------------------------------------------------------------
-type Kullanici = { id: string; kullaniciAdi: string | null; adSoyad: string; sicilNo: string | null; roller: Rol[]; aktif: boolean; sonGiris: string | null };
+type Kullanici = {
+  id: string;
+  kullaniciAdi: string | null;
+  adSoyad: string;
+  sicilNo: string | null;
+  roller: Rol[];
+  aktif: boolean;
+  sonGiris: string | null;
+  kartKodu: string | null;
+  kartZamani: string | null;
+  pinVar: boolean;
+};
 const ROLLER: Rol[] = ["ADMIN", "YONETIM", "KALITE", "SEF", "DEPO", "OPERATOR", "DENETCI"];
 
 function Kullanicilar() {
@@ -473,24 +488,67 @@ function Kullanicilar() {
   const liste = useQuery({ queryKey: ["tanimlar", "kullanicilar"], queryFn: () => api<Kullanici[]>("/tanimlar/kullanicilar") });
   const [duzenle, setDuzenle] = useState<Kullanici | "yeni" | null>(null);
   const [pasif, setPasif] = useState<Kullanici | null>(null);
+  const [yenile, setYenile] = useState<Kullanici | null>(null);
+  const qc = useQueryClient();
   const satirlar = [...(liste.data || [])].sort((a, b) => Number(b.aktif) - Number(a.aktif));
+  const firma = oturum?.kullanici.firma?.unvan;
+  const kartlar = (ks: Kullanici[]): PersonelKarti[] =>
+    ks
+      .filter((k) => k.kartKodu && k.sicilNo)
+      .map((k) => ({ kod: k.kartKodu!, adSoyad: tr(k.adSoyad), sicilNo: k.sicilNo!, yetkiler: k.roller.map((r) => ROL_ADLARI[r] || r).join(", "), firma }));
+  const bas = (ks: Kullanici[]) => {
+    try {
+      personelKartlariniYazdir(kartlar(ks));
+    } catch (e) {
+      toast.error(hataMesaji(e, "Yazdırılamadı."));
+    }
+  };
+  // Tek kisi: kart yoksa once olusturulur, sonra basilir
+  const kartBas = useMutation({
+    mutationFn: async (k: Kullanici) => (k.kartKodu ? k : await api<Kullanici>(`/tanimlar/kullanicilar/${k.id}/kart`, { govde: {} })),
+    onSuccess: (k) => {
+      qc.invalidateQueries({ queryKey: ["tanimlar", "kullanicilar"] });
+      bas([k]);
+    },
+    onError: (e) => toast.error(hataMesaji(e, "Kart oluşturulamadı.")),
+  });
+  // Toplu: karti olmayanlara kart olusturulur (mevcut kartlar degismez), aktif ve sicilli herkes basilir
+  const tumKartlar = useMutation({
+    mutationFn: () => api<Kullanici[]>("/tanimlar/kullanicilar/kartlar", { govde: {} }),
+    onSuccess: (ks) => {
+      qc.invalidateQueries({ queryKey: ["tanimlar", "kullanicilar"] });
+      if (!ks.length) return toast.error("Sicil numarası olan aktif kullanıcı yok.");
+      toast.success(`${ks.length} kart yazdırmaya hazır. Her kart ayrı etikete basılır.`);
+      bas(ks);
+    },
+    onError: (e) => toast.error(hataMesaji(e, "Kartlar hazırlanamadı.")),
+  });
 
   return (
     <div className="overflow-hidden rounded-xl border border-tas-200 bg-white">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-tas-200 p-4">
         <div>
           <h2 className="font-display text-2xl font-bold italic text-murekkep">Kullanıcılar</h2>
-          <p className="text-xs text-tas-400">Herkes kullanıcı adı ve şifresiyle girer. İşten ayrılan kişi pasife alınır; geçmiş kayıtlarda adı kalır.</p>
+          <p className="text-xs text-tas-400">
+            Web'e kullanıcı adı ve şifreyle, terminale personel kartıyla girilir. İşten ayrılan kişi pasife alınır; geçmiş kayıtlarda adı kalır.
+          </p>
         </div>
-        <Button onClick={() => setDuzenle("yeni")} className="h-10 gap-2 bg-unity font-semibold hover:bg-unity-koyu">
-          <Plus className="h-4 w-4" /> Yeni kullanıcı
-        </Button>
+        <div className="flex gap-2">
+          <Button variant="outline" onClick={() => tumKartlar.mutate()} disabled={tumKartlar.isPending} className="h-10 gap-2 font-semibold">
+            {tumKartlar.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />} Tüm kartları bas
+          </Button>
+          <Button onClick={() => setDuzenle("yeni")} className="h-10 gap-2 bg-unity font-semibold hover:bg-unity-koyu">
+            <Plus className="h-4 w-4" /> Yeni kullanıcı
+          </Button>
+        </div>
       </div>
+      <div className="overflow-x-auto">
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-tas-200 bg-tas-50 text-left text-[11px] font-bold uppercase tracking-wider text-tas-500">
             <th className="px-4 py-3">Ad soyad</th>
             <th className="px-4 py-3">Kullanıcı adı</th>
+            <th className="px-4 py-3">Sicil / personel kartı</th>
             <th className="px-4 py-3">Yetkiler</th>
             <th className="px-4 py-3">Son giriş</th>
             <th className="px-4 py-3">Durum</th>
@@ -502,6 +560,22 @@ function Kullanicilar() {
             <tr key={k.id} className={cn("hover:bg-tas-50", !k.aktif && "text-tas-400")}>
               <td className={cn("px-4 py-3 font-semibold", k.aktif ? "text-murekkep" : "line-through")}>{tr(k.adSoyad)}</td>
               <td className="px-4 py-3 font-mono text-xs">{k.kullaniciAdi || "—"}</td>
+              <td className="px-4 py-3 text-xs">
+                {!k.sicilNo ? (
+                  <span className="text-tas-400">Sicil yok</span>
+                ) : (
+                  <>
+                    <div className="font-mono text-murekkep">{k.sicilNo}</div>
+                    {k.kartKodu ? (
+                      <div className="whitespace-nowrap font-mono text-[11px] text-uygun" title={`Kart: ${tarihSaat(k.kartZamani)}`}>
+                        {k.kartKodu}
+                      </div>
+                    ) : (
+                      <div className="whitespace-nowrap text-[11px] text-tas-400">Kart basılmadı</div>
+                    )}
+                  </>
+                )}
+              </td>
               <td className="px-4 py-3">
                 <div className="flex flex-wrap gap-1">
                   {k.roller.map((r) => (
@@ -520,7 +594,26 @@ function Kullanicilar() {
                 )}
               </td>
               <td className="px-4 py-2">
-                <div className="flex justify-end gap-1.5">
+                <div className="flex justify-end gap-1.5 whitespace-nowrap">
+                  {k.aktif && k.sicilNo && (
+                    <button
+                      onClick={() => kartBas.mutate(k)}
+                      disabled={kartBas.isPending}
+                      title={k.kartKodu ? "Personel kartını yeniden bas (kart kodu değişmez)" : "Kart oluştur ve bas"}
+                      className="flex h-8 items-center gap-1 rounded-md border border-tas-200 px-2.5 text-xs font-semibold text-tas-600 hover:border-unity hover:text-unity"
+                    >
+                      <IdCard className="h-3.5 w-3.5" /> Kart bas
+                    </button>
+                  )}
+                  {k.aktif && k.kartKodu && (
+                    <button
+                      onClick={() => setYenile(k)}
+                      title="Kart kayboldu / çalındı: yeni kod ver, eski kart geçersiz olsun"
+                      className="flex h-8 items-center gap-1 rounded-md px-2 text-xs font-semibold text-tas-500 hover:bg-unity-acik hover:text-unity"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" /> Yenile
+                    </button>
+                  )}
                   {k.aktif && (
                     <button onClick={() => setDuzenle(k)} className="flex h-8 items-center gap-1 rounded-md border border-tas-200 px-2.5 text-xs font-semibold text-tas-600 hover:border-unity hover:text-unity">
                       <Pencil className="h-3.5 w-3.5" /> Düzenle
@@ -544,9 +637,51 @@ function Kullanicilar() {
           ))}
         </tbody>
       </table>
+      </div>
       {duzenle && <KullaniciPenceresi k={duzenle === "yeni" ? null : duzenle} kapat={() => setDuzenle(null)} />}
       {pasif && <PasifPenceresi baslik={pasif.adSoyad} aktifEt={!pasif.aktif} yol={`/tanimlar/kullanicilar/${pasif.id}`} kapat={() => setPasif(null)} />}
+      {yenile && <KartYenilePenceresi k={yenile} kapat={() => setYenile(null)} bas={(k) => bas([k])} />}
     </div>
+  );
+}
+
+// Kart kayboldu / calindi: yeni kod verilir, eski kart o an gecersiz olur, yeni kart basilir
+function KartYenilePenceresi({ k, kapat, bas }: { k: Kullanici; kapat: () => void; bas: (k: Kullanici) => void }) {
+  const qc = useQueryClient();
+  const [gerekce, setGerekce] = useState("");
+  const m = useMutation({
+    mutationFn: () => api<Kullanici>(`/tanimlar/kullanicilar/${k.id}/kart`, { govde: { gerekce: gerekce.trim() } }),
+    onSuccess: (yeni) => {
+      toast.success(`Yeni kart: ${yeni.kartKodu}. Eski kart artık geçersiz.`);
+      qc.invalidateQueries({ queryKey: ["tanimlar", "kullanicilar"] });
+      kapat();
+      bas(yeni);
+    },
+    onError: (e) => toast.error(hataMesaji(e, "Kart yenilenemedi.")),
+  });
+  return (
+    <Dialog open onOpenChange={(o) => !o && kapat()}>
+      <DialogContent className="max-w-md p-0">
+        <PencereBasligi ust="Tanımlar · Kullanıcılar" baslik={`${tr(k.adSoyad)} · kartı yenile`} />
+        <div className="space-y-4 px-6 pb-6">
+          <p className="text-sm text-tas-600">
+            <span className="font-mono">{k.kartKodu}</span> kodlu kart <b>o an geçersiz</b> olur; el terminalinde artık tanınmaz. Yeni kart kodu
+            üretilir ve yazdırma penceresi açılır.
+          </p>
+          <Alan etiket="Gerekçe" ipucu="Örnek: kart kayboldu, kart yıprandı">
+            <input className={girdi} value={gerekce} onChange={(e) => setGerekce(e.target.value)} autoFocus />
+          </Alan>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={kapat}>
+              Vazgeç
+            </Button>
+            <Button onClick={() => m.mutate()} disabled={gerekce.trim().length < 3 || m.isPending} className="bg-unity hover:bg-unity-koyu">
+              {m.isPending && <Loader2 className="h-4 w-4 animate-spin" />} Yenile ve bas
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -555,12 +690,27 @@ function KullaniciPenceresi({ k, kapat }: { k: Kullanici | null; kapat: () => vo
   const [adSoyad, setAdSoyad] = useState(k?.adSoyad || "");
   const [kullaniciAdi, setKullaniciAdi] = useState(k?.kullaniciAdi || "");
   const [sifre, setSifre] = useState("");
+  const [sicilNo, setSicilNo] = useState(k?.sicilNo || "");
+  const [pin, setPin] = useState("");
   const [roller, setRoller] = useState<Rol[]>(k?.roller || []);
+  const sicilDegisti = sicilNo.trim() !== (k?.sicilNo || "");
   const m = useMutation({
     mutationFn: () =>
       k
-        ? api(`/tanimlar/kullanicilar/${k.id}`, { yontem: "PATCH", govde: { adSoyad: adSoyad.trim(), roller, ...(sifre ? { sifre } : {}) } })
-        : api("/tanimlar/kullanicilar", { govde: { adSoyad: adSoyad.trim(), kullaniciAdi: kullaniciAdi.trim().toLowerCase(), sifre, roller } }),
+        ? api(`/tanimlar/kullanicilar/${k.id}`, {
+            yontem: "PATCH",
+            govde: { adSoyad: adSoyad.trim(), roller, ...(sifre ? { sifre } : {}), ...(sicilDegisti ? { sicilNo: sicilNo.trim() } : {}), ...(pin ? { pin } : {}) },
+          })
+        : api("/tanimlar/kullanicilar", {
+            govde: {
+              adSoyad: adSoyad.trim(),
+              kullaniciAdi: kullaniciAdi.trim().toLowerCase() || undefined,
+              sifre: sifre || undefined,
+              sicilNo: sicilNo.trim() || undefined,
+              pin: pin || undefined,
+              roller,
+            },
+          }),
     onSuccess: () => {
       toast.success(k ? "Kullanıcı güncellendi." : "Kullanıcı eklendi.");
       qc.invalidateQueries({ queryKey: ["tanimlar"] });
@@ -569,7 +719,18 @@ function KullaniciPenceresi({ k, kapat }: { k: Kullanici | null; kapat: () => vo
     },
     onError: (e) => toast.error(hataMesaji(e, "Kaydedilemedi.")),
   });
-  const eksik = !adSoyad.trim() || !roller.length || (!k && (!kullaniciAdi.trim() || sifre.length < 8)) || (!!sifre && sifre.length < 8);
+  const pinGecerli = !pin || /^\d{4,8}$/.test(pin);
+  const webGirisi = !!kullaniciAdi.trim() && sifre.length >= 8;
+  const kartGirisi = !!sicilNo.trim() && /^\d{4,8}$/.test(pin);
+  const pinGerekli = !!sicilNo.trim() && sicilDegisti && !k?.pinVar && !pin;
+  const eksik =
+    !adSoyad.trim() ||
+    !roller.length ||
+    (!k && !webGirisi && !kartGirisi) ||
+    (!k && !!kullaniciAdi.trim() && sifre.length < 8) ||
+    (!!sifre && sifre.length < 8) ||
+    !pinGecerli ||
+    pinGerekli;
   return (
     <Dialog open onOpenChange={(o) => !o && kapat()}>
       <DialogContent className="max-w-xl p-0">
@@ -593,6 +754,23 @@ function KullaniciPenceresi({ k, kapat }: { k: Kullanici | null; kapat: () => vo
               <input className={cn(girdi, "pl-9")} type="text" value={sifre} onChange={(e) => setSifre(e.target.value)} autoComplete="new-password" />
             </div>
           </Alan>
+          <Alan etiket="Sicil no" ipucu={k?.kartKodu && sicilDegisti ? "Sicil değişirse mevcut kart geçersiz olur, yeni kart basılmalı" : "Personel kartında yazar"}>
+            <input className={cn(girdi, "font-mono")} value={sicilNo} onChange={(e) => setSicilNo(e.target.value.replace(/\s/g, ""))} autoComplete="off" />
+          </Alan>
+          <Alan etiket={k?.pinVar ? "Yeni PIN (değiştirmek için)" : "PIN"} ipucu="4-8 rakam · kartla girişte kullanılır">
+            <input
+              className={cn(girdi, "font-mono", !pinGecerli && "border-unity")}
+              value={pin}
+              inputMode="numeric"
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 8))}
+              autoComplete="off"
+            />
+          </Alan>
+          {!k && (
+            <p className="-mt-2 text-[11px] text-tas-400 sm:col-span-2">
+              Web'e girecek kişiye kullanıcı adı ve şifre, yalnızca el terminali kullanacak kişiye sicil no ve PIN verin. İkisi birden de olabilir.
+            </p>
+          )}
           <div className="sm:col-span-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-tas-500">Yetkiler</span>
             <div className="mt-2 flex flex-wrap gap-2">
