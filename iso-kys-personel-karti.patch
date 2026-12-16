@@ -1,0 +1,897 @@
+diff --git a/backend/scripts/terminal-sozlesme-testi.js b/backend/scripts/terminal-sozlesme-testi.js
+index 51bcbe2..531df88 100644
+--- a/backend/scripts/terminal-sozlesme-testi.js
++++ b/backend/scripts/terminal-sozlesme-testi.js
+@@ -12,6 +12,7 @@
+ const crypto = require("crypto");
+ const { pool: db } = require("../src/config/db");
+ const t = require("../src/services/terminal");
++const pk = require("../src/services/personelKarti");
+ 
+ const API = process.env.API || `http://127.0.0.1:${process.env.PORT || 5001}/api`;
+ const T = `${API}/terminal/v1`;
+@@ -84,12 +85,41 @@ async function birimTestleri() {
+   sonuc("Vardiya disinda bos metin", t.suAnkiVardiya(vardiya, new Date("2026-12-15T04:00:00Z")) === "");
+ }
+ 
++// Personel karti kurallari: gercek kisinin kartina dokunmadan, geri alinan bir islem (ROLLBACK) icinde denenir
++async function kartTestleri(firmaId) {
++  console.log("\nPersonel karti (guvenli kural)");
++  const kod = pk.kartKoduUret("1215");
++  sonuc("Kart kodu bicimi PR-<sicil>-<4 karakter>, karistirilan harf yok (0,O,1,I,L,2,Z,5,S,6,G,8,B)", /^PR-1215-[ACDEFHJKMNPQRTUVWXY3479]{4}$/.test(kod), kod);
++  sonuc("Kart kodu loglarda maskelenir", pk.kartMaskele("PR-1215-7K3Q") === "PR-1215-••••");
++  const c = await db.connect();
++  try {
++    await c.query("BEGIN");
++    const k = (await c.query("SELECT id, sicil_no FROM kullanici WHERE firma_id = $1 AND aktif AND sicil_no IS NOT NULL ORDER BY sicil_no LIMIT 1", [firmaId])).rows[0];
++    if (!k) return uyar("Sicil numarali aktif kullanici yok; kart kurali denenemedi");
++    const once = await pk.kartlaKullaniciBul(c, `PR-${k.sicil_no}`, { firmaId });
++    const yeni = pk.kartKoduUret(k.sicil_no);
++    await c.query("UPDATE kullanici SET kart_kodu = $2 WHERE id = $1", [k.id, yeni]);
++    const kartla = await pk.kartlaKullaniciBul(c, yeni, { firmaId });
++    const kucuk = await pk.kartlaKullaniciBul(c, yeni.toLowerCase(), { firmaId });
++    const sicille = await pk.kartlaKullaniciBul(c, `PR-${k.sicil_no}`, { firmaId });
++    const yanlisEk = await pk.kartlaKullaniciBul(c, `PR-${k.sicil_no}-XXXX`, { firmaId });
++    sonuc(`Kart basilmamis kisi sicil ile taninir (PR-${k.sicil_no})`, once?.id === k.id || once === null);
++    sonuc("Kart basilinca tam kart koduyla taninir (kucuk harf de olur)", kartla?.id === k.id && kucuk?.id === k.id);
++    sonuc("Kart basilinca yalnizca sicil numarasi ARTIK tanimaz", sicille === null);
++    sonuc("Eski / sahte kart kodu tanimaz (yenilenen kart gecersiz)", yanlisEk === null);
++  } finally {
++    await c.query("ROLLBACK");
++    c.release();
++  }
++}
++
+ async function main() {
+   await birimTestleri();
+ 
+   // Hazirlik: gecici test cihazi
+   const firma = (await db.query("SELECT id, kod FROM firma ORDER BY olusturma_zamani LIMIT 1")).rows[0];
+   if (!firma) throw new Error("Veritabaninda firma yok");
++  await kartTestleri(firma.id);
+   const testBaslangic = (await db.query("SELECT now() AS n")).rows[0].n;
+   let testKullanici = null; // bildirim "okundu" temizligi yalnizca testin kullandigi kisi icin
+   const anahtar = t.anahtarUret();
+@@ -104,10 +134,11 @@ async function main() {
+   try {
+     const ayar = await t.ayarOku(db, firma.id);
+     const kullanicilar = (
+-      await db.query("SELECT id, sicil_no, roller, pin_ozeti IS NOT NULL AS pin_var FROM kullanici WHERE firma_id = $1 AND aktif AND sicil_no IS NOT NULL ORDER BY sicil_no", [firma.id])
++      await db.query("SELECT id, sicil_no, roller, kart_kodu, pin_ozeti IS NOT NULL AS pin_var FROM kullanici WHERE firma_id = $1 AND aktif AND sicil_no IS NOT NULL ORDER BY sicil_no", [firma.id])
+     ).rows;
+     const yetkili = kullanicilar.find((k) => t.terminalRolleri(k.roller, ayar.eslesme).length);
+     const yetkisiz = kullanicilar.find((k) => !t.terminalRolleri(k.roller, ayar.eslesme).length);
++    const yetkiliKart = yetkili ? yetkili.kart_kodu || yetkili.sicil_no : null;
+ 
+     console.log(`\nKimlik (cihaz anahtari) - firma ${firma.kod}, gecici cihaz ${cihazAdi}`);
+     hataBicimi("Anahtarsiz istek", await istek("/ping"), 401, "ANAHTAR_YOK");
+@@ -130,32 +161,33 @@ async function main() {
+     if (!yetkili) {
+       sonuc("Terminal yetkisi olan, sicil numarali bir kullanici var", false, "Tanimlar -> Kullanicilar / Terminaller'i kontrol edin");
+     } else {
+-      for (const onek of ["S-", "PR-", ""]) {
+-        const r = await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: `${onek}${yetkili.sicil_no}` } });
++      const girisler = yetkili.kart_kodu ? [yetkili.kart_kodu, yetkili.kart_kodu.toLowerCase()] : ["S-", "PR-", ""].map((o) => `${o}${yetkili.sicil_no}`);
++      for (const kart of girisler) {
++        const r = await istek("/oturum", { yontem: "POST", anahtar, govde: { kart } });
+         const v = r.veri || {};
+         const bicim =
+           r.durum === 200 &&
+           v.operator && typeof v.operator.id === "string" && typeof v.operator.ad === "string" &&
+           typeof v.vardiya === "string" && typeof v.makine === "string" &&
+           Array.isArray(v.roller) && v.roller.length > 0 && v.roller.every((x) => t.TERMINAL_ROLLERI.includes(x));
+-        sonuc(`Kart "${onek}${yetkili.sicil_no}" ile giris: {operator:{id,ad}, vardiya, makine, roller}`, bicim, `${r.durum} ${r.metin}`);
++        sonuc(`Kart "${pk.kartMaskele(kart.toUpperCase())}" ile giris: {operator:{id,ad}, vardiya, makine, roller}`, bicim, `${r.durum} ${r.metin}`);
+       }
+       const acik = (await db.query("SELECT count(*)::int AS n FROM terminal_oturum WHERE cihaz_id = $1 AND bitis IS NULL", [cihaz.id])).rows[0].n;
+       sonuc("Cihazda ayni anda tek acik oturum", acik === 1, `acik oturum: ${acik}`);
+ 
+       if (yetkili.pin_var) {
+-        hataBicimi("Yanlis PIN", await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkili.sicil_no, pin: "000000000" } }), 401, "PIN_HATALI");
++        hataBicimi("Yanlis PIN", await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkiliKart, pin: "000000000" } }), 401, "PIN_HATALI");
+       }
+ 
+       console.log("\nTekrar korumasi (Idempotency-Key)");
+       const ik = `test-${crypto.randomUUID()}`;
+-      const ilk = await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkili.sicil_no }, basliklar: { "Idempotency-Key": ik } });
++      const ilk = await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkiliKart }, basliklar: { "Idempotency-Key": ik } });
+       sonuc("Ilk istek kabul edilir", ilk.durum === 200, `${ilk.durum} ${ilk.metin}`);
+-      const ikinci = await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkili.sicil_no }, basliklar: { "Idempotency-Key": ik } });
++      const ikinci = await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkiliKart }, basliklar: { "Idempotency-Key": ik } });
+       sonuc("Ayni anahtar ikinci kez: 409 ve ILK cevabin aynisi", ikinci.durum === 409 && JSON.stringify(ikinci.veri) === JSON.stringify(ilk.veri), `${ikinci.durum} ${ikinci.metin}`);
+       const olay = `test-${crypto.randomUUID()}`;
+-      const o1 = await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkili.sicil_no, olay_id: olay } });
+-      const o2 = await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkili.sicil_no, olay_id: olay } });
++      const o1 = await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkiliKart, olay_id: olay } });
++      const o2 = await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkiliKart, olay_id: olay } });
+       sonuc("Govdedeki olay_id de tekrar anahtari sayilir (409 + ilk cevap)", o1.durum === 200 && o2.durum === 409 && JSON.stringify(o2.veri) === JSON.stringify(o1.veri), `${o2.durum} ${o2.metin}`);
+       const ik2 = `test-${crypto.randomUUID()}`;
+       await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: "PR-99999999" }, basliklar: { "Idempotency-Key": ik2 } });
+@@ -168,7 +200,7 @@ async function main() {
+       sonuc("Cikistan sonra acik oturum kalmadi", kalanOturum === 0);
+     }
+     if (yetkisiz) {
+-      hataBicimi(`Terminal yetkisi olmayan rol (${yetkisiz.roller.join(",")})`, await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkisiz.sicil_no } }), 403, "YETKI_YOK");
++      hataBicimi(`Terminal yetkisi olmayan rol (${yetkisiz.roller.join(",")})`, await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkisiz.kart_kodu || yetkisiz.sicil_no } }), 403, "YETKI_YOK");
+     }
+ 
+     // ================= 3) Okuma uclari (2. asama) =================
+@@ -247,7 +279,7 @@ async function main() {
+     sonuc("{toplam, okunmamis, kayitlar:[{id, is_emri_id, baslik, alt, zaman, okundu}]}", b0.durum === 200 && bicimB(b0.veri), b0.metin.slice(0, 300));
+     if (yetkili) {
+       testKullanici = yetkili.id;
+-      await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkili.sicil_no } });
++      await istek("/oturum", { yontem: "POST", anahtar, govde: { kart: yetkiliKart } });
+       const once = await istek("/bildirimler", { anahtar });
+       const isaret = await istek("/bildirimler?isaretle=1&adet=2", { anahtar });
+       const sonra = await istek("/bildirimler", { anahtar });
+diff --git a/backend/src/db/migrations/009_personel_karti.sql b/backend/src/db/migrations/009_personel_karti.sql
+new file mode 100644
+index 0000000..850875d
+--- /dev/null
++++ b/backend/src/db/migrations/009_personel_karti.sql
+@@ -0,0 +1,9 @@
++-- Personel karti: her kisiye tahmin edilemeyen, yenilenebilir bir kart kodu (PR-1215-7K3Q).
++-- Kart kaybolursa "Karti yenile" ile yeni kod verilir; eski kart o an gecersiz olur.
++-- Kart kodu olmayan kisi (henuz kart basilmamis) eskisi gibi sicil numarasiyla girer.
++-- Yalnizca kullanici tablosuna iki sutun eklenir; mevcut veri degismez.
++-- Geri alma: sunucu/geri-al-009.sql
++ALTER TABLE kullanici
++  ADD COLUMN kart_kodu   text,
++  ADD COLUMN kart_zamani timestamptz;
++CREATE UNIQUE INDEX kullanici_kart_kodu ON kullanici (firma_id, kart_kodu) WHERE kart_kodu IS NOT NULL;
+diff --git a/backend/src/routes/auth.routes.js b/backend/src/routes/auth.routes.js
+index 888a0c3..c9fc3b4 100644
+--- a/backend/src/routes/auth.routes.js
++++ b/backend/src/routes/auth.routes.js
+@@ -6,7 +6,7 @@ const env = require("../config/env");
+ const { pool } = require("../config/db");
+ const { sar, hatalar } = require("../lib/hata");
+ const { metin } = require("../lib/dogrula");
+-const { kartSicil } = require("../services/terminal");
++const { kartlaKullaniciBul } = require("../services/personelKarti");
+ const { oturum } = require("../middleware/auth");
+ 
+ const router = express.Router();
+@@ -83,16 +83,17 @@ router.post(
+ router.post(
+   "/kiosk",
+   sar(async (req, res) => {
+-    let sicil = req.body.sicilNo ? String(req.body.sicilNo).trim() : null;
+-    // Kart onegi koda bagli degil: PR-1215, S-1215 ya da 1215 -> 1215 (terminal ile ayni kural)
+-    if (!sicil && req.body.kart) sicil = kartSicil(req.body.kart);
+-    sicil = metin(sicil, "Personel karti / sicil no", { max: 30 });
++    const sicilYazilan = req.body.sicilNo ? String(req.body.sicilNo).trim() : null;
++    const kart = !sicilYazilan && req.body.kart ? String(req.body.kart) : null;
++    const kimlik = metin(sicilYazilan || kart, "Personel karti / sicil no", { max: 60 });
+     const pin = metin(req.body.pin, "PIN", { max: 12 });
+     const firmaKodu = metin(req.body.firmaKodu, "Firma kodu", { zorunlu: false, max: 40 });
+-    const anahtar = `${req.ip}:kiosk:${sicil}`;
++    const anahtar = `${req.ip}:kiosk:${kimlik.toUpperCase()}`;
+     denemeKontrol(anahtar);
+ 
+-    const k = await kullaniciBul("sicil_no", sicil, firmaKodu);
++    // Kart okutulduysa terminal ile ayni kural (kart kodu; karti basilmamis kiside sicil no).
++    // Sicil numarasi elle yazildiysa PIN zaten soruldugu icin sicil ile aranir.
++    const k = kart ? await kartlaKullaniciBul(pool, kart, { firmaKodu }) : await kullaniciBul("sicil_no", kimlik, firmaKodu);
+     const dogru = k && k.pin_ozeti && (await bcrypt.compare(pin, k.pin_ozeti));
+     if (!dogru) {
+       denemeHatali(anahtar);
+diff --git a/backend/src/routes/tanim.routes.js b/backend/src/routes/tanim.routes.js
+index 20f7cb7..e3ead4b 100644
+--- a/backend/src/routes/tanim.routes.js
++++ b/backend/src/routes/tanim.routes.js
+@@ -118,7 +118,7 @@ router.get(
+ );
+ 
+ // ---- Kullanicilar (yalnizca ADMIN) ----
+-const KULLANICI_ALANLARI = "id, kullanici_adi, ad_soyad, sicil_no, roller, aktif, son_giris, olusturma_zamani";
++const KULLANICI_ALANLARI = "id, kullanici_adi, ad_soyad, sicil_no, roller, aktif, son_giris, olusturma_zamani, kart_kodu, kart_zamani, pin_ozeti IS NOT NULL AS pin_var";
+ const rolDogrula = (roller) => {
+   d.dizi(roller, "Roller");
+   for (const r of roller) d.secim(r, "Rol", Object.values(ROLLER));
+@@ -182,8 +182,23 @@ router.patch(
+       if ("adSoyad" in b) yeni.ad_soyad = d.metin(b.adSoyad, "Ad soyad", { max: 100 });
+       if ("roller" in b) yeni.roller = rolDogrula(b.roller);
+       if ("aktif" in b) yeni.aktif = d.bool(b.aktif);
++      if ("sicilNo" in b) {
++        const sicil = d.metin(b.sicilNo, "Sicil no", { zorunlu: false, max: 30 }) || null;
++        if (sicil !== eski.sicil_no) {
++          if (sicil && !/^[A-Za-z0-9]{1,30}$/.test(sicil)) throw hatalar.gecersiz("Sicil no yalnizca harf ve rakam olmali");
++          if (sicil && !eski.pin_ozeti && !b.pin) throw hatalar.gecersiz("Sicil no verildiyse PIN de gerekli");
++          if (!sicil && !eski.kullanici_adi) throw hatalar.gecersiz("Kullanici adi olmayan kisinin sicil no'su silinemez");
++          yeni.sicil_no = sicil;
++          // Sicil degisince eski kart gecersiz olur (kart kodu sicili icerir); yeni kart basilmali
++          if (eski.kart_kodu) {
++            yeni.kart_kodu = null;
++            yeni.kart_zamani = null;
++          }
++        }
++      }
+       if (eski.id === req.ctx.kullaniciId && yeni.aktif === false) throw hatalar.engel("Kendi hesabinizi pasife alamazsiniz");
+-      const degisiklikler = farklar(eski, yeni, ["ad_soyad", "roller", "aktif"]);
++      const degisiklikler = farklar(eski, yeni, ["ad_soyad", "roller", "aktif", "sicil_no"]);
++      if ("kart_kodu" in yeni) degisiklikler.push({ alan: "kart", eski: kartMaskele(eski.kart_kodu), yeni: "(sicil degisti, kart gecersiz)" });
+       if (b.sifre) {
+         if (String(b.sifre).length < 8) throw hatalar.gecersiz("Sifre en az 8 karakter olmali");
+         yeni.sifre_ozeti = await bcrypt.hash(String(b.sifre), 10);
+@@ -197,6 +212,10 @@ router.patch(
+       const kolonlar = Object.keys(yeni);
+       if (!kolonlar.length) throw hatalar.gecersiz("Degistirilecek alan yok");
+       const set = kolonlar.map((k, i) => `${k} = $${i + 3}`).join(", ");
++      if (yeni.sicil_no) {
++        const ayni = await c.query("SELECT 1 FROM kullanici WHERE firma_id = $1 AND sicil_no = $2 AND id <> $3", [req.ctx.firmaId, yeni.sicil_no, eski.id]);
++        if (ayni.rowCount) throw hatalar.engel(`${yeni.sicil_no} sicil numarasi baska bir kisiye ait`, "ZATEN_VAR");
++      }
+       const r = await bir(c, `UPDATE kullanici SET ${set} WHERE id = $1 AND firma_id = $2 RETURNING ${KULLANICI_ALANLARI}`, [
+         eski.id,
+         req.ctx.firmaId,
+@@ -209,6 +228,70 @@ router.patch(
+   }),
+ );
+ 
++// ---- Personel kartlari (yalnizca ADMIN) ----
++// Kart kodu: PR-<sicil>-<4 rastgele> (services/personelKarti.js). Kart basilinca kisi terminalde ve
++// kiosk'ta yalnizca bu kodla taninir; yenilenince eski kart o an gecersiz olur.
++async function kartVer(c, ctx, kisi, gerekce) {
++  for (let deneme = 0; deneme < 5; deneme++) {
++    const kod = kartKoduUret(kisi.sicil_no);
++    const cakisma = await c.query("SELECT 1 FROM kullanici WHERE firma_id = $1 AND kart_kodu = $2", [ctx.firmaId, kod]);
++    if (cakisma.rowCount) continue;
++    const r = await bir(c, `UPDATE kullanici SET kart_kodu = $2, kart_zamani = now() WHERE id = $1 RETURNING ${KULLANICI_ALANLARI}`, [kisi.id, kod]);
++    await izYaz(c, ctx, {
++      tablo: "kullanici",
++      kayitId: kisi.id,
++      islem: "GUNCELLEME",
++      degisiklikler: [{ alan: "kart", eski: kartMaskele(kisi.kart_kodu), yeni: kartMaskele(kod) }],
++      gerekce: gerekce || (kisi.kart_kodu ? null : "Ilk personel karti"),
++    });
++    return r;
++  }
++  throw hatalar.engel("Kart kodu uretilemedi, tekrar deneyin");
++}
++
++// POST /api/tanimlar/kullanicilar/:id/kart  { gerekce? }  -> kart yoksa olusturur, varsa YENILER (gerekce zorunlu)
++router.post(
++  "/kullanicilar/:id/kart",
++  rol(ROLLER.ADMIN),
++  sar(async (req, res) => {
++    const gerekce = d.metin(req.body?.gerekce, "Gerekce", { zorunlu: false, max: 500 });
++    const sonuc = await tx(async (c) => {
++      const k = await bir(c, "SELECT * FROM kullanici WHERE id = $1 AND firma_id = $2 FOR UPDATE", [req.params.id, req.ctx.firmaId]);
++      if (!k) throw hatalar.bulunamadi("Kullanici bulunamadi");
++      if (!k.aktif) throw hatalar.engel("Pasif kullaniciya kart verilmez", "YANLIS_DURUM");
++      if (!k.sicil_no) throw hatalar.engel("Kart icin once sicil no girin (Duzenle)", "SICIL_YOK");
++      if (k.kart_kodu && (!gerekce || gerekce.length < 3)) throw hatalar.gecersiz("Karti yenilemek icin gerekce yazin (orn. kart kayboldu)");
++      return kartVer(c, req.ctx, k, gerekce);
++    });
++    res.json(sonuc);
++  }),
++);
++
++// POST /api/tanimlar/kullanicilar/kartlar  -> karti olmayan aktif ve sicilli herkese kart olusturur;
++// basilacak liste olarak tum aktif ve sicilli kisileri doner (mevcut kartlar DEGISMEZ)
++router.post(
++  "/kullanicilar/kartlar",
++  rol(ROLLER.ADMIN),
++  sar(async (req, res) => {
++    const liste = await tx(async (c) => {
++      const kisiler = await c.query(
++        "SELECT * FROM kullanici WHERE firma_id = $1 AND aktif AND sicil_no IS NOT NULL ORDER BY ad_soyad FOR UPDATE",
++        [req.ctx.firmaId],
++      );
++      const sonuc = [];
++      for (const k of kisiler.rows) {
++        if (k.kart_kodu) {
++          sonuc.push(await bir(c, `SELECT ${KULLANICI_ALANLARI} FROM kullanici WHERE id = $1`, [k.id]));
++        } else {
++          sonuc.push(await kartVer(c, req.ctx, k, null));
++        }
++      }
++      return sonuc;
++    });
++    res.json(liste);
++  }),
++);
++
+ // Tanimlarin mantik kontrolu (kayit birlesik haliyle kontrol edilir: PATCH'te eski + yeni; eski: PATCH'te onceki hali)
+ async function tanimKontrol(c, tabloAdi, F, k, eski = null) {
+   const sahip = async (tablo, id, ad) => {
+@@ -398,6 +481,7 @@ router.post(
+ // Terminal yazilimi yalnizca OPERATOR / DEPO / SEF / ADMIN rollerini tanir. Bizim rollerimizin
+ // terminalde hangi rolu acacagi burada secilir; rol adlarimiz degisse de terminal yazilimi degismez.
+ const terminal = require("../services/terminal");
++const { kartKoduUret, kartMaskele } = require("../services/personelKarti");
+ const terminalKurallar = require("../services/terminal-kurallar");
+ 
+ async function terminalDurumu(db, F) {
+@@ -435,7 +519,7 @@ router.get(
+     const F = req.ctx.firmaId;
+     const ayar = await terminal.ayarOku(pool, F);
+     const [personel, makineler, hammadde, isEmirleri, raflar] = await Promise.all([
+-      pool.query("SELECT sicil_no, ad_soyad, roller FROM kullanici WHERE firma_id = $1 AND aktif AND sicil_no IS NOT NULL ORDER BY sicil_no", [F]),
++      pool.query("SELECT sicil_no, ad_soyad, roller, kart_kodu FROM kullanici WHERE firma_id = $1 AND aktif AND sicil_no IS NOT NULL ORDER BY sicil_no", [F]),
+       pool.query("SELECT kod, ad FROM makine WHERE firma_id = $1 AND aktif ORDER BY kod LIMIT 12", [F]),
+       pool.query(
+         `SELECT b.barkod, m.ad, b.yer FROM birim b LEFT JOIN malzeme m ON m.id = b.malzeme_id
+@@ -452,7 +536,7 @@ router.get(
+     ]);
+     res.json({
+       personel: personel.rows
+-        .map((k) => ({ barkod: `PR-${k.sicil_no}`, ad: k.ad_soyad, roller: terminal.terminalRolleri(k.roller, ayar.eslesme) }))
++        .map((k) => ({ barkod: k.kart_kodu || `PR-${k.sicil_no}`, ad: k.ad_soyad, roller: terminal.terminalRolleri(k.roller, ayar.eslesme) }))
+         .filter((k) => k.roller.length),
+       makineler: makineler.rows.map((m) => ({ barkod: m.kod, ad: m.ad })),
+       hammadde: hammadde.rows.map((b) => ({ barkod: b.barkod, ad: b.ad || "", yer: b.yer || "" })),
+diff --git a/backend/src/routes/terminal.routes.js b/backend/src/routes/terminal.routes.js
+index a5f609f..82f596b 100644
+--- a/backend/src/routes/terminal.routes.js
++++ b/backend/src/routes/terminal.routes.js
+@@ -15,6 +15,7 @@ const { pool, tx } = require("../config/db");
+ const { HttpHata, sar } = require("../lib/hata");
+ const t = require("../services/terminal");
+ const v = require("../services/terminal-veri");
++const { kartlaKullaniciBul } = require("../services/personelKarti");
+ 
+ const router = express.Router();
+ const hata = (durum, kod, mesaj) => new HttpHata(durum, mesaj, kod);
+@@ -118,19 +119,13 @@ router.post(
+   sar(async (req, res) => {
+     const kart = req.body?.kart;
+     if (kart === undefined || kart === null || String(kart).trim() === "") throw hata(400, "KART_YOK", "Personel kartı okutun");
+-    const sicil = t.kartSicil(kart);
+-    if (!sicil || sicil.length > 30) throw hata(404, "KART_TANINMADI", "Kart tanınmadı");
+     const F = req.cihaz.firma_id;
+-    const deneme = `${req.cihaz.id}:${sicil}`;
++    const kod = String(kart).trim().toUpperCase().slice(0, 60);
++    const deneme = `${req.cihaz.id}:${kod}`;
+     denemeKontrol(deneme);
+ 
+-    const r = await pool.query(
+-      `SELECT k.id, k.ad_soyad, k.sicil_no, k.roller, k.pin_ozeti, f.ayarlar, f.saat_dilimi
+-         FROM kullanici k JOIN firma f ON f.id = k.firma_id
+-        WHERE k.firma_id = $1 AND k.sicil_no = $2 AND k.aktif`,
+-      [F, sicil],
+-    );
+-    const k = r.rows[0];
++    // Kart kodu (PR-1215-7K3Q) ya da henuz karti basilmamis kiside sicil no (services/personelKarti.js)
++    const k = await kartlaKullaniciBul(pool, kart, { firmaId: F });
+     if (!k) {
+       denemeHatali(deneme);
+       throw hata(404, "KART_TANINMADI", "Kart tanınmadı");
+@@ -159,7 +154,7 @@ router.post(
+ 
+     res.json({
+       operator: { id: k.sicil_no, ad: t.mesajKisalt(k.ad_soyad, 40) },
+-      vardiya: t.suAnkiVardiya(k.ayarlar?.vardiyalar, new Date(), k.saat_dilimi || "Europe/Istanbul"),
++      vardiya: t.suAnkiVardiya(k.firma_ayarlar?.vardiyalar, new Date(), k.saat_dilimi || "Europe/Istanbul"),
+       makine: "", // operatore sabit makine atanmiyor; makine is emrinden gelir (3. asama)
+       roller,
+     });
+diff --git a/backend/src/services/personelKarti.js b/backend/src/services/personelKarti.js
+new file mode 100644
+index 0000000..011e84d
+--- /dev/null
++++ b/backend/src/services/personelKarti.js
+@@ -0,0 +1,48 @@
++// Personel karti: terminalde ve kiosk'ta kisiyi taniyan barkod.
++// Kod bicimi: PR-<sicil>-<4 rastgele karakter>   ornek: PR-1215-7K3Q
++//   - Rastgele kisim kartin tahmin edilmesini engeller (terminalde PIN yok, kart kimlik yerine gecer).
++//   - Kart kaybolursa yeni kod uretilir; eski kart o an gecersiz olur.
++// Kural: kart kodu olan kisi YALNIZCA kartinin tam koduyla taninir. Henuz kart basilmamis kisi
++// eskisi gibi sicil numarasiyla (PR-1215, S-1215, 1215) taninir; kart basilinca bu yol kapanir.
++const crypto = require("crypto");
++const { barkodCoz } = require("../lib/barkod");
++const { kartSicil } = require("./terminal");
++
++const KART_ONEK = "PR-";
++// Karistirilabilecek karakterler yok: 0/O, 1/I/L, 2/Z, 5/S, 6/G, 8/B
++const ALFABE = "ACDEFHJKMNPQRTUVWXY3479";
++
++function kartKoduUret(sicil) {
++  const b = crypto.randomBytes(4);
++  let ek = "";
++  for (let i = 0; i < 4; i++) ek += ALFABE[b[i] % ALFABE.length];
++  return `${KART_ONEK}${String(sicil).trim().toUpperCase()}-${ek}`;
++}
++
++// Kart barkodu loglarda acik yazilmaz: PR-1215-7K3Q -> PR-1215-••••
++const kartMaskele = (kod) => (kod ? String(kod).replace(/^([A-Z]+-[^-]+)-[A-Z0-9]{4}$/i, "$1-••••") : null);
++
++// Okutulan karttan kisi. firmaId verilmezse (kiosk) firmaKodu ile ya da tek firmada aranir.
++// Donen satir: kullanici + firma_kod + firma_unvan (aktif kisiler)
++async function kartlaKullaniciBul(db, kartHam, { firmaId = null, firmaKodu = null } = {}) {
++  const kod = barkodCoz(kartHam);
++  if (!kod || kod.length > 60) return null;
++  const sorgu = async (kosul, deger) => {
++    const r = await db.query(
++      `SELECT k.*, f.kod AS firma_kod, f.unvan AS firma_unvan, f.ayarlar AS firma_ayarlar, f.saat_dilimi
++         FROM kullanici k JOIN firma f ON f.id = k.firma_id
++        WHERE ${kosul} AND k.aktif AND ($2::uuid IS NULL OR k.firma_id = $2) AND ($3::text IS NULL OR f.kod = $3)`,
++      [deger, firmaId, firmaKodu],
++    );
++    return r.rows.length === 1 ? r.rows[0] : null; // birden fazla firmada eslesme: belirsiz, tanima
++  };
++  // 1) Kartin tam kodu
++  const kartla = await sorgu("k.kart_kodu = $1", kod);
++  if (kartla) return kartla;
++  // 2) Henuz kart basilmamis kisi: sicil numarasiyla (onek onemsiz)
++  const sicil = kartSicil(kod);
++  if (!sicil || sicil.length > 30) return null;
++  return sorgu("k.sicil_no = $1 AND k.kart_kodu IS NULL", sicil);
++}
++
++module.exports = { KART_ONEK, ALFABE, kartKoduUret, kartMaskele, kartlaKullaniciBul };
+diff --git a/backend/src/services/terminal-veri.js b/backend/src/services/terminal-veri.js
+index 167e1ce..94c23dd 100644
+--- a/backend/src/services/terminal-veri.js
++++ b/backend/src/services/terminal-veri.js
+@@ -4,6 +4,7 @@
+ const K = require("./terminal-kurallar");
+ const { mesajKisalt, kartSicil } = require("./terminal");
+ const { barkodCoz } = require("../lib/barkod");
++const { kartlaKullaniciBul } = require("./personelKarti");
+ 
+ const n1 = (x) => Math.round(Number(x || 0) * 10) / 10; // tek ondalik
+ const tarih = (d) => (d ? String(d).slice(0, 10).split("-").reverse().join(".") : ""); // 2026-12-15 -> 15.12.2026
+@@ -249,10 +250,9 @@ async function barkodBilgisi(db, F, ham) {
+   if (mk.rows[0]) return [`Makine ${mk.rows[0].kod}`, mk.rows[0].ad];
+   const raf = await db.query("SELECT kod, ad FROM depo_yeri WHERE firma_id = $1 AND kod = $2", [F, b]);
+   if (raf.rows[0]) return [`Raf ${raf.rows[0].kod}`, raf.rows[0].ad || "Depo"];
+-  const sicil = kartSicil(b);
+-  if (sicil && sicil !== b) {
+-    const k = await db.query("SELECT ad_soyad FROM kullanici WHERE firma_id = $1 AND sicil_no = $2 AND aktif", [F, sicil]);
+-    if (k.rows[0]) return [`Personel kartı: ${k.rows[0].ad_soyad}`];
++  if (kartSicil(b) !== b) {
++    const k = await kartlaKullaniciBul(db, b, { firmaId: F });
++    if (k) return [`Personel kartı: ${k.ad_soyad}`];
+   }
+   return null;
+ }
+diff --git a/frontend/src/components/barkod/etiketBaski.ts b/frontend/src/components/barkod/etiketBaski.ts
+index 6be6a1a..849389d 100644
+--- a/frontend/src/components/barkod/etiketBaski.ts
++++ b/frontend/src/components/barkod/etiketBaski.ts
+@@ -126,6 +126,10 @@ html, body { margin: 0; padding: 0; background: #fff; }
+ // Etiketi gorunmeyen bir cerceveye yazar ve yazdirma penceresini acar.
+ // Ana sayfanin stilleri (menu, renkler) baskiya karismaz.
+ export function etiketiYazdir(tip: BaskiTipi, e: EtiketIcerik) {
++  sayfayiYazdir(etiketSayfasi(tip, e));
++}
++
++function sayfayiYazdir(html: string) {
+   const cerceve = document.createElement("iframe");
+   cerceve.setAttribute("aria-hidden", "true");
+   Object.assign(cerceve.style, { position: "fixed", right: "0", bottom: "0", width: "0", height: "0", border: "0", visibility: "hidden" });
+@@ -138,7 +142,7 @@ export function etiketiYazdir(tip: BaskiTipi, e: EtiketIcerik) {
+     throw new Error("Yazdırma sayfası açılamadı");
+   }
+   belge.open();
+-  belge.write(etiketSayfasi(tip, e));
++  belge.write(html);
+   belge.close();
+ 
+   let kaldirildi = false;
+@@ -154,3 +158,38 @@ export function etiketiYazdir(tip: BaskiTipi, e: EtiketIcerik) {
+     setTimeout(kaldir, 60_000); // afterprint gelmezse (bazi tarayicilar) bir dakika sonra temizle
+   }, 200);
+ }
++
++// ---- Personel karti (100 x 50 mm, ayni rulo) ----
++// Ust: "PERSONEL KARTI" ve firma; orta: ad soyad, sicil ve yetkiler; alt: Code 128 (kart kodu) ve kod yazisi.
++// Birden fazla kart tek baski isinde, her biri ayri etikete basilir.
++export type PersonelKarti = { kod: string; adSoyad: string; sicilNo: string; yetkiler: string; firma?: string };
++
++function personelKarti(k: PersonelKarti): string {
++  const kenar = 4;
++  const b = barkodSvg(k.kod, 17, GENISLIK - 2 * kenar, 4);
++  return (
++    kutu(kenar, 3, "PERSONEL KARTI", "font-size:2.6mm;font-weight:700;letter-spacing:0.6mm;") +
++    (k.firma ? kutu(GENISLIK / 2, 3, kac(k.firma), `width:${mm(GENISLIK / 2 - kenar)};text-align:right;font-size:2.6mm;` + TEK_SATIR) : "") +
++    kutu(kenar, 7.5, kac(k.adSoyad), `width:${mm(GENISLIK - 2 * kenar)};font-size:6.2mm;line-height:7.5mm;font-weight:700;` + TEK_SATIR) +
++    kutu(kenar, 15.5, kac(`Sicil ${k.sicilNo}${k.yetkiler ? ` · ${k.yetkiler}` : ""}`), `width:${mm(GENISLIK - 2 * kenar)};font-size:3.2mm;` + TEK_SATIR) +
++    kutu((GENISLIK - b.genislik) / 2, 21.5, b.svg) +
++    kutu(0, 39.5, kac(k.kod), `width:${mm(GENISLIK)};text-align:center;font-size:4.2mm;font-weight:700;letter-spacing:0.4mm;font-family:'Courier New',monospace`)
++  );
++}
++
++export function personelKartlariSayfasi(kartlar: PersonelKarti[]): string {
++  const govde = kartlar.map((k) => `<div class="etiket">${personelKarti(k)}</div>`).join("");
++  return `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Personel kartları</title><style>
++@page { size: ${GENISLIK}mm ${YUKSEKLIK}mm; margin: 0; }
++html, body { margin: 0; padding: 0; background: #fff; }
++.etiket { position: relative; width: ${GENISLIK}mm; height: ${YUKSEKLIK - 0.2}mm; overflow: hidden; color: #000;
++  font-family: Arial, Helvetica, sans-serif; break-after: page; page-break-after: always;
++  -webkit-print-color-adjust: exact; print-color-adjust: exact; }
++.etiket:last-child { break-after: auto; page-break-after: auto; }
++</style></head><body>${govde}</body></html>`;
++}
++
++export function personelKartlariniYazdir(kartlar: PersonelKarti[]) {
++  if (!kartlar.length) throw new Error("Basılacak kart yok");
++  sayfayiYazdir(personelKartlariSayfasi(kartlar));
++}
+diff --git a/frontend/src/routes/_panel.tanimlar.tsx b/frontend/src/routes/_panel.tanimlar.tsx
+index 385acff..fb8e058 100644
+--- a/frontend/src/routes/_panel.tanimlar.tsx
++++ b/frontend/src/routes/_panel.tanimlar.tsx
+@@ -6,7 +6,7 @@
+ import { createFileRoute } from "@tanstack/react-router";
+ import { useMemo, useState } from "react";
+ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+-import { Ban, KeyRound, Loader2, Lock, Pencil, Plus, RotateCcw, Search } from "lucide-react";
++import { Ban, IdCard, KeyRound, Loader2, Lock, Pencil, Plus, Printer, RefreshCw, RotateCcw, Search } from "lucide-react";
+ import { toast } from "sonner";
+ import { PageHeader } from "@/components/iso/PageHeader";
+ import { Alan, Bolum, PencereBasligi, girdi } from "@/components/iso/FormParcalari";
+@@ -19,6 +19,7 @@ import { ROL_ADLARI, rolVar, useOturum, type Rol } from "@/lib/oturum";
+ import { OLCUM_KURALI, OLCUMU_YAPAN, sayi, tarihSaat, tr } from "@/lib/sozluk";
+ import { cn } from "@/lib/utils";
+ import { Terminaller } from "@/components/tanimlar/Terminaller";
++import { personelKartlariniYazdir, type PersonelKarti } from "@/components/barkod/etiketBaski";
+ 
+ export const Route = createFileRoute("/_panel/tanimlar")({ component: TanimlarSayfasi });
+ 
+@@ -465,7 +466,18 @@ function PasifPenceresi({ baslik, aktifEt, yol, kapat }: { baslik: string; aktif
+ // ---------------------------------------------------------------------------------
+ // Kullanicilar (yalnizca yonetici): ekle, rol degistir, sifre sifirla, pasife al
+ // ---------------------------------------------------------------------------------
+-type Kullanici = { id: string; kullaniciAdi: string | null; adSoyad: string; sicilNo: string | null; roller: Rol[]; aktif: boolean; sonGiris: string | null };
++type Kullanici = {
++  id: string;
++  kullaniciAdi: string | null;
++  adSoyad: string;
++  sicilNo: string | null;
++  roller: Rol[];
++  aktif: boolean;
++  sonGiris: string | null;
++  kartKodu: string | null;
++  kartZamani: string | null;
++  pinVar: boolean;
++};
+ const ROLLER: Rol[] = ["ADMIN", "YONETIM", "KALITE", "SEF", "DEPO", "OPERATOR", "DENETCI"];
+ 
+ function Kullanicilar() {
+@@ -473,24 +485,67 @@ function Kullanicilar() {
+   const liste = useQuery({ queryKey: ["tanimlar", "kullanicilar"], queryFn: () => api<Kullanici[]>("/tanimlar/kullanicilar") });
+   const [duzenle, setDuzenle] = useState<Kullanici | "yeni" | null>(null);
+   const [pasif, setPasif] = useState<Kullanici | null>(null);
++  const [yenile, setYenile] = useState<Kullanici | null>(null);
++  const qc = useQueryClient();
+   const satirlar = [...(liste.data || [])].sort((a, b) => Number(b.aktif) - Number(a.aktif));
++  const firma = oturum?.kullanici.firma?.unvan;
++  const kartlar = (ks: Kullanici[]): PersonelKarti[] =>
++    ks
++      .filter((k) => k.kartKodu && k.sicilNo)
++      .map((k) => ({ kod: k.kartKodu!, adSoyad: tr(k.adSoyad), sicilNo: k.sicilNo!, yetkiler: k.roller.map((r) => ROL_ADLARI[r] || r).join(", "), firma }));
++  const bas = (ks: Kullanici[]) => {
++    try {
++      personelKartlariniYazdir(kartlar(ks));
++    } catch (e) {
++      toast.error(hataMesaji(e, "Yazdırılamadı."));
++    }
++  };
++  // Tek kisi: kart yoksa once olusturulur, sonra basilir
++  const kartBas = useMutation({
++    mutationFn: async (k: Kullanici) => (k.kartKodu ? k : await api<Kullanici>(`/tanimlar/kullanicilar/${k.id}/kart`, { govde: {} })),
++    onSuccess: (k) => {
++      qc.invalidateQueries({ queryKey: ["tanimlar", "kullanicilar"] });
++      bas([k]);
++    },
++    onError: (e) => toast.error(hataMesaji(e, "Kart oluşturulamadı.")),
++  });
++  // Toplu: karti olmayanlara kart olusturulur (mevcut kartlar degismez), aktif ve sicilli herkes basilir
++  const tumKartlar = useMutation({
++    mutationFn: () => api<Kullanici[]>("/tanimlar/kullanicilar/kartlar", { govde: {} }),
++    onSuccess: (ks) => {
++      qc.invalidateQueries({ queryKey: ["tanimlar", "kullanicilar"] });
++      if (!ks.length) return toast.error("Sicil numarası olan aktif kullanıcı yok.");
++      toast.success(`${ks.length} kart yazdırmaya hazır. Her kart ayrı etikete basılır.`);
++      bas(ks);
++    },
++    onError: (e) => toast.error(hataMesaji(e, "Kartlar hazırlanamadı.")),
++  });
+ 
+   return (
+     <div className="overflow-hidden rounded-xl border border-tas-200 bg-white">
+       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-tas-200 p-4">
+         <div>
+           <h2 className="font-display text-2xl font-bold italic text-murekkep">Kullanıcılar</h2>
+-          <p className="text-xs text-tas-400">Herkes kullanıcı adı ve şifresiyle girer. İşten ayrılan kişi pasife alınır; geçmiş kayıtlarda adı kalır.</p>
++          <p className="text-xs text-tas-400">
++            Web'e kullanıcı adı ve şifreyle, terminale personel kartıyla girilir. İşten ayrılan kişi pasife alınır; geçmiş kayıtlarda adı kalır.
++          </p>
++        </div>
++        <div className="flex gap-2">
++          <Button variant="outline" onClick={() => tumKartlar.mutate()} disabled={tumKartlar.isPending} className="h-10 gap-2 font-semibold">
++            {tumKartlar.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />} Tüm kartları bas
++          </Button>
++          <Button onClick={() => setDuzenle("yeni")} className="h-10 gap-2 bg-unity font-semibold hover:bg-unity-koyu">
++            <Plus className="h-4 w-4" /> Yeni kullanıcı
++          </Button>
+         </div>
+-        <Button onClick={() => setDuzenle("yeni")} className="h-10 gap-2 bg-unity font-semibold hover:bg-unity-koyu">
+-          <Plus className="h-4 w-4" /> Yeni kullanıcı
+-        </Button>
+       </div>
++      <div className="overflow-x-auto">
+       <table className="w-full text-sm">
+         <thead>
+           <tr className="border-b border-tas-200 bg-tas-50 text-left text-[11px] font-bold uppercase tracking-wider text-tas-500">
+             <th className="px-4 py-3">Ad soyad</th>
+             <th className="px-4 py-3">Kullanıcı adı</th>
++            <th className="px-4 py-3">Sicil / personel kartı</th>
+             <th className="px-4 py-3">Yetkiler</th>
+             <th className="px-4 py-3">Son giriş</th>
+             <th className="px-4 py-3">Durum</th>
+@@ -502,6 +557,22 @@ function Kullanicilar() {
+             <tr key={k.id} className={cn("hover:bg-tas-50", !k.aktif && "text-tas-400")}>
+               <td className={cn("px-4 py-3 font-semibold", k.aktif ? "text-murekkep" : "line-through")}>{tr(k.adSoyad)}</td>
+               <td className="px-4 py-3 font-mono text-xs">{k.kullaniciAdi || "—"}</td>
++              <td className="px-4 py-3 text-xs">
++                {!k.sicilNo ? (
++                  <span className="text-tas-400">Sicil yok</span>
++                ) : (
++                  <>
++                    <div className="font-mono text-murekkep">{k.sicilNo}</div>
++                    {k.kartKodu ? (
++                      <div className="whitespace-nowrap font-mono text-[11px] text-uygun" title={`Kart: ${tarihSaat(k.kartZamani)}`}>
++                        {k.kartKodu}
++                      </div>
++                    ) : (
++                      <div className="whitespace-nowrap text-[11px] text-tas-400">Kart basılmadı</div>
++                    )}
++                  </>
++                )}
++              </td>
+               <td className="px-4 py-3">
+                 <div className="flex flex-wrap gap-1">
+                   {k.roller.map((r) => (
+@@ -520,7 +591,26 @@ function Kullanicilar() {
+                 )}
+               </td>
+               <td className="px-4 py-2">
+-                <div className="flex justify-end gap-1.5">
++                <div className="flex justify-end gap-1.5 whitespace-nowrap">
++                  {k.aktif && k.sicilNo && (
++                    <button
++                      onClick={() => kartBas.mutate(k)}
++                      disabled={kartBas.isPending}
++                      title={k.kartKodu ? "Personel kartını yeniden bas (kart kodu değişmez)" : "Kart oluştur ve bas"}
++                      className="flex h-8 items-center gap-1 rounded-md border border-tas-200 px-2.5 text-xs font-semibold text-tas-600 hover:border-unity hover:text-unity"
++                    >
++                      <IdCard className="h-3.5 w-3.5" /> Kart bas
++                    </button>
++                  )}
++                  {k.aktif && k.kartKodu && (
++                    <button
++                      onClick={() => setYenile(k)}
++                      title="Kart kayboldu / çalındı: yeni kod ver, eski kart geçersiz olsun"
++                      className="flex h-8 items-center gap-1 rounded-md px-2 text-xs font-semibold text-tas-500 hover:bg-unity-acik hover:text-unity"
++                    >
++                      <RefreshCw className="h-3.5 w-3.5" /> Yenile
++                    </button>
++                  )}
+                   {k.aktif && (
+                     <button onClick={() => setDuzenle(k)} className="flex h-8 items-center gap-1 rounded-md border border-tas-200 px-2.5 text-xs font-semibold text-tas-600 hover:border-unity hover:text-unity">
+                       <Pencil className="h-3.5 w-3.5" /> Düzenle
+@@ -544,23 +634,80 @@ function Kullanicilar() {
+           ))}
+         </tbody>
+       </table>
++      </div>
+       {duzenle && <KullaniciPenceresi k={duzenle === "yeni" ? null : duzenle} kapat={() => setDuzenle(null)} />}
+       {pasif && <PasifPenceresi baslik={pasif.adSoyad} aktifEt={!pasif.aktif} yol={`/tanimlar/kullanicilar/${pasif.id}`} kapat={() => setPasif(null)} />}
++      {yenile && <KartYenilePenceresi k={yenile} kapat={() => setYenile(null)} bas={(k) => bas([k])} />}
+     </div>
+   );
+ }
+ 
++// Kart kayboldu / calindi: yeni kod verilir, eski kart o an gecersiz olur, yeni kart basilir
++function KartYenilePenceresi({ k, kapat, bas }: { k: Kullanici; kapat: () => void; bas: (k: Kullanici) => void }) {
++  const qc = useQueryClient();
++  const [gerekce, setGerekce] = useState("");
++  const m = useMutation({
++    mutationFn: () => api<Kullanici>(`/tanimlar/kullanicilar/${k.id}/kart`, { govde: { gerekce: gerekce.trim() } }),
++    onSuccess: (yeni) => {
++      toast.success(`Yeni kart: ${yeni.kartKodu}. Eski kart artık geçersiz.`);
++      qc.invalidateQueries({ queryKey: ["tanimlar", "kullanicilar"] });
++      kapat();
++      bas(yeni);
++    },
++    onError: (e) => toast.error(hataMesaji(e, "Kart yenilenemedi.")),
++  });
++  return (
++    <Dialog open onOpenChange={(o) => !o && kapat()}>
++      <DialogContent className="max-w-md p-0">
++        <PencereBasligi ust="Tanımlar · Kullanıcılar" baslik={`${tr(k.adSoyad)} · kartı yenile`} />
++        <div className="space-y-4 px-6 pb-6">
++          <p className="text-sm text-tas-600">
++            <span className="font-mono">{k.kartKodu}</span> kodlu kart <b>o an geçersiz</b> olur; el terminalinde artık tanınmaz. Yeni kart kodu
++            üretilir ve yazdırma penceresi açılır.
++          </p>
++          <Alan etiket="Gerekçe" ipucu="Örnek: kart kayboldu, kart yıprandı">
++            <input className={girdi} value={gerekce} onChange={(e) => setGerekce(e.target.value)} autoFocus />
++          </Alan>
++          <div className="flex justify-end gap-2">
++            <Button variant="outline" onClick={kapat}>
++              Vazgeç
++            </Button>
++            <Button onClick={() => m.mutate()} disabled={gerekce.trim().length < 3 || m.isPending} className="bg-unity hover:bg-unity-koyu">
++              {m.isPending && <Loader2 className="h-4 w-4 animate-spin" />} Yenile ve bas
++            </Button>
++          </div>
++        </div>
++      </DialogContent>
++    </Dialog>
++  );
++}
++
+ function KullaniciPenceresi({ k, kapat }: { k: Kullanici | null; kapat: () => void }) {
+   const qc = useQueryClient();
+   const [adSoyad, setAdSoyad] = useState(k?.adSoyad || "");
+   const [kullaniciAdi, setKullaniciAdi] = useState(k?.kullaniciAdi || "");
+   const [sifre, setSifre] = useState("");
++  const [sicilNo, setSicilNo] = useState(k?.sicilNo || "");
++  const [pin, setPin] = useState("");
+   const [roller, setRoller] = useState<Rol[]>(k?.roller || []);
++  const sicilDegisti = sicilNo.trim() !== (k?.sicilNo || "");
+   const m = useMutation({
+     mutationFn: () =>
+       k
+-        ? api(`/tanimlar/kullanicilar/${k.id}`, { yontem: "PATCH", govde: { adSoyad: adSoyad.trim(), roller, ...(sifre ? { sifre } : {}) } })
+-        : api("/tanimlar/kullanicilar", { govde: { adSoyad: adSoyad.trim(), kullaniciAdi: kullaniciAdi.trim().toLowerCase(), sifre, roller } }),
++        ? api(`/tanimlar/kullanicilar/${k.id}`, {
++            yontem: "PATCH",
++            govde: { adSoyad: adSoyad.trim(), roller, ...(sifre ? { sifre } : {}), ...(sicilDegisti ? { sicilNo: sicilNo.trim() } : {}), ...(pin ? { pin } : {}) },
++          })
++        : api("/tanimlar/kullanicilar", {
++            govde: {
++              adSoyad: adSoyad.trim(),
++              kullaniciAdi: kullaniciAdi.trim().toLowerCase() || undefined,
++              sifre: sifre || undefined,
++              sicilNo: sicilNo.trim() || undefined,
++              pin: pin || undefined,
++              roller,
++            },
++          }),
+     onSuccess: () => {
+       toast.success(k ? "Kullanıcı güncellendi." : "Kullanıcı eklendi.");
+       qc.invalidateQueries({ queryKey: ["tanimlar"] });
+@@ -569,7 +716,18 @@ function KullaniciPenceresi({ k, kapat }: { k: Kullanici | null; kapat: () => vo
+     },
+     onError: (e) => toast.error(hataMesaji(e, "Kaydedilemedi.")),
+   });
+-  const eksik = !adSoyad.trim() || !roller.length || (!k && (!kullaniciAdi.trim() || sifre.length < 8)) || (!!sifre && sifre.length < 8);
++  const pinGecerli = !pin || /^\d{4,8}$/.test(pin);
++  const webGirisi = !!kullaniciAdi.trim() && sifre.length >= 8;
++  const kartGirisi = !!sicilNo.trim() && /^\d{4,8}$/.test(pin);
++  const pinGerekli = !!sicilNo.trim() && sicilDegisti && !k?.pinVar && !pin;
++  const eksik =
++    !adSoyad.trim() ||
++    !roller.length ||
++    (!k && !webGirisi && !kartGirisi) ||
++    (!k && !!kullaniciAdi.trim() && sifre.length < 8) ||
++    (!!sifre && sifre.length < 8) ||
++    !pinGecerli ||
++    pinGerekli;
+   return (
+     <Dialog open onOpenChange={(o) => !o && kapat()}>
+       <DialogContent className="max-w-xl p-0">
+@@ -593,6 +751,23 @@ function KullaniciPenceresi({ k, kapat }: { k: Kullanici | null; kapat: () => vo
+               <input className={cn(girdi, "pl-9")} type="text" value={sifre} onChange={(e) => setSifre(e.target.value)} autoComplete="new-password" />
+             </div>
+           </Alan>
++          <Alan etiket="Sicil no" ipucu={k?.kartKodu && sicilDegisti ? "Sicil değişirse mevcut kart geçersiz olur, yeni kart basılmalı" : "Personel kartında yazar"}>
++            <input className={cn(girdi, "font-mono")} value={sicilNo} onChange={(e) => setSicilNo(e.target.value.replace(/\s/g, ""))} autoComplete="off" />
++          </Alan>
++          <Alan etiket={k?.pinVar ? "Yeni PIN (değiştirmek için)" : "PIN"} ipucu="4-8 rakam · kartla girişte kullanılır">
++            <input
++              className={cn(girdi, "font-mono", !pinGecerli && "border-unity")}
++              value={pin}
++              inputMode="numeric"
++              onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 8))}
++              autoComplete="off"
++            />
++          </Alan>
++          {!k && (
++            <p className="-mt-2 text-[11px] text-tas-400 sm:col-span-2">
++              Web'e girecek kişiye kullanıcı adı ve şifre, yalnızca el terminali kullanacak kişiye sicil no ve PIN verin. İkisi birden de olabilir.
++            </p>
++          )}
+           <div className="sm:col-span-2">
+             <span className="text-xs font-semibold uppercase tracking-wider text-tas-500">Yetkiler</span>
+             <div className="mt-2 flex flex-wrap gap-2">
+diff --git a/sunucu/PERSONEL_KARTI_KURULUM.md b/sunucu/PERSONEL_KARTI_KURULUM.md
+new file mode 100644
+index 0000000..85db0b0
+--- /dev/null
++++ b/sunucu/PERSONEL_KARTI_KURULUM.md
+@@ -0,0 +1,74 @@
++# Personel kartı: kurulum ve geri alma (16 Aralık 2026)
++
++Bu güncelleme, her personel için 100×50 mm etikete basılan bir kart ekler. Kartı el terminalinde okutan kişi o personel olarak işlem yapar.
++
++Ekranda ne değişir (Tanımlar → Kullanıcılar):
++- Yeni sütun: **Sicil / personel kartı**. Kartı olan kişinin kodu yeşil görünür, kartı olmayanda "Kart basılmadı" yazar.
++- **Kart bas**: Kişinin kartı yoksa önce kart oluşturulur, sonra yazdırma penceresi açılır. Kartı varsa aynı kart yeniden basılır ve kod değişmez.
++- **Yenile**: Kart kaybolursa ya da çalınırsa kullanılır. Gerekçe istenir. Yeni kod üretilir ve eski kart o an geçersiz olur.
++- **Tüm kartları bas**: Sicil numarası olan bütün aktif kişileri basar. Kartı olmayanlara önce kart oluşturulur, var olan kartlar değişmez. Her kart ayrı bir etikete basılır.
++- Kullanıcı penceresine **Sicil no** ve **PIN** alanları eklendi. Yalnızca el terminali kullanacak bir kişi, kullanıcı adı ve şifre olmadan sicil no ve PIN ile tanımlanabilir.
++
++Güvenli kural:
++- Kart kodu `PR-<sicil>-<4 karakter>` biçimindedir, örneğin `PR-1215-TMNP`. Son 4 karakter rastgeledir. Birbirine benzeyen harfler kullanılmaz (0/O, 1/I gibi).
++- Kartı basılan kişi yalnızca tam kart koduyla tanınır. Biri `PR-1215` yazıp barkod basarsa sistem bu barkodu kabul etmez.
++- Kartı henüz basılmamış kişi eskisi gibi sicil numarasıyla tanınır. Bu yüzden kurulumdan sonra bugünkü çalışma bozulmaz.
++- Kiosk ekranında kartla giriş henüz yok, orada herkes yine kullanıcı adı ve şifreyle girer. Sunucu tarafı (kart + PIN) hazır, ekranı kiosk aşamasında yapılacak.
++- Sicil numarası değişirse eski kart geçersiz olur ve yeni kart basılmalıdır.
++- Değişiklik izinde kart kodu maskeli görünür (`PR-1215-••••`). Gerçek kod ekranda yalnızca yöneticiye görünür.
++
++Veritabanında `009_personel_karti.sql` çalışır. Bu dosya `kullanici` tablosuna iki boş sütun ekler: `kart_kodu` ve `kart_zamani`. Başka hiçbir tabloya dokunmaz.
++
++## Kurulum
++
++Mac'te:
++```bash
++scp ~/Downloads/iso-kys-personel-karti.patch root@178.105.208.113:/opt/iso-kys/
++```
++
++Sunucuda:
++```bash
++# 1) Yedek
++cd /opt/iso-kys/sunucu
++ZAMAN=$(date +%Y%m%d_%H%M); echo $ZAMAN
++docker compose exec -T yedek sh -c "pg_dump -Fc -f /yedekler/kart_oncesi_$ZAMAN.dump && pg_restore --list /yedekler/kart_oncesi_$ZAMAN.dump >/dev/null" && echo "VERITABANI YEDEGI TAMAM"
++cd /opt/iso-kys && git status --short > sunucu/yedekler/kod_durumu_kart_$ZAMAN.txt && git diff > sunucu/yedekler/kod_oncesi_kart_$ZAMAN.diff && echo "KOD DURUMU KAYDEDILDI"
++docker tag iso-kys-api:latest iso-kys-api:kart-oncesi && docker tag iso-kys-web:latest iso-kys-web:kart-oncesi && echo "IMAJ YEDEGI TAMAM"
++
++# 2) Kontrol ve uygulama
++git apply --check iso-kys-personel-karti.patch && echo "PATCH UYGULANABILIR"
++git apply iso-kys-personel-karti.patch && echo "PATCH UYGULANDI"
++
++# 3) Derleme (calisan sistem bu sirada etkilenmez)
++cd /opt/iso-kys/sunucu && docker compose build api web
++
++# 4) Calistirma ve test
++docker compose up -d --no-deps api web
++sleep 20; docker compose ps
++docker compose logs --tail 30 api | grep -E "009|API calisiyor|HATA"
++docker compose exec -T api node scripts/terminal-sozlesme-testi.js
++```
++
++## Geri alma
++
++**Hızlı (derleme yok, birkaç saniye):** Program bir önceki haline döner. Veritabanındaki iki yeni sütun yerinde kalır ama eski program bunları kullanmaz. Bu durumda basılmış kartlar terminalde çalışmaz, web girişi etkilenmez.
++```bash
++cd /opt/iso-kys/sunucu
++docker tag iso-kys-api:kart-oncesi iso-kys-api:latest
++docker tag iso-kys-web:kart-oncesi iso-kys-web:latest
++docker compose up -d --no-deps --force-recreate api web
++```
++
++**Tam temizlik (kod ve veritabanı):** SQL komutu, kod geri alınmadan önce çalıştırılır, çünkü `geri-al-009.sql` dosyası yamayla gelir. Bu işlemden sonra basılmış bütün kartlar geçersiz olur.
++```bash
++cd /opt/iso-kys/sunucu
++docker compose exec -T yedek sh -c "pg_dump -Fc -f /yedekler/kart_geri_alma_oncesi_$(date +%Y%m%d_%H%M).dump" && echo "SU ANKI DURUM YEDEKLENDI"
++docker compose stop api
++docker compose exec -T yedek psql -v ON_ERROR_STOP=1 < geri-al-009.sql && echo "VERITABANI GERI ALINDI"
++cd /opt/iso-kys && git apply -R iso-kys-personel-karti.patch && echo "KOD GERI ALINDI"
++cd sunucu
++docker tag iso-kys-api:kart-oncesi iso-kys-api:latest
++docker tag iso-kys-web:kart-oncesi iso-kys-web:latest
++docker compose up -d --no-deps --force-recreate api web
++```
++Bu geri alma yalnızca personel kartını kaldırır. Etiket baskısı ile terminalin 1. ve 2. aşaması çalışmaya devam eder.
+diff --git a/sunucu/geri-al-009.sql b/sunucu/geri-al-009.sql
+new file mode 100644
+index 0000000..e08b14d
+--- /dev/null
++++ b/sunucu/geri-al-009.sql
+@@ -0,0 +1,7 @@
++-- 009_personel_karti.sql'i geri alir: kart kodlari silinir, herkes yeniden sicil numarasiyla girer.
++-- Basilmis kartlar gecersiz olur. Calistirmadan once API durdurulmali:  docker compose stop api
++BEGIN;
++DROP INDEX IF EXISTS kullanici_kart_kodu;
++ALTER TABLE kullanici DROP COLUMN IF EXISTS kart_kodu, DROP COLUMN IF EXISTS kart_zamani;
++DELETE FROM _migration WHERE ad = '009_personel_karti.sql';
++COMMIT;

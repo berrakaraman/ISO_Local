@@ -1,5 +1,6 @@
 // Tanimlar -> Terminaller (yalnizca yonetici): el terminali cihazlari, anahtarlari, rol eslesmesi, PIN ve
-// makine dogrulama ayari, baglanti yokken okutulup reddedilen ("sorunlu") okutmalar.
+// makine dogrulama ayari, uzaktan yazilim guncelleme (TerminalYazilim.tsx), baglanti yokken okutulup reddedilen
+// ("sorunlu") okutmalar.
 // Terminal yazilimi yalnizca dort rol tanir (OPERATOR, DEPO, SEF, ADMIN). Bizim rollerimizin terminalde
 // hangisini acacagi burada secilir; rol adlarimiz degisse de terminale dokunmak gerekmez.
 import { useState } from "react";
@@ -14,6 +15,7 @@ import { api, hataMesaji } from "@/lib/api";
 import { ROL_ADLARI, type Rol } from "@/lib/oturum";
 import { tarihSaat, tr } from "@/lib/sozluk";
 import { cn } from "@/lib/utils";
+import { TerminalYazilim } from "./TerminalYazilim";
 
 type Cihaz = {
   id: string;
@@ -73,6 +75,7 @@ function TerminalYonetimi() {
   return (
     <div className="space-y-6">
       <Cihazlar cihazlar={durum.data.cihazlar} />
+      <TerminalYazilim />
       <Sorunlar />
       <Yetkiler d={durum.data} key={JSON.stringify([durum.data.eslesme, durum.data.pinZorunlu, durum.data.makineZorunlu])} />
     </div>

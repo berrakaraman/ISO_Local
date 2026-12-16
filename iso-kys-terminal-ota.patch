@@ -1,0 +1,1669 @@
+diff --git a/.gitignore b/.gitignore
+index 02ce7d3..ef3e16b 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -25,6 +25,9 @@ Thumbs.db
+ # Veritabani yedekleri (git'e girmez; harici diske de kopyalayin)
+ backend/yedekler/
+ 
++# El terminali yazilim paketleri (yerelde; sunucuda docker volume)
++backend/veri/
++
+ # Sunucu: yedekler ve gizli ayarlar
+ sunucu/yedekler/
+ sunucu/ilk-sifreler.txt
+diff --git a/backend/.dockerignore b/backend/.dockerignore
+index 04c97dc..ebb638b 100644
+--- a/backend/.dockerignore
++++ b/backend/.dockerignore
+@@ -2,6 +2,7 @@ node_modules
+ .env
+ .env.*
+ yedekler
++veri
+ *.log
+ Dockerfile
+ .dockerignore
+diff --git a/backend/Dockerfile b/backend/Dockerfile
+index 9d56738..8b69d8d 100644
+--- a/backend/Dockerfile
++++ b/backend/Dockerfile
+@@ -8,6 +8,8 @@ RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+ COPY src ./src
+ COPY scripts ./scripts
+ ENV NODE_ENV=production
++# El terminali yazilim paketleri burada durur (docker volume). Klasor node kullanicisina ait olmali ki yazilabilsin.
++RUN mkdir -p /app/veri/terminal-yazilim && chown -R node:node /app/veri
+ USER node
+ EXPOSE 5001
+ # Her acilista yalnizca henuz uygulanmamis migration'lar calisir (veri silinmez), sonra API baslar
+diff --git a/backend/scripts/terminal-sozlesme-testi.js b/backend/scripts/terminal-sozlesme-testi.js
+index d82a638..7028919 100644
+--- a/backend/scripts/terminal-sozlesme-testi.js
++++ b/backend/scripts/terminal-sozlesme-testi.js
+@@ -152,6 +152,19 @@ async function main() {
+     sonuc("Govde JSON ve durum = ok", ping.veri?.durum === "ok", ping.metin);
+     sonuc("Date basligi var (cihaz saati buradan ayarlanir)", !!ping.basliklar.get("date"));
+     sonuc("Yanit 64 KB'tan kucuk", ping.metin.length < 64 * 1024);
++    sonuc("Ping'de guncelleme alani true/false", typeof ping.veri?.guncelleme === "boolean", ping.metin);
++
++    // Uzaktan yazilim guncelleme: yalnizca kayit yazmayan yollar (paket yuklemez, sonuc yazmaz)
++    console.log("\nOTA. GET /guncelleme ve paket");
++    const gu = await istek("/guncelleme", { anahtar });
++    sonuc("GET /guncelleme 200 ve guncelleme true/false", gu.durum === 200 && typeof gu.veri?.guncelleme === "boolean", `${gu.durum} ${gu.metin}`);
++    if (gu.veri?.guncelleme === true) {
++      sonuc("Teklifte surum, boyut, sha256, yol, kosullar var",
++        !!gu.veri.surum && gu.veri.boyut > 0 && /^[0-9a-f]{64}$/.test(gu.veri.sha256) && gu.veri.yol.startsWith("/api/terminal/v1/guncelleme/paket/") && !!gu.veri.kosullar,
++        gu.metin);
++    }
++    hataBicimi("Olmayan paket", await istek(`/guncelleme/paket/${crypto.randomUUID()}`, { anahtar }), 404, "PAKET_YOK");
++    hataBicimi("Gecersiz guncelleme sonucu", await istek("/guncelleme/sonuc", { anahtar, yontem: "POST", govde: { surum: "0.0.0", sonuc: "UYDURMA" } }), 400, "SONUC_GECERSIZ");
+     const kayit = (await db.query("SELECT cihaz_kimligi, yazilim, son_gorulme FROM terminal_cihaz WHERE id = $1", [cihaz.id])).rows[0];
+     sonuc("X-Cihaz-Id ve X-Yazilim cihaz kaydina yazildi", kayit.cihaz_kimligi === "UT-TEST000000" && kayit.yazilim === "sozlesme-testi" && !!kayit.son_gorulme);
+ 
+@@ -398,6 +411,7 @@ async function main() {
+     sonuc("Web uclari hala kullanici oturumu istiyor (401 OTURUM_YOK)", web.durum === 401 && web.veri?.hata?.kod === "OTURUM_YOK", web.metin);
+   } finally {
+     if (testKullanici) await db.query("DELETE FROM terminal_bildirim_okundu WHERE zaman >= $1 AND kullanici_id = $2", [testBaslangic, testKullanici]);
++    await db.query("DELETE FROM terminal_guncelleme_olay WHERE cihaz_id = $1", [cihaz.id]);
+     await db.query("DELETE FROM terminal_istek WHERE cihaz_id = $1", [cihaz.id]);
+     await db.query("DELETE FROM terminal_sorun WHERE cihaz_id = $1", [cihaz.id]);
+     await db.query("DELETE FROM terminal_makine_dogrulama WHERE cihaz_id = $1", [cihaz.id]);
+diff --git a/backend/scripts/terminal-yazilim-testi.js b/backend/scripts/terminal-yazilim-testi.js
+new file mode 100644
+index 0000000..1f563b9
+--- /dev/null
++++ b/backend/scripts/terminal-yazilim-testi.js
+@@ -0,0 +1,212 @@
++// El terminali uzaktan yazilim guncelleme (OTA) uctan uca testi.
++// Kayit YAZAR (test paketi, test cihazlari): yalnizca BOS bir test veritabaninda calistirin (gercek sunucuda CALISTIRMAYIN).
++//   npm run db:reset   (sonra API'yi baslatin)
++//   node scripts/terminal-yazilim-testi.js
++// Sunucuda guvenli kontrol: scripts/terminal-sozlesme-testi.js (ping'deki "guncelleme" alanini da denetler).
++const crypto = require("crypto");
++const { pool: db } = require("../src/config/db");
++const tY = require("../src/services/terminal-yazilim");
++
++const API = process.env.API || `http://127.0.0.1:${process.env.PORT || 5001}/api`;
++const T = `${API}/terminal/v1`;
++let gecen = 0;
++let kalan = 0;
++const sonuc = (ad, kosul, detay) => {
++  if (kosul) {
++    gecen++;
++    console.log(`  ✔ ${ad}`);
++  } else {
++    kalan++;
++    console.log(`  ✘ ${ad}${detay ? `\n      ${detay}` : ""}`);
++  }
++};
++
++async function web(token, yontem, yol, govde, { ham, tip } = {}) {
++  const r = await fetch(`${API}${yol}`, {
++    method: yontem,
++    headers: { "Content-Type": tip || "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
++    body: ham !== undefined ? ham : govde ? JSON.stringify(govde) : undefined,
++  });
++  const veri = await r.json().catch(() => ({}));
++  return { durum: r.status, veri };
++}
++
++async function term(anahtar, yol, { yontem = "GET", govde, basliklar = {}, yazilim } = {}) {
++  const r = await fetch(`${T}${yol}`, {
++    method: yontem,
++    headers: {
++      "Content-Type": "application/json",
++      Authorization: `Bearer ${anahtar}`,
++      "X-Cihaz-Id": "UT-OTATEST",
++      ...(yazilim ? { "X-Yazilim": yazilim } : {}),
++      ...basliklar,
++    },
++    body: govde ? JSON.stringify(govde) : undefined,
++  });
++  const tampon = Buffer.from(await r.arrayBuffer());
++  let veri = null;
++  try {
++    veri = JSON.parse(tampon.toString("utf8"));
++  } catch {
++    /* ikili veri */
++  }
++  return { durum: r.status, veri, tampon, basliklar: r.headers };
++}
++
++async function main() {
++  const s = await fetch(`${API}/saglik`).catch(() => null);
++  if (!s || s.status !== 200) throw new Error("API calismiyor");
++  const n = (await db.query("SELECT count(*)::int AS n FROM terminal_yazilim")).rows[0].n;
++  if (n > 0) throw new Error("Bu test BOS veritabani ister (npm run db:reset)");
++
++  console.log("\nKarar kurallari (veritabanisiz)");
++  const yayin = { yazilim_id: "p1", surum: "2.0.0", hedef_tumu: false, hedef_cihazlar: ["c1"] };
++  const k = (c, y, o, simdi) => tY.karar(c, y, o, simdi);
++  sonuc("Yayin yoksa teklif yok", k({ id: "c1", yazilim: "1.0" }, null, null).durum === "YAYIN_YOK");
++  sonuc("Hedef disindaki cihaza teklif yok", k({ id: "c2", yazilim: "1.0" }, yayin, null).durum === "HEDEF_DISI");
++  sonuc("Hedefteki cihaza teklif var", k({ id: "c1", yazilim: "1.0" }, yayin, null).teklif === true);
++  sonuc("Ayni surumdeyse GUNCEL, teklif yok", k({ id: "c1", yazilim: "2.0.0" }, yayin, null).durum === "GUNCEL");
++  sonuc("GERI_DONULDU sonrasi teklif kesilir", k({ id: "c1", yazilim: "1.0" }, yayin, { sonuc: "GERI_DONULDU" }).teklif === false);
++  sonuc("YENIDEN_DENE sonrasi teklif yeniden var", k({ id: "c1", yazilim: "1.0" }, yayin, { sonuc: "YENIDEN_DENE" }).teklif === true);
++  sonuc("ERTELENDI sonrasi teklif surer", k({ id: "c1", yazilim: "1.0" }, yayin, { sonuc: "ERTELENDI" }).teklif === true);
++  const simdi = Date.now();
++  sonuc("TAMAM'dan hemen sonra KURULUYOR, teklif yok",
++    k({ id: "c1", yazilim: "1.0" }, yayin, { sonuc: "TAMAM", zaman: new Date(simdi - 60_000) }, simdi).durum === "KURULUYOR");
++  const gec = k({ id: "c1", yazilim: "1.0" }, yayin, { sonuc: "TAMAM", zaman: new Date(simdi - 11 * 60_000) }, simdi);
++  sonuc("TAMAM'dan 10 dk sonra surum hala eskiyse BASARISIZ (surum uyusmadi)", gec.durum === "BASARISIZ" && gec.surumUyusmadi && !gec.teklif);
++  sonuc("Hepsine yayinda herkes hedefte", k({ id: "c9", yazilim: "1.0" }, { ...yayin, hedef_tumu: true }, null).teklif === true);
++
++  console.log("\nHazirlik");
++  const berra = (await web(null, "POST", "/auth/giris", { kullaniciAdi: "berra", sifre: "Berra.1234" })).veri.token;
++  const mehmet = (await web(null, "POST", "/auth/giris", { kullaniciAdi: "mehmet", sifre: "Mehmet.1234" })).veri.token;
++  const c1 = (await web(berra, "POST", "/tanimlar/terminal/cihazlar", { ad: "OTA-1" })).veri;
++  const c2 = (await web(berra, "POST", "/tanimlar/terminal/cihazlar", { ad: "OTA-2" })).veri;
++  sonuc("Iki test terminali acildi", !!c1.anahtar && !!c2.anahtar);
++
++  console.log("\nPing (yayin yokken)");
++  let r = await term(c1.anahtar, "/ping", { yazilim: "1.4.4", basliklar: { "X-Ekran": "E-1.0" } });
++  sonuc("ping -> guncelleme: false", r.durum === 200 && r.veri.guncelleme === false && r.veri.durum === "ok", JSON.stringify(r.veri));
++  r = await term(c1.anahtar, "/guncelleme", { yazilim: "1.4.4" });
++  sonuc("GET /guncelleme -> guncelleme: false, mevcut 1.4.4", r.veri?.guncelleme === false && r.veri.surum_mevcut === "1.4.4", JSON.stringify(r.veri));
++  const ekranKolon = (await db.query("SELECT ekran_yazilim FROM terminal_cihaz WHERE id = $1", [c1.id])).rows[0].ekran_yazilim;
++  sonuc("X-Ekran basligi kaydedildi", ekranKolon === "E-1.0");
++
++  console.log("\nYukleme (raf)");
++  const paket = crypto.randomBytes(300 * 1024 + 7); // 300 KB'lik sahte paket
++  const ozet = crypto.createHash("sha256").update(paket).digest("hex");
++  const yukle = (surum, govde, tip = "application/octet-stream", token = berra) =>
++    web(token, "POST", `/tanimlar/terminal/yazilim?surum=${encodeURIComponent(surum)}&dosyaAdi=et-terminal.bin&notlar=${encodeURIComponent("Deneme paketi")}`, null, { ham: govde, tip });
++  r = await yukle("1.5.0", paket, "application/octet-stream", mehmet);
++  sonuc("Yonetici olmayan yukleyemez -> 403", r.durum === 403, JSON.stringify(r));
++  r = await yukle("1 5 0", paket);
++  sonuc("Gecersiz surum -> 400", r.durum === 400);
++  r = await yukle("1.5.0", JSON.stringify({ a: 1 }), "application/json");
++  sonuc("octet-stream olmayan -> 400", r.durum === 400);
++  r = await yukle("1.5.0", paket);
++  sonuc("Paket yuklendi -> 201, sha256 dogru", r.durum === 201 && r.veri.sha256 === ozet && r.veri.boyut === paket.length, JSON.stringify(r.veri));
++  const p1 = r.veri.id;
++  r = await yukle("1.5.0", paket);
++  sonuc("Ayni surum ikinci kez -> 409 ZATEN_VAR", r.durum === 409 && r.veri.hata?.kod === "ZATEN_VAR");
++  r = await yukle("1.6.0", Buffer.alloc(0));
++  sonuc("Bos dosya -> 400", r.durum === 400);
++  r = await yukle("9.9.9", Buffer.alloc(tY.EN_BUYUK + 1));
++  sonuc("16 MB'tan buyuk -> 413 COK_BUYUK", r.durum === 413 && r.veri.hata?.kod === "COK_BUYUK", JSON.stringify(r));
++  const artik = require("fs").readdirSync(tY.DIZIN).filter((f) => f.startsWith(".yukleniyor"));
++  sonuc("Yarim kalan gecici dosya kalmadi", artik.length === 0, artik.join(","));
++  r = await term(c1.anahtar, "/ping", { yazilim: "1.4.4" });
++  sonuc("Rafta bekleyen paket cihaza gorunmez", r.veri.guncelleme === false);
++
++  console.log("\nYayin: once yalnizca OTA-1");
++  r = await web(berra, "POST", `/tanimlar/terminal/yazilim/${p1}/yayinla`, { hedefTumu: false, hedefCihazlar: [] });
++  sonuc("Hedefsiz secili yayin -> 400", r.durum === 400);
++  r = await web(berra, "POST", `/tanimlar/terminal/yazilim/${p1}/yayinla`, { hedefTumu: false, hedefCihazlar: [c1.id] });
++  sonuc("Yayina alindi (OTA-1)", r.durum === 200 && r.veri.yayin?.surum === "1.5.0", JSON.stringify(r.veri).slice(0, 200));
++  r = await term(c1.anahtar, "/ping", { yazilim: "1.4.4" });
++  sonuc("OTA-1 ping -> guncelleme: true", r.veri.guncelleme === true);
++  r = await term(c2.anahtar, "/ping", { yazilim: "1.4.4" });
++  sonuc("OTA-2 ping -> guncelleme: false (hedef disi)", r.veri.guncelleme === false);
++  r = await term(c1.anahtar, "/guncelleme", { yazilim: "1.4.4" });
++  const g = r.veri;
++  sonuc(
++    "GET /guncelleme -> surum, boyut, sha256, yol, kosullar",
++    g?.guncelleme === true && g.surum === "1.5.0" && g.boyut === paket.length && g.sha256 === ozet &&
++      g.yol === `/api/terminal/v1/guncelleme/paket/${p1}` && g.kosullar?.oturum_kapali === true && typeof g.kosullar.pil_en_az === "number",
++    JSON.stringify(g),
++  );
++  sonuc("Cevap 64 KB'tan kucuk", Buffer.byteLength(JSON.stringify(g)) < 64 * 1024);
++
++  console.log("\nIndirme");
++  r = await term(c1.anahtar, `/guncelleme/paket/${p1}`, { yazilim: "1.4.4" });
++  sonuc(
++    "Paket indi: 200, octet-stream, Content-Length, X-Sha256, icerik ayni",
++    r.durum === 200 && r.basliklar.get("content-type") === "application/octet-stream" &&
++      Number(r.basliklar.get("content-length")) === paket.length && r.basliklar.get("x-sha256") === ozet && r.tampon.equals(paket),
++    `${r.durum} ${r.basliklar.get("content-type")} ${r.basliklar.get("content-length")}`,
++  );
++  r = await term(c1.anahtar, `/guncelleme/paket/${p1}`, { yazilim: "1.4.4", basliklar: { Range: "bytes=1000-" } });
++  sonuc("Kaldigi yerden devam (Range) -> 206 ve dogru parca",
++    r.durum === 206 && r.tampon.equals(paket.subarray(1000)) && /^bytes 1000-/.test(r.basliklar.get("content-range") || ""), `${r.durum}`);
++  r = await term(c2.anahtar, `/guncelleme/paket/${p1}`, { yazilim: "1.4.4" });
++  sonuc("Hedef disi cihaz indiremez -> 404 PAKET_YOK", r.durum === 404 && r.veri?.hata?.kod === "PAKET_YOK");
++  r = await term("utk_yanlis", `/guncelleme/paket/${p1}`);
++  sonuc("Anahtarsiz/yanlis anahtar -> 401", r.durum === 401);
++
++  console.log("\nSonuc bildirimi");
++  const bildir = (anahtar, govde, yazilim = "1.4.4") => term(anahtar, "/guncelleme/sonuc", { yontem: "POST", govde, yazilim });
++  r = await bildir(c1.anahtar, { olay_id: "e1", surum: "1.5.0", sonuc: "UYDURMA" });
++  sonuc("Gecersiz sonuc -> 400 SONUC_GECERSIZ", r.durum === 400 && r.veri.hata?.kod === "SONUC_GECERSIZ");
++  r = await bildir(c1.anahtar, { olay_id: "e2", surum: "1.5.0", sonuc: "ERTELENDI", neden: "Oturum açık" });
++  sonuc("ERTELENDI kaydedildi", r.durum === 200);
++  r = await term(c1.anahtar, "/ping", { yazilim: "1.4.4" });
++  sonuc("ERTELENDI sonrasi teklif surer", r.veri.guncelleme === true);
++  r = await bildir(c1.anahtar, { olay_id: "e3", surum: "1.5.0", sonuc: "BASLADI" });
++  r = await bildir(c1.anahtar, { olay_id: "e3", surum: "1.5.0", sonuc: "BASLADI" });
++  sonuc("Ayni olay_id ikinci kez -> 409 (cift kayit yok)", r.durum === 409);
++  r = await bildir(c1.anahtar, { olay_id: "e4", surum: "1.5.0", sonuc: "GERI_DONULDU", neden: "Ekran cevap vermedi", parcalar: { esp: "GERI_DONULDU", ekran: "HATA" }, sure_ms: 61234 });
++  sonuc("GERI_DONULDU kaydedildi", r.durum === 200);
++  r = await term(c1.anahtar, "/ping", { yazilim: "1.4.4" });
++  sonuc("Basarisiz olunca teklif kesilir (sonsuz dongu yok)", r.veri.guncelleme === false);
++  let panel = (await web(berra, "GET", "/tanimlar/terminal/yazilim")).veri;
++  let c1d = panel.cihazlar.find((c) => c.id === c1.id);
++  sonuc("Panelde OTA-1 BASARISIZ, parcalar gorunur", c1d.durum === "BASARISIZ" && c1d.sonOlay?.parcalar?.ekran === "HATA", JSON.stringify(c1d));
++  r = await web(berra, "POST", `/tanimlar/terminal/yazilim/cihaz/${c1.id}/yeniden-dene`, {});
++  sonuc("Yeniden dene", r.durum === 200);
++  r = await term(c1.anahtar, "/ping", { yazilim: "1.4.4" });
++  sonuc("Yeniden dene sonrasi teklif geri geldi", r.veri.guncelleme === true);
++  r = await bildir(c1.anahtar, { olay_id: "e5", surum: "1.5.0", sonuc: "TAMAM", parcalar: { esp: "TAMAM", ekran: "ATLANDI" }, sure_ms: 45000 });
++  r = await term(c1.anahtar, "/ping", { yazilim: "1.4.4" });
++  sonuc("TAMAM dedi, yeniden basliyor: teklif yok", r.veri.guncelleme === false);
++  r = await term(c1.anahtar, "/ping", { yazilim: "1.5.0" });
++  sonuc("Yeni surumle geldi: guncelleme: false", r.veri.guncelleme === false);
++  panel = (await web(berra, "GET", "/tanimlar/terminal/yazilim")).veri;
++  c1d = panel.cihazlar.find((c) => c.id === c1.id);
++  sonuc("Panelde OTA-1 GUNCEL (1.5.0)", c1d.durum === "GUNCEL" && c1d.yazilim === "1.5.0");
++  sonuc("Panelde OTA-2 HEDEF_DISI", panel.cihazlar.find((c) => c.id === c2.id).durum === "HEDEF_DISI");
++  sonuc("Olay gecmisi panelde", panel.olaylar.length >= 5);
++
++  console.log("\nHepsine yay, sonra yayindan kaldir");
++  r = await web(berra, "POST", `/tanimlar/terminal/yazilim/${p1}/yayinla`, { hedefTumu: true });
++  r = await term(c2.anahtar, "/ping", { yazilim: "1.4.4" });
++  sonuc("Hepsine acilinca OTA-2 de goruyor", r.veri.guncelleme === true);
++  r = await web(berra, "POST", "/tanimlar/terminal/yazilim/yayindan-kaldir", { gerekce: "test" });
++  sonuc("Yayindan kaldirildi", r.durum === 200 && r.veri.yayin === null);
++  r = await term(c2.anahtar, "/ping", { yazilim: "1.4.4" });
++  sonuc("Kaldirilinca kimse gormuyor", r.veri.guncelleme === false);
++  r = await term(c2.anahtar, `/guncelleme/paket/${p1}`, { yazilim: "1.4.4" });
++  sonuc("Kaldirilinca indirilemiyor -> 404", r.durum === 404);
++
++  const iz = (await db.query("SELECT count(*)::int AS n FROM degisiklik_izi WHERE tablo IN ('terminal_yazilim','terminal_yazilim_yayin')")).rows[0].n;
++  sonuc("Degisiklik izine yazildi (yukleme + 2 yayin + kaldirma)", iz >= 4, String(iz));
++  const zincir = (await web(berra, "GET", "/panel/iz-dogrula")).veri;
++  sonuc("Iz zinciri saglam", zincir && (zincir.saglam === true || zincir.gecerli === true || zincir.durum === "ok"), JSON.stringify(zincir).slice(0, 200));
++
++  console.log(`\n${gecen} gecti, ${kalan} kaldi\n`);
++  await db.end();
++  process.exit(kalan ? 1 : 0);
++}
++
++main().catch(async (e) => {
++  console.error("\nTEST DURDU:", e.message);
++  await db.end().catch(() => {});
++  process.exit(1);
++});
+diff --git a/backend/src/db/migrations/011_terminal_yazilim.sql b/backend/src/db/migrations/011_terminal_yazilim.sql
+new file mode 100644
+index 0000000..97d7259
+--- /dev/null
++++ b/backend/src/db/migrations/011_terminal_yazilim.sql
+@@ -0,0 +1,54 @@
++-- El terminali uzaktan yazilim guncelleme (OTA).
++-- Yonetici paketi yukler (raf), yayina alir (once secili cihazlara ya da hepsine); terminal ping'de
++-- "guncelleme": true gorunce paketi ister, indirir, kurar ve sonucu bildirir.
++-- Sunucu paketin icine bakmaz: ESP yazilimi ve ekran dosyalarini ayirmak terminalin isidir.
++-- Paket dosyalari veritabaninda DEGIL, API'nin "terminal-yazilim" klasorunde durur (docker volume).
++-- Yalnizca YENI tablolar ve terminal_cihaz'a bos bir kolon eklenir; mevcut veriye dokunulmaz.
++-- Geri alma: sunucu/geri-al-011.sql
++
++-- Raf: yuklenen paketler. Silinmez; yanlis paket yayina alinmaz, o kadar.
++CREATE TABLE terminal_yazilim (
++  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
++  firma_id       uuid NOT NULL REFERENCES firma(id),
++  surum          text NOT NULL,                  -- terminalin kurulumdan sonra X-Yazilim'de bildirecegi surum
++  dosya_adi      text NOT NULL,                  -- yuklenen dosyanin adi (bilgi icin)
++  boyut          bigint NOT NULL CHECK (boyut > 0),
++  sha256         text NOT NULL,                  -- dosyanin parmak izi (hex, 64 karakter)
++  notlar         text,
++  yukleyen       uuid REFERENCES kullanici(id),
++  yukleme_zamani timestamptz NOT NULL DEFAULT now(),
++  UNIQUE (firma_id, surum)
++);
++
++-- Yayin: firma basina tek satir. yazilim_id bos ise yayinda paket yok.
++-- hedef_tumu = false ise yalnizca hedef_cihazlar'daki terminaller paketi gorur (once tek cihazda deneme).
++CREATE TABLE terminal_yazilim_yayin (
++  firma_id       uuid PRIMARY KEY REFERENCES firma(id),
++  yazilim_id     uuid REFERENCES terminal_yazilim(id),
++  hedef_tumu     boolean NOT NULL DEFAULT false,
++  hedef_cihazlar uuid[] NOT NULL DEFAULT '{}',
++  yayinlayan     uuid REFERENCES kullanici(id),
++  guncelleme     timestamptz NOT NULL DEFAULT now()
++);
++
++-- Guncelleme olaylari: terminalin bildirdigi sonuclar (BASLADI, TAMAM, GERI_DONULDU, HATA, ERTELENDI)
++-- ve yoneticinin "yeniden dene" kaydi (YENIDEN_DENE). Yalnizca eklenir.
++CREATE TABLE terminal_guncelleme_olay (
++  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
++  firma_id    uuid NOT NULL REFERENCES firma(id),
++  cihaz_id    uuid NOT NULL REFERENCES terminal_cihaz(id),
++  yazilim_id  uuid REFERENCES terminal_yazilim(id),
++  surum       text,                               -- terminalin bildirdigi hedef surum
++  eski_surum  text,                               -- o an cihazin X-Yazilim degeri
++  sonuc       text NOT NULL CHECK (sonuc IN ('BASLADI','TAMAM','GERI_DONULDU','HATA','ERTELENDI','YENIDEN_DENE')),
++  neden       text,
++  parcalar    jsonb,                              -- terminalin istedigi gibi: {"esp": "TAMAM", "ekran": "ATLANDI"}
++  sure_ms     integer,
++  olay_id     text,                               -- terminalin olay numarasi (ayni bildirim iki kez yazilmaz)
++  kullanici_id uuid REFERENCES kullanici(id),     -- YENIDEN_DENE'yi yapan yonetici
++  zaman       timestamptz NOT NULL DEFAULT now()
++);
++CREATE INDEX terminal_guncelleme_olay_cihaz ON terminal_guncelleme_olay (cihaz_id, yazilim_id, zaman DESC);
++
++-- Ekran surumu: terminal X-Ekran basligini gonderirse yazilir (istege bagli, yalnizca bilgi)
++ALTER TABLE terminal_cihaz ADD COLUMN ekran_yazilim text;
+diff --git a/backend/src/routes/tanim.routes.js b/backend/src/routes/tanim.routes.js
+index 66c7b8d..a13f9af 100644
+--- a/backend/src/routes/tanim.routes.js
++++ b/backend/src/routes/tanim.routes.js
+@@ -675,6 +675,163 @@ router.post(
+   }),
+ );
+ 
++// ---- El terminali yazilim guncelleme (yalnizca ADMIN) ----
++// Raf -> yayin -> terminal kendisi alir. Ayrinti: services/terminal-yazilim.js
++const tYazilim = require("../services/terminal-yazilim");
++const fsp = require("fs/promises");
++
++// GET /api/tanimlar/terminal/yazilim -> raf, yayin, cihazlarin durumu, son olaylar
++router.get(
++  "/terminal/yazilim",
++  rol(ROLLER.ADMIN),
++  sar(async (req, res) => res.json(await tYazilim.panelDurumu(pool, req.ctx.firmaId))),
++);
++
++// POST /api/tanimlar/terminal/yazilim?surum=1.5.0&dosyaAdi=et.bin&notlar=...
++// Govde: dosyanin kendisi (Content-Type: application/octet-stream). Paket rafa konur; hicbir cihaz gormez.
++router.post(
++  "/terminal/yazilim",
++  rol(ROLLER.ADMIN),
++  sar(async (req, res) => {
++    const surum = String(req.query.surum || "").trim();
++    if (!tYazilim.SURUM_DESENI.test(surum)) throw hatalar.gecersiz("Surum harf, rakam ve nokta olmali (ornek: 1.5.0)");
++    const dosyaAdi = String(req.query.dosyaAdi || "paket.bin").replace(/[\\/\u0000-\u001f]/g, "_").slice(0, 120) || "paket.bin";
++    const notlar = req.query.notlar ? String(req.query.notlar).trim().slice(0, 300) : null;
++    if (!String(req.headers["content-type"] || "").startsWith("application/octet-stream")) {
++      throw hatalar.gecersiz("Dosya application/octet-stream olarak gonderilmeli");
++    }
++    const F = req.ctx.firmaId;
++    const var_ = await pool.query("SELECT 1 FROM terminal_yazilim WHERE firma_id = $1 AND surum = $2", [F, surum]);
++    if (var_.rowCount) throw hatalar.engel(`${surum} surumu rafta zaten var. Yeni paket icin yeni surum numarasi verin.`, "ZATEN_VAR");
++
++    let kayit;
++    try {
++      kayit = await tYazilim.govdeyiKaydet(req);
++    } catch (e) {
++      if (e.kod === "COK_BUYUK") throw new (require("../lib/hata").HttpHata)(413, "Dosya en cok 16 MB olabilir", "COK_BUYUK");
++      throw hatalar.gecersiz("Dosya alinamadi, tekrar deneyin");
++    }
++    try {
++      if (kayit.boyut === 0) throw hatalar.gecersiz("Dosya bos");
++      const yeni = await tx(async (c) => {
++        const r = await bir(
++          c,
++          `INSERT INTO terminal_yazilim (firma_id, surum, dosya_adi, boyut, sha256, notlar, yukleyen)
++           VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, surum, boyut, sha256`,
++          [F, surum, dosyaAdi, kayit.boyut, kayit.sha256, notlar, req.ctx.kullaniciId],
++        );
++        await fsp.rename(kayit.gecici, tYazilim.dosyaYolu(r.id)); // dosya yerine konmadan kayit tamamlanmaz
++        await izYaz(c, req.ctx, {
++          tablo: "terminal_yazilim",
++          kayitId: r.id,
++          islem: "EKLEME",
++          degisiklikler: [{ alan: "surum", eski: null, yeni: `${surum} · ${kayit.boyut} bayt · sha256 ${kayit.sha256}` }],
++        });
++        return r;
++      });
++      res.status(201).json({ ...yeni, boyut: Number(yeni.boyut) });
++    } catch (e) {
++      await fsp.rm(kayit.gecici, { force: true }).catch(() => {});
++      if (e.code === "23505") throw hatalar.engel(`${surum} surumu rafta zaten var`, "ZATEN_VAR");
++      throw e;
++    }
++  }),
++);
++
++// POST /api/tanimlar/terminal/yazilim/:id/yayinla  { hedefTumu: boolean, hedefCihazlar: [cihazId], gerekce? }
++// Ayni anda tek paket yayinda olur; yeni paket yayina alininca onceki yayindan kalkar.
++router.post(
++  "/terminal/yazilim/:id/yayinla",
++  rol(ROLLER.ADMIN),
++  sar(async (req, res) => {
++    const F = req.ctx.firmaId;
++    const b = req.body || {};
++    const hedefTumu = !!b.hedefTumu;
++    const hedefler = hedefTumu ? [] : d.dizi(b.hedefCihazlar, "Hedef terminaller", { min: 1, max: 200 }).map(String);
++    const gerekce = d.metin(b.gerekce, "Gerekce", { zorunlu: false, max: 500 });
++    await tx(async (c) => {
++      const p = await bir(c, "SELECT id, surum FROM terminal_yazilim WHERE id = $1 AND firma_id = $2", [req.params.id, F]);
++      if (!p) throw hatalar.bulunamadi("Paket bulunamadi");
++      try {
++        await fsp.access(tYazilim.dosyaYolu(p.id));
++      } catch {
++        throw hatalar.engel("Paket dosyasi sunucuda yok; paketi yeniden yukleyin", "DOSYA_YOK");
++      }
++      let adlar = [];
++      if (!hedefTumu) {
++        const r = await c.query("SELECT id, ad FROM terminal_cihaz WHERE firma_id = $1 AND aktif AND id = ANY($2::uuid[])", [F, hedefler]);
++        if (r.rowCount !== new Set(hedefler).size) throw hatalar.gecersiz("Secilen terminallerden biri bulunamadi ya da iptal edilmis");
++        adlar = r.rows.map((x) => x.ad).sort();
++      }
++      const eski = await tYazilim.yayinOku(c, F);
++      await c.query(
++        `INSERT INTO terminal_yazilim_yayin (firma_id, yazilim_id, hedef_tumu, hedef_cihazlar, yayinlayan, guncelleme)
++         VALUES ($1, $2, $3, $4, $5, now())
++         ON CONFLICT (firma_id) DO UPDATE SET yazilim_id = EXCLUDED.yazilim_id, hedef_tumu = EXCLUDED.hedef_tumu,
++              hedef_cihazlar = EXCLUDED.hedef_cihazlar, yayinlayan = EXCLUDED.yayinlayan, guncelleme = now()`,
++        [F, p.id, hedefTumu, hedefTumu ? [] : [...new Set(hedefler)], req.ctx.kullaniciId],
++      );
++      await izYaz(c, req.ctx, {
++        tablo: "terminal_yazilim_yayin",
++        kayitId: F,
++        islem: "GUNCELLEME",
++        degisiklikler: [
++          { alan: "yayindaki_surum", eski: eski?.surum || null, yeni: p.surum },
++          { alan: "hedef", eski: null, yeni: hedefTumu ? "Tum terminaller" : adlar.join(", ") },
++        ],
++        gerekce,
++      });
++    });
++    res.json(await tYazilim.panelDurumu(pool, F));
++  }),
++);
++
++// POST /api/tanimlar/terminal/yazilim/yayindan-kaldir { gerekce? } -> terminaller yeni paket gormez (kurulmus olan kalir)
++router.post(
++  "/terminal/yazilim/yayindan-kaldir",
++  rol(ROLLER.ADMIN),
++  sar(async (req, res) => {
++    const F = req.ctx.firmaId;
++    const gerekce = d.metin(req.body?.gerekce, "Gerekce", { zorunlu: false, max: 500 });
++    await tx(async (c) => {
++      const eski = await tYazilim.yayinOku(c, F);
++      if (!eski) throw hatalar.engel("Yayinda paket yok", "YANLIS_DURUM");
++      await c.query("UPDATE terminal_yazilim_yayin SET yazilim_id = NULL, yayinlayan = $2, guncelleme = now() WHERE firma_id = $1", [
++        F,
++        req.ctx.kullaniciId,
++      ]);
++      await izYaz(c, req.ctx, {
++        tablo: "terminal_yazilim_yayin",
++        kayitId: F,
++        islem: "DURUM",
++        degisiklikler: [{ alan: "yayindaki_surum", eski: eski.surum, yeni: null }],
++        gerekce,
++      });
++    });
++    res.json(await tYazilim.panelDurumu(pool, F));
++  }),
++);
++
++// POST /api/tanimlar/terminal/yazilim/cihaz/:cihazId/yeniden-dene
++// Terminal bu paketi kuramadigini bildirdiyse (GERI_DONULDU / HATA) paket ona bir daha teklif edilmez; bu kayitla yeniden edilir.
++router.post(
++  "/terminal/yazilim/cihaz/:cihazId/yeniden-dene",
++  rol(ROLLER.ADMIN),
++  sar(async (req, res) => {
++    const F = req.ctx.firmaId;
++    const yayin = await tYazilim.yayinOku(pool, F);
++    if (!yayin) throw hatalar.engel("Yayinda paket yok", "YANLIS_DURUM");
++    const cihaz = await bir(pool, "SELECT id, ad, yazilim FROM terminal_cihaz WHERE id = $1 AND firma_id = $2 AND aktif", [req.params.cihazId, F]);
++    if (!cihaz) throw hatalar.bulunamadi("Terminal bulunamadi");
++    await pool.query(
++      `INSERT INTO terminal_guncelleme_olay (firma_id, cihaz_id, yazilim_id, surum, eski_surum, sonuc, kullanici_id)
++       VALUES ($1, $2, $3, $4, $5, 'YENIDEN_DENE', $6)`,
++      [F, cihaz.id, yayin.yazilim_id, yayin.surum, cihaz.yazilim, req.ctx.kullaniciId],
++    );
++    res.json(await tYazilim.panelDurumu(pool, F));
++  }),
++);
++
+ // ---- Genel tanim uclari ----
+ 
+ // GET /api/tanimlar/:tur?hepsi=1  (hepsi=1 pasifleri de getirir)
+diff --git a/backend/src/routes/terminal.routes.js b/backend/src/routes/terminal.routes.js
+index c1404ce..0272383 100644
+--- a/backend/src/routes/terminal.routes.js
++++ b/backend/src/routes/terminal.routes.js
+@@ -19,6 +19,7 @@ const t = require("../services/terminal");
+ const v = require("../services/terminal-veri");
+ const { kartlaKullaniciBul } = require("../services/personelKarti");
+ const islem = require("../services/terminal-islem");
++const yazilim = require("../services/terminal-yazilim");
+ 
+ const router = express.Router();
+ const hata = (durum, kod, mesaj) => new HttpHata(durum, mesaj, kod);
+@@ -39,12 +40,15 @@ async function cihazDogrula(req, _res, next) {
+ 
+     const kimlik = String(req.headers["x-cihaz-id"] || "").slice(0, 60) || null;
+     const yazilim = String(req.headers["x-yazilim"] || "").slice(0, 60) || null;
+-    await pool.query(
++    const ekran = String(req.headers["x-ekran"] || "").slice(0, 60) || null; // istege bagli: ekran (DWIN) surumu
++    const g = await pool.query(
+       `UPDATE terminal_cihaz SET son_gorulme = now(),
+-              cihaz_kimligi = COALESCE($2, cihaz_kimligi), yazilim = COALESCE($3, yazilim)
+-        WHERE id = $1`,
+-      [cihaz.id, kimlik, yazilim],
++              cihaz_kimligi = COALESCE($2, cihaz_kimligi), yazilim = COALESCE($3, yazilim),
++              ekran_yazilim = COALESCE($4, ekran_yazilim)
++        WHERE id = $1 RETURNING yazilim`,
++      [cihaz.id, kimlik, yazilim, ekran],
+     );
++    cihaz.yazilim = g.rows[0]?.yazilim || null; // guncelleme karari bu surumle verilir
+     req.cihaz = cihaz;
+     // Mevcut servislerin kullandigi baglam: degisiklik izinde "cihaz" olarak terminalin adi gorunur
+     req.ctx = { firmaId: cihaz.firma_id, kullaniciId: null, cihaz: kimlik || cihaz.ad };
+@@ -97,9 +101,19 @@ async function tekrarKoruma(req, res, next) {
+ router.use(cihazDogrula, tekrarKoruma);
+ 
+ // ---- 1. GET /ping : dakikada bir nabiz ----
+-router.get("/ping", (req, res) => {
+-  res.json({ durum: "ok", zaman: new Date().toISOString(), cihaz: req.cihaz.ad });
+-});
++// "guncelleme": true ise bu terminal icin yayinda yeni yazilim paketi var (ayrinti: GET /guncelleme).
++router.get(
++  "/ping",
++  sar(async (req, res) => {
++    let guncelleme = false;
++    try {
++      guncelleme = !!(await yazilim.teklif(pool, req.cihaz));
++    } catch (e) {
++      console.error("[terminal] guncelleme kontrolu yapilamadi:", e.message); // nabiz yine cevap verir
++    }
++    res.json({ durum: "ok", zaman: new Date().toISOString(), cihaz: req.cihaz.ad, guncelleme });
++  }),
++);
+ 
+ // ---- 2. POST /oturum : personel karti okutulunca ----
+ // Istek: {"kart": "S-1043"}  (Tanimlar -> Terminaller'de "PIN sor" aciksa: {"kart", "pin"})
+@@ -275,6 +289,76 @@ router.post(
+   }),
+ );
+ 
++// =================== Uzaktan yazilim guncelleme (OTA) ===================
++// Ayrinti: services/terminal-yazilim.js. Terminal, ping cevabinda "guncelleme": true gorunce bu uclari kullanir.
++
++// GET /guncelleme -> {"guncelleme": false} ya da {"guncelleme": true, "surum", "boyut", "sha256", "yol", "notlar", "kosullar"}
++router.get(
++  "/guncelleme",
++  sar(async (req, res) => {
++    const p = await yazilim.teklif(pool, req.cihaz);
++    res.json(p ? yazilim.teklifDisari(p) : { guncelleme: false, surum_mevcut: req.cihaz.yazilim || "" });
++  }),
++);
++
++// GET /guncelleme/paket/{id} -> paketin kendisi (application/octet-stream). Range desteklenir (yarida kalan indirme
++// kaldigi yerden devam eder). Yalnizca o an bu terminale teklif edilen paket indirilebilir.
++router.get(
++  "/guncelleme/paket/:id",
++  sar(async (req, res) => {
++    const p = await yazilim.teklif(pool, req.cihaz);
++    if (!p || p.yazilim_id !== req.params.id) throw hata(404, "PAKET_YOK", "Bu terminal için yayında paket yok");
++    const yol = yazilim.dosyaYolu(p.yazilim_id);
++    await new Promise((resolve, reject) => {
++      res.sendFile(
++        yol,
++        {
++          acceptRanges: true,
++          cacheControl: false,
++          lastModified: false,
++          etag: false,
++          headers: { "Content-Type": "application/octet-stream", "X-Sha256": p.sha256, "X-Surum": p.surum },
++        },
++        (err) => {
++          if (!err) return resolve();
++          if (res.headersSent) return resolve(); // baglanti yarida koptu: terminal Range ile devam eder
++          if (err.code === "ENOENT") return reject(hata(404, "PAKET_YOK", "Paket dosyası sunucuda bulunamadı"));
++          return reject(err);
++        },
++      );
++    });
++  }),
++);
++
++// POST /guncelleme/sonuc {"olay_id", "surum", "sonuc", "neden"?, "parcalar"?, "sure_ms"?}
++//   sonuc: BASLADI | TAMAM | GERI_DONULDU | HATA | ERTELENDI
++//   parcalar: terminalin kendi ayirdigi parcalarin sonucu, ornek {"esp": "TAMAM", "ekran": "ATLANDI"}
++router.post(
++  "/guncelleme/sonuc",
++  sar(async (req, res) => {
++    const b = req.body || {};
++    const sonuc = String(b.sonuc || "").toUpperCase();
++    if (!yazilim.CIHAZ_SONUCLARI.includes(sonuc)) throw hata(400, "SONUC_GECERSIZ", "Geçersiz güncelleme sonucu");
++    const surum = String(b.surum ?? "").trim().slice(0, 32);
++    if (!surum) throw hata(400, "SURUM_YOK", "Sürüm gerekli");
++    let parcalar = null;
++    if (b.parcalar && typeof b.parcalar === "object" && !Array.isArray(b.parcalar)) {
++      parcalar = {};
++      for (const [k, v] of Object.entries(b.parcalar).slice(0, 8)) parcalar[String(k).slice(0, 20)] = String(v ?? "").slice(0, 40);
++    }
++    const sure = Number.isFinite(Number(b.sure_ms)) && Number(b.sure_ms) >= 0 ? Math.min(Math.round(Number(b.sure_ms)), 2147483647) : null;
++    const neden = b.neden ? String(b.neden).slice(0, 200) : null;
++    const p = await pool.query("SELECT id FROM terminal_yazilim WHERE firma_id = $1 AND surum = $2", [req.cihaz.firma_id, surum]);
++    await pool.query(
++      `INSERT INTO terminal_guncelleme_olay (firma_id, cihaz_id, yazilim_id, surum, eski_surum, sonuc, neden, parcalar, sure_ms, olay_id)
++       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
++      [req.cihaz.firma_id, req.cihaz.id, p.rows[0]?.id || null, surum, req.cihaz.yazilim, sonuc, neden, parcalar, sure,
++        b.olay_id ? String(b.olay_id).slice(0, 100) : null],
++    );
++    res.json({ durum: "ok" });
++  }),
++);
++
+ // ---- Sozlesmede olmayan adres ----
+ router.use((req, _res, next) => next(hata(404, "ADRES_YOK", `Böyle bir uç yok: ${req.method} ${req.path}`)));
+ 
+diff --git a/backend/src/services/terminal-yazilim.js b/backend/src/services/terminal-yazilim.js
+new file mode 100644
+index 0000000..a7c4e29
+--- /dev/null
++++ b/backend/src/services/terminal-yazilim.js
+@@ -0,0 +1,213 @@
++// El terminali uzaktan yazilim guncelleme (OTA).
++//
++// Akis:
++//   1. Yonetici paketi yukler (Tanimlar -> Terminaller -> Yazilim guncelleme). Paket rafta bekler, hicbir cihaz gormez.
++//   2. Yonetici paketi yayina alir: once secili terminallere (deneme), sonra hepsine.
++//   3. Terminal dakikada bir ping atar; ping cevabinda "guncelleme": true gorurse GET /guncelleme ile ayrintiyi,
++//      sonra paketi indirir, kurar ve POST /guncelleme/sonuc ile sonucu bildirir.
++//
++// Sunucu paketin icine BAKMAZ: ESP yazilimi ile ekran (DWIN) dosyalarini ayirmak terminalin isidir.
++// Paketin surumu = terminalin kurulumdan sonra X-Yazilim basliginda bildirecegi surum. Sunucu "guncel mi?"
++// sorusunu bununla cevaplar.
++//
++// Sonsuz dongu korumasi: terminal bir paketi kuramadigini (GERI_DONULDU / HATA) bildirirse o paket o terminale
++// bir daha teklif edilmez; yonetici ekrandan "Yeniden dene" diyene kadar.
++const fs = require("fs");
++const path = require("path");
++const crypto = require("crypto");
++
++// Paket dosyalarinin klasoru. Sunucuda docker volume (sunucu/docker-compose.yml: terminal-yazilim).
++const DIZIN = path.resolve(process.env.TERMINAL_YAZILIM_DIZINI || path.join(__dirname, "../../veri/terminal-yazilim"));
++
++// ESP32-S3'te 16 MB flash var; bundan buyuk paket zaten cihaza sigmaz.
++const EN_BUYUK = 16 * 1024 * 1024;
++
++// Surum: harf, rakam, nokta, tire, alt cizgi, arti (1.5.0, 1.5.0-rc1). Terminal X-Yazilim'de aynisini gonderir.
++const SURUM_DESENI = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$/;
++
++// Terminale "ne zaman kurabilirsin" bilgisi. Karari terminal verir; sunucu yalnizca soyler.
++const KURULUM_KOSULLARI = { oturum_kapali: true, kuyruk_bos: true, pil_en_az: 30 };
++
++// Terminalin bildirebilecegi sonuclar
++const CIHAZ_SONUCLARI = ["BASLADI", "TAMAM", "GERI_DONULDU", "HATA", "ERTELENDI"];
++
++// Terminal "TAMAM" dedikten sonra yeni surumle donmesi icin beklenen sure. Gecerse surum uyusmadi sayilir.
++const TAMAM_BEKLEME_MS = 10 * 60 * 1000;
++
++const dosyaYolu = (id) => path.join(DIZIN, `${id}.bin`);
++
++function dizinHazirla() {
++  fs.mkdirSync(DIZIN, { recursive: true });
++}
++
++// Istek govdesini gecici dosyaya yazar; ayni anda sha256 ve boyutu hesaplar. Sinir asilirsa yarida keser.
++// Donus: { gecici, boyut, sha256 }. Hata olursa gecici dosya silinir.
++function govdeyiKaydet(req) {
++  dizinHazirla();
++  const gecici = path.join(DIZIN, `.yukleniyor-${crypto.randomBytes(8).toString("hex")}`);
++  return new Promise((resolve, reject) => {
++    const ozet = crypto.createHash("sha256");
++    const yaz = fs.createWriteStream(gecici, { flags: "wx" });
++    let boyut = 0;
++    let bitti = false;
++    const hataylaBitir = (err) => {
++      if (bitti) return;
++      bitti = true;
++      req.unpipe(yaz);
++      yaz.destroy();
++      fs.rm(gecici, { force: true }, () => reject(err));
++    };
++    req.on("data", (parca) => {
++      boyut += parca.length;
++      if (boyut > EN_BUYUK) {
++        const e = new Error("Dosya cok buyuk");
++        e.kod = "COK_BUYUK";
++        hataylaBitir(e);
++        req.resume(); // kalan veriyi bosalt ki cevap gidebilsin
++        return;
++      }
++      ozet.update(parca);
++    });
++    req.on("aborted", () => hataylaBitir(new Error("Yukleme yarida kesildi")));
++    req.on("error", hataylaBitir);
++    yaz.on("error", hataylaBitir);
++    yaz.on("finish", () => {
++      if (bitti) return;
++      bitti = true;
++      resolve({ gecici, boyut, sha256: ozet.digest("hex") });
++    });
++    req.pipe(yaz);
++  });
++}
++
++async function yayinOku(db, firmaId) {
++  const r = await db.query(
++    `SELECT y.yazilim_id, y.hedef_tumu, y.hedef_cihazlar, y.guncelleme, k.ad_soyad AS yayinlayan,
++            p.surum, p.boyut, p.sha256, p.notlar
++       FROM terminal_yazilim_yayin y
++       LEFT JOIN terminal_yazilim p ON p.id = y.yazilim_id
++       LEFT JOIN kullanici k ON k.id = y.yayinlayan
++      WHERE y.firma_id = $1 AND y.yazilim_id IS NOT NULL`,
++    [firmaId],
++  );
++  return r.rows[0] || null;
++}
++
++// Bir cihazin yayindaki paket icin son olayi (YENIDEN_DENE dahil)
++async function sonOlay(db, cihazId, yazilimId) {
++  const r = await db.query(
++    `SELECT sonuc, neden, parcalar, zaman FROM terminal_guncelleme_olay
++      WHERE cihaz_id = $1 AND yazilim_id = $2 ORDER BY zaman DESC LIMIT 1`,
++    [cihazId, yazilimId],
++  );
++  return r.rows[0] || null;
++}
++
++// Saf karar fonksiyonu (veritabanina gitmez, test edilebilir).
++//   cihaz: { id, yazilim }   yayin: yayinOku sonucu ya da null   olay: sonOlay sonucu ya da null
++// Donus: { durum, teklif }
++//   durum: YAYIN_YOK | HEDEF_DISI | GUNCEL | BEKLIYOR | KURULUYOR | ERTELENDI | BASARISIZ
++function karar(cihaz, yayin, olay, simdi = Date.now()) {
++  if (!yayin) return { durum: "YAYIN_YOK", teklif: false };
++  if (!yayin.hedef_tumu && !(yayin.hedef_cihazlar || []).includes(cihaz.id)) return { durum: "HEDEF_DISI", teklif: false };
++  if (cihaz.yazilim && cihaz.yazilim === yayin.surum) return { durum: "GUNCEL", teklif: false };
++  const s = olay?.sonuc;
++  if (s === "GERI_DONULDU" || s === "HATA") return { durum: "BASARISIZ", teklif: false };
++  if (s === "TAMAM") {
++    // Terminal kurdu ve yeniden basliyor; yeni surumle gelmesi bekleniyor. Uzun surerse surum uyusmuyor demektir.
++    const gecen = simdi - new Date(olay.zaman).getTime();
++    return gecen < TAMAM_BEKLEME_MS ? { durum: "KURULUYOR", teklif: false } : { durum: "BASARISIZ", teklif: false, surumUyusmadi: true };
++  }
++  if (s === "BASLADI") return { durum: "KURULUYOR", teklif: true }; // yarida kalirsa terminal yeniden isteyebilir
++  if (s === "ERTELENDI") return { durum: "ERTELENDI", teklif: true };
++  return { durum: "BEKLIYOR", teklif: true };
++}
++
++// Bu terminale su an teklif edilen paket (yoksa null)
++async function teklif(db, cihaz) {
++  const yayin = await yayinOku(db, cihaz.firma_id);
++  if (!yayin) return null;
++  const olay = await sonOlay(db, cihaz.id, yayin.yazilim_id);
++  return karar(cihaz, yayin, olay).teklif ? yayin : null;
++}
++
++// Terminale gonderilen ayrinti (GET /guncelleme)
++function teklifDisari(p) {
++  return {
++    guncelleme: true,
++    surum: p.surum,
++    boyut: Number(p.boyut),
++    sha256: p.sha256,
++    yol: `/api/terminal/v1/guncelleme/paket/${p.yazilim_id}`,
++    notlar: p.notlar || "",
++    kosullar: KURULUM_KOSULLARI,
++  };
++}
++
++// Yonetici ekrani: raf, yayin, her cihazin durumu, son olaylar
++async function panelDurumu(db, firmaId) {
++  const [paketler, yayin, cihazlar, olaylar] = await Promise.all([
++    db.query(
++      `SELECT p.id, p.surum, p.dosya_adi, p.boyut, p.sha256, p.notlar, p.yukleme_zamani, k.ad_soyad AS yukleyen
++         FROM terminal_yazilim p LEFT JOIN kullanici k ON k.id = p.yukleyen
++        WHERE p.firma_id = $1 ORDER BY p.yukleme_zamani DESC`,
++      [firmaId],
++    ),
++    yayinOku(db, firmaId),
++    db.query(
++      `SELECT id, ad, yazilim, ekran_yazilim, son_gorulme,
++              (SELECT count(*)::int FROM terminal_oturum o WHERE o.cihaz_id = c.id AND o.bitis IS NULL) AS acik_oturum
++         FROM terminal_cihaz c WHERE firma_id = $1 AND aktif ORDER BY ad`,
++      [firmaId],
++    ),
++    db.query(
++      `SELECT o.id, o.zaman, o.sonuc, o.neden, o.parcalar, o.surum, o.eski_surum, o.sure_ms, c.ad AS cihaz, k.ad_soyad AS kullanici
++         FROM terminal_guncelleme_olay o
++         JOIN terminal_cihaz c ON c.id = o.cihaz_id
++         LEFT JOIN kullanici k ON k.id = o.kullanici_id
++        WHERE o.firma_id = $1 ORDER BY o.zaman DESC LIMIT 30`,
++      [firmaId],
++    ),
++  ]);
++  const cihazDurum = [];
++  for (const c of cihazlar.rows) {
++    const olay = yayin ? await sonOlay(db, c.id, yayin.yazilim_id) : null;
++    const k = karar(c, yayin, olay);
++    cihazDurum.push({ ...c, durum: k.durum, surum_uyusmadi: !!k.surumUyusmadi, son_olay: olay });
++  }
++  return {
++    paketler: paketler.rows.map((p) => ({ ...p, boyut: Number(p.boyut), yayinda: !!yayin && yayin.yazilim_id === p.id })),
++    yayin: yayin
++      ? {
++          yazilim_id: yayin.yazilim_id,
++          surum: yayin.surum,
++          hedef_tumu: yayin.hedef_tumu,
++          hedef_cihazlar: yayin.hedef_cihazlar || [],
++          yayinlayan: yayin.yayinlayan,
++          guncelleme: yayin.guncelleme,
++        }
++      : null,
++    cihazlar: cihazDurum,
++    olaylar: olaylar.rows,
++    en_buyuk: EN_BUYUK,
++    kosullar: KURULUM_KOSULLARI,
++  };
++}
++
++module.exports = {
++  DIZIN,
++  EN_BUYUK,
++  SURUM_DESENI,
++  KURULUM_KOSULLARI,
++  CIHAZ_SONUCLARI,
++  TAMAM_BEKLEME_MS,
++  dosyaYolu,
++  dizinHazirla,
++  govdeyiKaydet,
++  yayinOku,
++  sonOlay,
++  karar,
++  teklif,
++  teklifDisari,
++  panelDurumu,
++};
+diff --git a/docs/TERMINAL_OTA_SOZLESMESI.md b/docs/TERMINAL_OTA_SOZLESMESI.md
+new file mode 100644
+index 0000000..5a8c3d9
+--- /dev/null
++++ b/docs/TERMINAL_OTA_SOZLESMESI.md
+@@ -0,0 +1,131 @@
++# El terminali uzaktan yazılım güncelleme (OTA): sunucu sözleşmesi
++
++16 Aralık 2026 · Unity Otomasyon (Berra Karaman) → Akın Alemdar
++`docs/SUNUCU_API_SOZLESMESI.md` dosyasına **§14** olarak eklenebilir. Sunucu tarafı hazır ve 178.105.208.113 üzerinde çalışır.
++
++## Özet
++
++- Terminal güncellemeyi **aynı ERP adresinden** (`ayar erp`) ve **aynı cihaz anahtarıyla** (`Authorization: Bearer ...`) alır. İkinci bir adres ya da şifre gerekmez.
++- **Tek dosya = tek paket.** Sunucu paketin içine bakmaz; içinden ESP yazılımını ve ekran (DWIN) dosyalarını ayırmak ve ekrana yazmak terminalin işidir. Paketin biçimine sen karar verirsin.
++- Paketin **sürüm numarası** = terminalin kurulumdan sonra `X-Yazilim` başlığında göndereceği sürüm. Sunucu "bu terminal güncel mi?" sorusunu yalnızca buna bakarak cevaplar. (ET-01 şu an `1.4.4` gönderiyor.)
++- Yönetici paketi panelden yükler, önce seçili terminallere (örn. yalnızca ET-01) sonra hepsine yayınlar.
++
++## Akış
++
++```
++ping (dakikada bir) ──► "guncelleme": true ?
++        │ evet
++        ▼
++GET /guncelleme ──► surum, boyut, sha256, yol, kosullar
++        │ koşullar uygun değilse ──► POST /guncelleme/sonuc  ERTELENDI  (sonra tekrar dener)
++        ▼
++POST /guncelleme/sonuc  BASLADI
++GET  <yol>  (paket indirilir, Range ile kaldığı yerden devam edebilir)
++sha256 kontrolü → kurulum (ESP + ekran) → yeniden başlama → kendini deneme
++        │
++        ├─ sorun yok  ──► POST /guncelleme/sonuc  TAMAM, sonra yeni sürümle ping
++        └─ sorun var  ──► eski sürüme dön ──► POST /guncelleme/sonuc  GERI_DONULDU (ya da HATA)
++```
++
++## Başlıklar
++
++| Başlık | Durum | Açıklama |
++|---|---|---|
++| `X-Yazilim` | var (her istekte) | Paket sürümü. Kurulumdan sonra paketteki sürümün **aynısı** olmalı. |
++| `X-Ekran` | yeni, isteğe bağlı | Ekran (DWIN) dosyalarının sürümü. Yalnızca panelde gösterilir, karar vermez. |
++
++## Uçlar
++
++Tüm yollar `/api/terminal/v1` ile başlar. Hata gövdesi diğer uçlardakiyle aynı: `{"hata": {"kod", "mesaj"}}`.
++
++### 1. `GET /ping` (değişti: bir alan eklendi)
++
++```json
++{"durum": "ok", "zaman": "2026-12-16T14:00:00.000Z", "cihaz": "ET-01", "guncelleme": false}
++```
++
++`guncelleme: true` ise bu terminal için yayında bir paket var. Terminal tanımadığı alanları görmezden gelmeli (şu an da `zaman` ve `cihaz` alanlarını görmezden geliyor).
++
++### 14a. `GET /guncelleme`
++
++Paket yoksa:
++```json
++{"guncelleme": false, "surum_mevcut": "1.4.4"}
++```
++Paket varsa:
++```json
++{
++  "guncelleme": true,
++  "surum": "1.5.0",
++  "boyut": 2969600,
++  "sha256": "6461f559fcbeaa8721993e888437497a2a29fc8...(64 karakter, küçük harf hex)",
++  "yol": "/api/terminal/v1/guncelleme/paket/5d0c...-uuid",
++  "notlar": "Yeni ekran sayfaları",
++  "kosullar": {"oturum_kapali": true, "kuyruk_bos": true, "pil_en_az": 30}
++}
++```
++- `yol`: ERP adresinin sonuna eklenir (`ayar erp` + `yol`). Yedek adres (`erp2`) kullanılıyorsa onunla da çalışır.
++- `kosullar`: sunucunun isteği. **Karar terminalindir**: oturum açıksa, kuyrukta gönderilmemiş okutma varsa ya da pil düşükse kurmaz, `ERTELENDI` bildirir ve sonra tekrar dener.
++
++### 14b. `GET /guncelleme/paket/{id}`
++
++- Yanıt: paketin kendisi. `Content-Type: application/octet-stream`, `Content-Length`, `X-Sha256`, `X-Surum`.
++- `Range: bytes=N-` gönderilirse `206` ile N. bayttan devam eder (Wi-Fi koparsa baştan indirmek gerekmez).
++- Yalnızca **o an bu terminale teklif edilen** paket indirilebilir; değilse `404 PAKET_YOK`.
++- **Dikkat:** Sözleşmedeki "yanıt 64 KB'tan küçük" ve "toplam istek 8 sn" kuralları bu uca **uymaz**. Paket en çok 16 MB olabilir; doğrudan flash'a akıtılarak indirilmeli (`esp_https_ota` ya da `esp_ota_write`), RAM'e alınmamalı.
++- Terminal `Accept-Encoding` göndermemeli (sıkıştırılmış gelmesin, `Content-Length` = paket boyu olsun).
++
++### 14c. `POST /guncelleme/sonuc`
++
++```json
++{
++  "olay_id": "uuid4",
++  "surum": "1.5.0",
++  "sonuc": "GERI_DONULDU",
++  "neden": "Ekran yanıt vermedi",
++  "parcalar": {"esp": "GERI_DONULDU", "ekran": "HATA"},
++  "sure_ms": 72000
++}
++```
++Yanıt: `{"durum": "ok"}`. Aynı `olay_id` ikinci kez gelirse `409` döner, ikinci kayıt açılmaz.
++
++| `sonuc` | Ne zaman | Sunucu ne yapar |
++|---|---|---|
++| `BASLADI` | İndirmeye başlarken | Panelde "Kuruluyor". Teklif sürer (yarıda kalırsa tekrar isteyebilirsin). |
++| `ERTELENDI` | Koşullar uygun değil (`neden`: "Oturum açık", "Pil %18"...) | Teklif sürer, sonra tekrar dene. |
++| `TAMAM` | Kurdun, yeni yazılım kendini denedi ve onayladı | 10 dk içinde yeni sürümle (`X-Yazilim`) gelmen beklenir. Gelmezse panelde "Kurulamadı (sürüm uyuşmadı)" olur. |
++| `GERI_DONULDU` | Yeni yazılım açılmadı / kendini deneyemedi, eskiye dönüldü | **Bu paket bu terminale bir daha teklif edilmez** (sonsuz indirme döngüsü olmasın). Yönetici panelden "Yeniden dene" diyene kadar. |
++| `HATA` | İndirme, sha256, yazma vb. hata | `GERI_DONULDU` ile aynı. |
++
++- `parcalar`: içerik serbest (en çok 8 alan, değer en çok 40 karakter). Panelde olduğu gibi gösterilir. Önerimiz: `esp` ve `ekran` için `TAMAM` / `ATLANDI` / `HATA` / `GERI_DONULDU`.
++- `neden` en çok 200 karakter. `sure_ms` isteğe bağlı.
++- `GERI_DONULDU` bildirimi, eski yazılım açıldıktan sonra gönderilir. Bunun için eski yazılımın da bu ucu bilmesi gerekir; yani bu sözleşme **ilk OTA'lı sürümden** itibaren geçerli.
++
++## Senden beklediklerimiz (öneri)
++
++1. **Geri dönüş açık olsun** (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`). Yeni yazılım açılınca kendini denesin (Wi-Fi + ping + ekran cevap veriyor + okuyucu cevap veriyor); hepsi tamamsa `esp_ota_mark_app_valid_cancel_rollback()`, değilse `esp_ota_mark_app_invalid_rollback_and_reboot()`.
++2. **sha256 kontrolü zorunlu.** İndirilen dosyanın özeti `sha256` alanıyla tutmuyorsa kurma, `HATA` bildir.
++3. **İmza:** senin kararın. Çipe kalıcı ayar gerektirmeyen yol (`CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT`) da olur.
++4. **Sürüm kilidi (anti-rollback eFuse) şimdilik KAPALI.** Geri alınamıyor; açılırsa panelden eski sürüme dönülemez.
++5. **Ekran yazarken elektrik kesilirse:** paket ekrana tamamen yazılana kadar ESP'de silinmesin, açılışta yarım kalan yazma tamamlansın.
++
++## Deneme
++
++1. Berra panelden (Tanımlar → Terminaller → Yazılım güncelleme) paketi yükler: sürüm numarasını ve dosyayı girer.
++2. Yayına alırken "Yalnızca seçili terminaller" → **ET-01** seçilir.
++3. ET-01 en geç 1 dakika içinde ping'de `"guncelleme": true` görür.
++4. Panelde sırasıyla "Sırada → Kuruluyor → Güncel" görünür. Sorun olursa "Kurulamadı" ve senin gönderdiğin `neden` / `parcalar` görünür.
++
++Firmware hazır olmadan uçları bilgisayardan denemek için (ET-01 anahtarıyla, `ANAHTAR` ve `ID` yerine kendi değerlerini yaz):
++
++```bash
++S=https://178.105.208.113/api/terminal/v1
++A="Authorization: Bearer ANAHTAR"
++curl -s -H "$A" -H "X-Yazilim: 1.4.4" $S/ping
++curl -s -H "$A" -H "X-Yazilim: 1.4.4" $S/guncelleme
++curl -s -H "$A" -H "X-Yazilim: 1.4.4" -o paket.bin $S/guncelleme/paket/ID && shasum -a 256 paket.bin
++curl -s -H "$A" -H "X-Yazilim: 1.4.4" -H "Content-Type: application/json" \
++     -d '{"olay_id":"deneme-1","surum":"1.5.0","sonuc":"ERTELENDI","neden":"Elle deneme"}' $S/guncelleme/sonuc
++```
++
++Not: `curl` ile `X-Yazilim: 1.4.4` gönderildiğinde panelde ET-01'in sürümü 1.4.4 görünür. Deneme bitince gerçek terminal bir sonraki ping'de kendi sürümünü yeniden yazar.
+diff --git a/frontend/src/components/tanimlar/TerminalYazilim.tsx b/frontend/src/components/tanimlar/TerminalYazilim.tsx
+new file mode 100644
+index 0000000..06a0ad0
+--- /dev/null
++++ b/frontend/src/components/tanimlar/TerminalYazilim.tsx
+@@ -0,0 +1,491 @@
++// Tanimlar -> Terminaller -> Yazilim guncelleme (yalnizca yonetici).
++// Ayni akis UNITRACK'teki master guncelleme sayfasiyla: 1) dosyayi rafa yukle, 2) yayina al, 3) terminaller kendisi alir.
++// Sunucu paketin icine bakmaz; ESP yazilimi ile ekran dosyalarini terminal kendisi ayirir (Akin'in isi).
++import { useRef, useState } from "react";
++import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
++import { AlertTriangle, ChevronRight, Loader2, RotateCcw, Upload } from "lucide-react";
++import { toast } from "sonner";
++import { Alan, PencereBasligi, girdi } from "@/components/iso/FormParcalari";
++import { Button } from "@/components/ui/button";
++import { Dialog, DialogContent } from "@/components/ui/dialog";
++import { api, ApiHatasi, hataMesaji } from "@/lib/api";
++import { oturumKapat, oturumOku } from "@/lib/oturum";
++import { tarihSaat, tr } from "@/lib/sozluk";
++import { cn } from "@/lib/utils";
++
++type Olay = {
++  id?: string;
++  zaman: string;
++  sonuc: string;
++  neden: string | null;
++  parcalar: Record<string, string> | null;
++  surum?: string | null;
++  eskiSurum?: string | null;
++  sureMs?: number | null;
++  cihaz?: string;
++  kullanici?: string | null;
++};
++type Paket = {
++  id: string;
++  surum: string;
++  dosyaAdi: string;
++  boyut: number;
++  sha256: string;
++  notlar: string | null;
++  yuklemeZamani: string;
++  yukleyen: string | null;
++  yayinda: boolean;
++};
++type CihazDurum = {
++  id: string;
++  ad: string;
++  yazilim: string | null;
++  ekranYazilim: string | null;
++  sonGorulme: string | null;
++  acikOturum: number;
++  durum: "YAYIN_YOK" | "HEDEF_DISI" | "GUNCEL" | "BEKLIYOR" | "KURULUYOR" | "ERTELENDI" | "BASARISIZ";
++  surumUyusmadi: boolean;
++  sonOlay: Olay | null;
++};
++type Veri = {
++  paketler: Paket[];
++  yayin: { yazilimId: string; surum: string; hedefTumu: boolean; hedefCihazlar: string[]; yayinlayan: string | null; guncelleme: string } | null;
++  cihazlar: CihazDurum[];
++  olaylar: Olay[];
++  enBuyuk: number;
++  kosullar: { oturumKapali: boolean; kuyrukBos: boolean; pilEnAz: number };
++};
++
++const ANAHTAR = ["tanimlar", "terminal", "yazilim"];
++
++const DURUM: Record<CihazDurum["durum"], { ad: string; renk: string }> = {
++  YAYIN_YOK: { ad: "Yayında paket yok", renk: "bg-tas-100 text-tas-500" },
++  HEDEF_DISI: { ad: "Bu yayında değil", renk: "bg-tas-100 text-tas-500" },
++  GUNCEL: { ad: "Güncel", renk: "bg-uygun-acik text-uygun" },
++  BEKLIYOR: { ad: "Sırada (terminal soracak)", renk: "bg-dikkat-acik text-dikkat" },
++  KURULUYOR: { ad: "Kuruluyor", renk: "bg-dikkat-acik text-dikkat" },
++  ERTELENDI: { ad: "Ertelendi", renk: "bg-dikkat-acik text-dikkat" },
++  BASARISIZ: { ad: "Kurulamadı", renk: "bg-unity-acik text-unity" },
++};
++
++const SONUC_ADI: Record<string, string> = {
++  BASLADI: "İndirmeye başladı",
++  TAMAM: "Kurdu, yeniden başlıyor",
++  GERI_DONULDU: "Eski sürüme geri döndü",
++  HATA: "Hata",
++  ERTELENDI: "Terminal erteledi",
++  YENIDEN_DENE: "Yönetici: yeniden dene",
++};
++
++export const boyutYaz = (b: number) =>
++  b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(2).replace(".", ",")} MB` : `${Math.max(1, Math.round(b / 1024))} KB`;
++
++// Dosya, JSON olarak degil oldugu gibi (application/octet-stream) gonderilir; ilerleme cubugu icin XMLHttpRequest.
++function paketYukle(dosya: File, surum: string, notlar: string, ilerleme: (yuzde: number) => void) {
++  const token = oturumOku()?.token;
++  const q = new URLSearchParams({ surum, dosyaAdi: dosya.name, ...(notlar ? { notlar } : {}) });
++  return new Promise<Paket>((resolve, reject) => {
++    const x = new XMLHttpRequest();
++    x.open("POST", `/api/tanimlar/terminal/yazilim?${q}`);
++    x.setRequestHeader("Content-Type", "application/octet-stream");
++    if (token) x.setRequestHeader("Authorization", `Bearer ${token}`);
++    x.upload.onprogress = (e) => e.lengthComputable && ilerleme(Math.round((e.loaded / e.total) * 100));
++    x.onload = () => {
++      let veri: any = null;
++      try {
++        veri = JSON.parse(x.responseText);
++      } catch {
++        /* */
++      }
++      if (x.status >= 200 && x.status < 300) return resolve(veri);
++      if (x.status === 401 && token) oturumKapat();
++      const h = veri?.hata || {};
++      reject(new ApiHatasi(x.status, h.kod || "HATA", h.mesaj || `Yüklenemedi (${x.status})`));
++    };
++    x.onerror = () => reject(new ApiHatasi(0, "AG_HATASI", "Sunucuya ulaşılamıyor"));
++    x.send(dosya);
++  });
++}
++
++export function TerminalYazilim() {
++  const q = useQuery({ queryKey: ANAHTAR, queryFn: () => api<Veri>("/tanimlar/terminal/yazilim"), refetchInterval: 15_000 });
++  return (
++    <div className="overflow-hidden rounded-xl border border-tas-200 bg-white">
++      <div className="border-b border-tas-200 p-4">
++        <h2 className="font-display text-2xl font-bold italic text-murekkep">Yazılım güncelleme</h2>
++        <p className="text-xs text-tas-400">
++          Yeni terminal yazılımı buradan uzaktan dağıtılır. Paket tek dosyadır: içindeki cihaz yazılımını ve ekran dosyalarını terminal kendisi ayırıp
++          kurar.
++        </p>
++      </div>
++      {q.isLoading ? (
++        <Loader2 className="mx-auto my-8 h-5 w-5 animate-spin text-tas-400" />
++      ) : q.isError || !q.data ? (
++        <p className="p-4 text-sm text-unity">{hataMesaji(q.error, "Güncelleme bilgileri yüklenemedi.")}</p>
++      ) : (
++        <div className="grid gap-0 lg:grid-cols-[1fr_380px]">
++          <div className="min-w-0 border-tas-200 lg:border-r">
++            <CihazTablosu v={q.data} />
++            <Olaylar olaylar={q.data.olaylar} />
++          </div>
++          <Adimlar v={q.data} />
++        </div>
++      )}
++    </div>
++  );
++}
++
++function CihazTablosu({ v }: { v: Veri }) {
++  const qc = useQueryClient();
++  const yeniden = useMutation({
++    mutationFn: (id: string) => api<Veri>(`/tanimlar/terminal/yazilim/cihaz/${id}/yeniden-dene`, { govde: {} }),
++    onSuccess: (d) => {
++      qc.setQueryData(ANAHTAR, d);
++      toast.success("Terminal bir sonraki sorusunda paketi yeniden alacak.");
++    },
++    onError: (e) => toast.error(hataMesaji(e, "Kaydedilemedi.")),
++  });
++  if (!v.cihazlar.length) return <p className="px-4 py-8 text-center text-sm text-tas-400">Aktif terminal yok.</p>;
++  return (
++    <div className="overflow-x-auto">
++      <table className="w-full text-sm">
++        <thead>
++          <tr className="border-b border-tas-200 bg-tas-50 text-left text-[11px] font-bold uppercase tracking-wider text-tas-500">
++            <th className="px-4 py-3">Terminal</th>
++            <th className="px-4 py-3">Şu anki sürüm</th>
++            <th className="px-4 py-3">Hedef</th>
++            <th className="px-4 py-3">Durum</th>
++            <th className="px-4 py-3 text-right">İşlem</th>
++          </tr>
++        </thead>
++        <tbody className="divide-y divide-tas-100">
++          {v.cihazlar.map((c) => {
++            const d = DURUM[c.durum];
++            const hedefte = c.durum !== "YAYIN_YOK" && c.durum !== "HEDEF_DISI";
++            return (
++              <tr key={c.id} className="align-top hover:bg-tas-50">
++                <td className="px-4 py-3">
++                  <div className="font-mono font-semibold text-murekkep">{c.ad}</div>
++                  {c.acikOturum > 0 && <div className="text-[11px] text-tas-400">Oturum açık: kurulumu bekletir</div>}
++                </td>
++                <td className="px-4 py-3 font-mono text-xs">
++                  {c.yazilim || "—"}
++                  {c.ekranYazilim && <div className="text-[11px] text-tas-400">Ekran {c.ekranYazilim}</div>}
++                </td>
++                <td className="px-4 py-3 font-mono text-xs">{hedefte ? v.yayin?.surum : "—"}</td>
++                <td className="px-4 py-3 text-xs">
++                  <span className={cn("rounded-full px-2.5 py-0.5 font-semibold", d.renk)}>{d.ad}</span>
++                  {c.sonOlay && hedefte && c.durum !== "GUNCEL" && (
++                    <div className="mt-1 text-[11px] text-tas-500">
++                      {c.surumUyusmadi
++                        ? `"Kurdum" dedi ama hâlâ ${c.yazilim || "eski sürüm"} bildiriyor`
++                        : `${SONUC_ADI[c.sonOlay.sonuc] || c.sonOlay.sonuc} · ${tarihSaat(c.sonOlay.zaman)}`}
++                      {c.sonOlay.neden && <div>{tr(c.sonOlay.neden)}</div>}
++                      {c.sonOlay.parcalar && <Parcalar p={c.sonOlay.parcalar} />}
++                    </div>
++                  )}
++                </td>
++                <td className="px-4 py-2 text-right">
++                  {c.durum === "BASARISIZ" && (
++                    <button
++                      onClick={() => yeniden.mutate(c.id)}
++                      disabled={yeniden.isPending}
++                      className="inline-flex h-8 whitespace-nowrap items-center gap-1 rounded-md border border-tas-200 px-2.5 text-xs font-semibold text-tas-600 hover:border-unity hover:text-unity"
++                    >
++                      <RotateCcw className="h-3.5 w-3.5" /> Yeniden dene
++                    </button>
++                  )}
++                </td>
++              </tr>
++            );
++          })}
++        </tbody>
++      </table>
++    </div>
++  );
++}
++
++function Parcalar({ p }: { p: Record<string, string> }) {
++  return (
++    <div className="mt-0.5 flex flex-wrap gap-1">
++      {Object.entries(p).map(([k, s]) => (
++        <span key={k} className="rounded bg-tas-100 px-1.5 py-px font-mono text-[10px] text-tas-600">
++          {k}: {s}
++        </span>
++      ))}
++    </div>
++  );
++}
++
++function Olaylar({ olaylar }: { olaylar: Olay[] }) {
++  const [acik, setAcik] = useState(true);
++  return (
++    <div className="border-t border-tas-200 px-4 py-3">
++      <button onClick={() => setAcik((x) => !x)} className="flex items-center gap-1 text-xs font-semibold text-tas-500 hover:text-unity">
++        <ChevronRight className={cn("h-3.5 w-3.5 transition", acik && "rotate-90")} /> Güncelleme geçmişi ({olaylar.length})
++      </button>
++      {acik &&
++        (olaylar.length === 0 ? (
++          <p className="mt-2 text-xs text-tas-400">Henüz kayıt yok.</p>
++        ) : (
++          <ul className="mt-2 divide-y divide-tas-100 text-xs">
++            {olaylar.map((o) => (
++              <li key={o.id} className="flex flex-wrap items-baseline gap-x-2 py-1.5">
++                <span className="w-28 shrink-0 text-tas-400">{tarihSaat(o.zaman)}</span>
++                <span className="font-mono font-semibold text-murekkep">{o.cihaz}</span>
++                <span className="font-mono text-tas-500">
++                  {o.eskiSurum || "?"} → {o.surum || "?"}
++                </span>
++                <span className={cn("font-semibold", o.sonuc === "GERI_DONULDU" || o.sonuc === "HATA" ? "text-unity" : "text-murekkep")}>
++                  {SONUC_ADI[o.sonuc] || o.sonuc}
++                </span>
++                {o.kullanici && <span className="text-tas-400">({tr(o.kullanici)})</span>}
++                {o.sureMs ? <span className="text-tas-400">{Math.round(o.sureMs / 1000)} sn</span> : null}
++                {o.neden && <span className="text-tas-500">· {tr(o.neden)}</span>}
++                {o.parcalar && <Parcalar p={o.parcalar} />}
++              </li>
++            ))}
++          </ul>
++        ))}
++    </div>
++  );
++}
++
++function AdimNo({ n }: { n: number }) {
++  return <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-murekkep text-sm font-bold text-white">{n}</span>;
++}
++
++function Adimlar({ v }: { v: Veri }) {
++  const qc = useQueryClient();
++  const [yayinla, setYayinla] = useState<Paket | null>(null);
++  const [raf, setRaf] = useState(false);
++  const kaldir = useMutation({
++    mutationFn: () => api<Veri>("/tanimlar/terminal/yazilim/yayindan-kaldir", { govde: {} }),
++    onSuccess: (d) => {
++      qc.setQueryData(ANAHTAR, d);
++      toast.success("Yayından kaldırıldı. Terminaller yeni paket görmez; kurulmuş olan yazılım değişmez.");
++    },
++    onError: (e) => toast.error(hataMesaji(e, "Kaldırılamadı.")),
++  });
++  const yayindaki = v.paketler.find((p) => p.yayinda);
++  const rafta = v.paketler.filter((p) => !p.yayinda);
++  const hedefAdlari = v.yayin && !v.yayin.hedefTumu ? v.cihazlar.filter((c) => v.yayin!.hedefCihazlar.includes(c.id)).map((c) => c.ad) : [];
++  return (
++    <div className="space-y-5 bg-tas-50/60 p-4">
++      <div className="flex gap-3">
++        <AdimNo n={1} />
++        <div className="min-w-0 flex-1">
++          <div className="font-semibold text-murekkep">Dosyayı yükle</div>
++          <p className="mb-2 text-xs text-tas-500">Yüklenen paket önce rafta bekler, hiçbir terminal görmez.</p>
++          <YuklemeFormu enBuyuk={v.enBuyuk} />
++        </div>
++      </div>
++
++      <div className="flex gap-3">
++        <AdimNo n={2} />
++        <div className="min-w-0 flex-1">
++          <div className="font-semibold text-murekkep">Yayına al</div>
++          <p className="mb-2 text-xs text-tas-500">Önce tek terminalde deneyin; sorun çıkmazsa tüm terminallere açın.</p>
++          {yayindaki && v.yayin ? (
++            <div className="rounded-lg border border-uygun/40 bg-white p-3">
++              <div className="flex items-center gap-2">
++                <span className="font-mono text-lg font-bold text-murekkep">{yayindaki.surum}</span>
++                <span className="rounded-full bg-uygun-acik px-2 py-0.5 text-[11px] font-semibold text-uygun">yayında</span>
++              </div>
++              <div className="mt-1 text-xs text-tas-500">
++                {v.yayin.hedefTumu ? "Tüm terminaller" : `Yalnızca: ${hedefAdlari.join(", ") || "—"}`}
++                {v.yayin.yayinlayan ? ` · ${tr(v.yayin.yayinlayan)}` : ""} · {tarihSaat(v.yayin.guncelleme)}
++              </div>
++              <div className="mt-2 flex flex-wrap gap-2">
++                {!v.yayin.hedefTumu && (
++                  <Button size="sm" onClick={() => setYayinla(yayindaki)} className="bg-murekkep hover:bg-unity">
++                    Hedefi değiştir / herkese aç
++                  </Button>
++                )}
++                <Button size="sm" variant="outline" disabled={kaldir.isPending} onClick={() => kaldir.mutate()}>
++                  {kaldir.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Yayından kaldır
++                </Button>
++              </div>
++            </div>
++          ) : (
++            <p className="rounded-lg border border-dashed border-tas-300 bg-white px-3 py-2.5 text-xs text-tas-500">Yayında paket yok.</p>
++          )}
++          <button onClick={() => setRaf((x) => !x)} className="mt-2 flex items-center gap-1 text-xs font-semibold text-tas-500 hover:text-unity">
++            <ChevronRight className={cn("h-3.5 w-3.5 transition", raf && "rotate-90")} /> Raftaki sürümler ({rafta.length})
++          </button>
++          {raf && (
++            <ul className="mt-2 space-y-2">
++              {rafta.length === 0 && <li className="text-xs text-tas-400">Rafta başka paket yok.</li>}
++              {rafta.map((p) => (
++                <li key={p.id} className="rounded-lg border border-tas-200 bg-white p-2.5 text-xs">
++                  <div className="flex items-center justify-between gap-2">
++                    <span className="font-mono text-sm font-bold text-murekkep">{p.surum}</span>
++                    <Button size="sm" onClick={() => setYayinla(p)} className="h-7 bg-unity px-2.5 text-xs hover:bg-unity-koyu">
++                      Yayına al
++                    </Button>
++                  </div>
++                  <div className="mt-0.5 text-tas-500">
++                    {p.dosyaAdi} · {boyutYaz(p.boyut)} · {tarihSaat(p.yuklemeZamani)}
++                    {p.yukleyen ? ` · ${tr(p.yukleyen)}` : ""}
++                  </div>
++                  {p.notlar && <div className="text-tas-600">{p.notlar}</div>}
++                  <div className="truncate font-mono text-[10px] text-tas-400" title={p.sha256}>
++                    sha256 {p.sha256}
++                  </div>
++                </li>
++              ))}
++            </ul>
++          )}
++        </div>
++      </div>
++
++      <div className="flex gap-3">
++        <AdimNo n={3} />
++        <div className="min-w-0 flex-1">
++          <div className="font-semibold text-murekkep">Terminal kendisi alır</div>
++          <p className="text-xs text-tas-500">
++            Terminal dakikada bir sunucuya sorar, yeni paketi görünce indirir ve kurar. Kurmadan önce şunları bekler:
++          </p>
++          <ul className="mt-1 list-disc pl-4 text-xs text-tas-500">
++            {v.kosullar.oturumKapali && <li>kimse oturum açmamış olsun,</li>}
++            {v.kosullar.kuyrukBos && <li>gönderilmemiş okutma kalmasın,</li>}
++            <li>pil en az %{v.kosullar.pilEnAz} olsun.</li>
++          </ul>
++          <p className="mt-1 text-xs text-tas-500">
++            Yeni yazılım açılmazsa terminal eski sürüme kendisi döner ve buraya "Kurulamadı" düşer; aynı paketi tekrar denemez. Sonuçlar soldaki
++            tabloda görünür.
++          </p>
++        </div>
++      </div>
++
++      {yayinla && <YayinPenceresi paket={yayinla} v={v} kapat={() => setYayinla(null)} />}
++    </div>
++  );
++}
++
++function YuklemeFormu({ enBuyuk }: { enBuyuk: number }) {
++  const qc = useQueryClient();
++  const [surum, setSurum] = useState("");
++  const [notlar, setNotlar] = useState("");
++  const [dosya, setDosya] = useState<File | null>(null);
++  const [yuzde, setYuzde] = useState<number | null>(null);
++  const girdiRef = useRef<HTMLInputElement>(null);
++  const m = useMutation({
++    mutationFn: () => paketYukle(dosya!, surum.trim(), notlar.trim(), setYuzde),
++    onSuccess: (p) => {
++      toast.success(`${p.surum} rafa kondu. Yayına almak için 2. adım.`);
++      setSurum("");
++      setNotlar("");
++      setDosya(null);
++      if (girdiRef.current) girdiRef.current.value = "";
++      qc.invalidateQueries({ queryKey: ANAHTAR });
++    },
++    onError: (e) => toast.error(hataMesaji(e, "Yüklenemedi.")),
++    onSettled: () => setYuzde(null),
++  });
++  const surumGecerli = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$/.test(surum.trim());
++  const buyuk = !!dosya && dosya.size > enBuyuk;
++  return (
++    <form
++      onSubmit={(e) => {
++        e.preventDefault();
++        if (dosya && surumGecerli && !buyuk) m.mutate();
++      }}
++      className="space-y-2"
++    >
++      <input className={cn(girdi, "font-mono")} value={surum} onChange={(e) => setSurum(e.target.value)} placeholder="Sürüm numarası, örn. 1.5.0" />
++      <input
++        ref={girdiRef}
++        type="file"
++        onChange={(e) => setDosya(e.target.files?.[0] || null)}
++        className="block w-full rounded-lg border border-tas-300 bg-white text-sm file:mr-3 file:h-10 file:border-0 file:bg-tas-100 file:px-3 file:font-semibold file:text-murekkep"
++      />
++      {dosya && <div className={cn("text-[11px]", buyuk ? "text-unity" : "text-tas-400")}>{boyutYaz(dosya.size)}{buyuk ? ` · en çok ${boyutYaz(enBuyuk)}` : ""}</div>}
++      <input className={girdi} value={notlar} onChange={(e) => setNotlar(e.target.value)} placeholder="Not (isteğe bağlı): ne değişti?" maxLength={300} />
++      <p className="text-[11px] text-tas-400">
++        Sürüm, terminalin kurulumdan sonra bildireceği sürümle aynı olmalı. Aynı numara ikinci kez yüklenemez.
++      </p>
++      <Button type="submit" disabled={!dosya || !surumGecerli || buyuk || m.isPending} className="h-10 w-full gap-2 bg-unity font-semibold hover:bg-unity-koyu">
++        {m.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
++        {m.isPending && yuzde !== null ? `Yükleniyor %${yuzde}` : "Yükle"}
++      </Button>
++    </form>
++  );
++}
++
++function YayinPenceresi({ paket, v, kapat }: { paket: Paket; v: Veri; kapat: () => void }) {
++  const qc = useQueryClient();
++  const ayni = v.yayin?.yazilimId === paket.id;
++  const [tumu, setTumu] = useState(ayni ? v.yayin!.hedefTumu : false);
++  const [secili, setSecili] = useState<string[]>(
++    ayni && v.yayin!.hedefCihazlar.length ? v.yayin!.hedefCihazlar : v.cihazlar.slice(0, 1).map((c) => c.id),
++  );
++  const [gerekce, setGerekce] = useState("");
++  const m = useMutation({
++    mutationFn: () =>
++      api<Veri>(`/tanimlar/terminal/yazilim/${paket.id}/yayinla`, {
++        govde: { hedefTumu: tumu, hedefCihazlar: tumu ? [] : secili, gerekce: gerekce.trim() || undefined },
++      }),
++    onSuccess: (d) => {
++      qc.setQueryData(ANAHTAR, d);
++      toast.success(`${paket.surum} yayında. Terminal en geç bir dakika içinde görür.`);
++      kapat();
++    },
++    onError: (e) => toast.error(hataMesaji(e, "Yayına alınamadı.")),
++  });
++  const baskaYayinda = v.yayin && !ayni ? v.yayin.surum : null;
++  return (
++    <Dialog open onOpenChange={(o) => !o && kapat()}>
++      <DialogContent className="max-w-md p-0">
++        <PencereBasligi ust="Terminaller · Yazılım güncelleme" baslik={`${paket.surum} yayına al`} mono />
++        <div className="space-y-4 px-6 pb-6">
++          {baskaYayinda && (
++            <p className="flex gap-2 rounded-lg border border-dikkat/30 bg-dikkat-acik px-3 py-2 text-xs text-murekkep">
++              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-dikkat" /> Şu an {baskaYayinda} yayında. Bu paket onun yerine geçer.
++            </p>
++          )}
++          <div className="space-y-2">
++            <label className="flex items-start gap-2 text-sm">
++              <input type="radio" className="mt-1" checked={!tumu} onChange={() => setTumu(false)} />
++              <span>
++                Yalnızca seçili terminaller <span className="text-[11px] text-tas-400">(önce deneme için)</span>
++              </span>
++            </label>
++            {!tumu && (
++              <div className="ml-6 space-y-1">
++                {v.cihazlar.map((c) => (
++                  <label key={c.id} className="flex items-center gap-2 text-sm">
++                    <input
++                      type="checkbox"
++                      checked={secili.includes(c.id)}
++                      onChange={() => setSecili((x) => (x.includes(c.id) ? x.filter((y) => y !== c.id) : [...x, c.id]))}
++                    />
++                    <span className="font-mono font-semibold">{c.ad}</span>
++                    <span className="font-mono text-[11px] text-tas-400">{c.yazilim || "sürüm bilinmiyor"}</span>
++                  </label>
++                ))}
++              </div>
++            )}
++            <label className="flex items-start gap-2 text-sm">
++              <input type="radio" className="mt-1" checked={tumu} onChange={() => setTumu(true)} />
++              <span>
++                Tüm terminaller <span className="text-[11px] text-tas-400">(sonradan eklenenler dahil)</span>
++              </span>
++            </label>
++          </div>
++          <Alan etiket="Gerekçe (isteğe bağlı)">
++            <input className={girdi} value={gerekce} onChange={(e) => setGerekce(e.target.value)} placeholder="Örnek: ET-01'de denendi, sorun yok" />
++          </Alan>
++          <div className="flex justify-end gap-2">
++            <Button variant="outline" onClick={kapat}>
++              Vazgeç
++            </Button>
++            <Button onClick={() => m.mutate()} disabled={(!tumu && secili.length === 0) || m.isPending} className="bg-unity hover:bg-unity-koyu">
++              {m.isPending && <Loader2 className="h-4 w-4 animate-spin" />} Yayına al
++            </Button>
++          </div>
++        </div>
++      </DialogContent>
++    </Dialog>
++  );
++}
+diff --git a/frontend/src/components/tanimlar/Terminaller.tsx b/frontend/src/components/tanimlar/Terminaller.tsx
+index ad52954..89d1c8f 100644
+--- a/frontend/src/components/tanimlar/Terminaller.tsx
++++ b/frontend/src/components/tanimlar/Terminaller.tsx
+@@ -1,5 +1,6 @@
+ // Tanimlar -> Terminaller (yalnizca yonetici): el terminali cihazlari, anahtarlari, rol eslesmesi, PIN ve
+-// makine dogrulama ayari, baglanti yokken okutulup reddedilen ("sorunlu") okutmalar.
++// makine dogrulama ayari, uzaktan yazilim guncelleme (TerminalYazilim.tsx), baglanti yokken okutulup reddedilen
++// ("sorunlu") okutmalar.
+ // Terminal yazilimi yalnizca dort rol tanir (OPERATOR, DEPO, SEF, ADMIN). Bizim rollerimizin terminalde
+ // hangisini acacagi burada secilir; rol adlarimiz degisse de terminale dokunmak gerekmez.
+ import { useState } from "react";
+@@ -14,6 +15,7 @@ import { api, hataMesaji } from "@/lib/api";
+ import { ROL_ADLARI, type Rol } from "@/lib/oturum";
+ import { tarihSaat, tr } from "@/lib/sozluk";
+ import { cn } from "@/lib/utils";
++import { TerminalYazilim } from "./TerminalYazilim";
+ 
+ type Cihaz = {
+   id: string;
+@@ -73,6 +75,7 @@ function TerminalYonetimi() {
+   return (
+     <div className="space-y-6">
+       <Cihazlar cihazlar={durum.data.cihazlar} />
++      <TerminalYazilim />
+       <Sorunlar />
+       <Yetkiler d={durum.data} key={JSON.stringify([durum.data.eslesme, durum.data.pinZorunlu, durum.data.makineZorunlu])} />
+     </div>
+diff --git a/sunucu/TERMINAL_OTA_KURULUM.md b/sunucu/TERMINAL_OTA_KURULUM.md
+new file mode 100644
+index 0000000..e0e8912
+--- /dev/null
++++ b/sunucu/TERMINAL_OTA_KURULUM.md
+@@ -0,0 +1,97 @@
++# El terminali uzaktan yazılım güncelleme (OTA): kurulum ve geri alma (16 Aralık 2026)
++
++**Ne geliyor:** Tanımlar → Terminaller ekranında, cihaz listesinin altında **Yazılım güncelleme** kartı (1. Dosyayı yükle → 2. Yayına al → 3. Terminal kendisi alır) ve terminalin kullanacağı 3 yeni uç (`/guncelleme`, `/guncelleme/paket/{id}`, `/guncelleme/sonuc`). Ping cevabına `"guncelleme": true/false` eklendi. Sözleşme: `docs/TERMINAL_OTA_SOZLESMESI.md` (Akın'a gidecek).
++
++**Veritabanı:** 3 yeni tablo (`terminal_yazilim`, `terminal_yazilim_yayin`, `terminal_guncelleme_olay`) ve `terminal_cihaz`'a boş bir kolon (`ekran_yazilim`). Mevcut veriye dokunulmaz. API açılırken kendiliğinden uygulanır.
++
++**Dosyalar:** Paketler veritabanında değil, yeni bir docker volume'da durur: `iso-kys_terminal-yazilim` (adı `iso-kys` ile başlar, diğer projelerle karışmaz). `docker-compose.yml`'e yalnızca bu volume eklendi.
++
++**Bu sefer hem API hem web değişiyor**, ikisi de derlenir. Her adımı çalıştırıp çıktısını kontrol edin, sonra sonrakine geçin.
++
++## Adım 1: Patch'i sunucuya gönder (MAC'TE)
++
++```bash
++scp ~/Downloads/iso-kys-terminal-ota.patch root@178.105.208.113:/opt/iso-kys/
++```
++Beklenen: hata yok, satır `100%` ile biter.
++
++## Adım 2: Yedekler (SUNUCUDA)
++
++```bash
++cd /opt/iso-kys/sunucu
++ZAMAN=$(date +%Y%m%d_%H%M); echo $ZAMAN
++docker compose exec -T yedek sh -c "pg_dump -Fc -f /yedekler/ota_oncesi_$ZAMAN.dump && pg_restore --list /yedekler/ota_oncesi_$ZAMAN.dump >/dev/null" && echo "VERITABANI YEDEGI TAMAM"
++cd /opt/iso-kys && git status --short > sunucu/yedekler/kod_durumu_ota_$ZAMAN.txt && git diff > sunucu/yedekler/kod_oncesi_ota_$ZAMAN.diff && echo "KOD DURUMU KAYDEDILDI"
++docker tag iso-kys-api:latest iso-kys-api:ota-oncesi && docker tag iso-kys-web:latest iso-kys-web:ota-oncesi && echo "IMAJ YEDEGI TAMAM"
++```
++Beklenen: tarih satırı ve sırayla `VERITABANI YEDEGI TAMAM`, `KOD DURUMU KAYDEDILDI`, `IMAJ YEDEGI TAMAM`.
++
++## Adım 3: Patch'i uygula (SUNUCUDA)
++
++```bash
++cd /opt/iso-kys
++git apply --check iso-kys-terminal-ota.patch && echo "PATCH UYGULANABILIR"
++git apply iso-kys-terminal-ota.patch && echo "PATCH UYGULANDI"
++```
++Beklenen: `PATCH UYGULANABILIR`, sonra `PATCH UYGULANDI`. İlk satır hata verirse durun, ikinciyi çalıştırmayın; hatayı bana gönderin.
++
++## Adım 4: Derle (SUNUCUDA, birkaç dakika sürer)
++
++```bash
++cd /opt/iso-kys/sunucu
++docker compose build api web
++```
++Beklenen: sonda `iso-kys-api  Built` ve `iso-kys-web  Built` (ya da `naming to docker.io/library/iso-kys-api` benzeri satırlar), kırmızı `ERROR` yok.
++
++## Adım 5: Yeni sürümü başlat (SUNUCUDA)
++
++```bash
++cd /opt/iso-kys/sunucu
++docker compose up -d --no-deps api web
++sleep 25; docker compose ps --format 'table {{.Service}}\t{{.Status}}'
++```
++Beklenen: `Volume "iso-kys_terminal-yazilim" Created` satırı (yalnızca ilk sefer), sonra tabloda `api` ve `web` için `Up ... (healthy)` ya da `Up ...`. `db` ve `yedek` aynı kalır (yeniden başlamaz).
++
++## Adım 6: Kontroller (SUNUCUDA)
++
++```bash
++cd /opt/iso-kys/sunucu
++docker compose logs --tail 40 api | grep -E "011_terminal_yazilim|API calisiyor|HATA"
++docker compose exec -T api sh -c 'touch /app/veri/terminal-yazilim/.dene && rm /app/veri/terminal-yazilim/.dene && echo "PAKET KLASORU YAZILABILIR"'
++docker compose exec -T api node scripts/terminal-sozlesme-testi.js | tail -15
++```
++Beklenen:
++- `-> 011_terminal_yazilim.sql ... tamam` ve `API calisiyor: ...`
++- `PAKET KLASORU YAZILABILIR`
++- Testin sonunda `SONUC: ... gecti, 0 kaldi` (uyarılar olabilir). OTA bölümünde `✔ Ping'de guncelleme alani true/false` ve `✔ GET /guncelleme 200 ...` satırları görünür.
++
++## Adım 7: Ekranda kontrol (TARAYICIDA)
++
++https://178.105.208.113/tablo/tanimlar → **Terminaller**. Cihaz listesinin altında **Yazılım güncelleme** kartı görünür; ET-01 satırında `1.4.4` ve "Yayında paket yok" yazar.
++
++Akın'ın paketi gelene kadar **gerçek bir paket yayına almayın**: ET-01'in şu anki yazılımı güncellemeyi bilmediği için hiçbir şey olmaz ama panelde "Sırada" olarak bekler.
++
++## Geri alma
++
++**Hızlı (yalnızca eski imajlara dön):**
++```bash
++cd /opt/iso-kys/sunucu
++docker tag iso-kys-api:ota-oncesi iso-kys-api:latest
++docker tag iso-kys-web:ota-oncesi iso-kys-web:latest
++docker compose up -d --no-deps --force-recreate api web
++```
++Yeni tablolar veritabanında kalır, eski sürüm onları kullanmaz; zararsızdır.
++
++**Tabloları da silmek için** (önce hızlı geri alma yapılmış olmalı; kodu geri almadan ÖNCE, çünkü `geri-al-011.sql` bu patch ile geliyor):
++```bash
++cd /opt/iso-kys/sunucu
++docker compose stop api
++docker compose exec -T db psql -U iso -d iso_db < geri-al-011.sql
++docker compose up -d --no-deps api
++```
++**Kodu da geri almak için:**
++```bash
++cd /opt/iso-kys && git apply -R iso-kys-terminal-ota.patch && echo "KOD GERI ALINDI"
++```
++
++Paket dosyalarının durduğu volume (`iso-kys_terminal-yazilim`) silinmez; gerekirse sonra konuşuruz.
+diff --git a/sunucu/docker-compose.yml b/sunucu/docker-compose.yml
+index ab9ca31..3651dcc 100644
+--- a/sunucu/docker-compose.yml
++++ b/sunucu/docker-compose.yml
+@@ -52,6 +52,10 @@ services:
+       SEED_FIRMA_UNVANI: ${SEED_FIRMA_UNVANI:-}
+       TZ: Europe/Istanbul
+       NODE_OPTIONS: --max-old-space-size=256
++      TERMINAL_YAZILIM_DIZINI: /app/veri/terminal-yazilim
++    # El terminali yazilim paketleri (Tanimlar -> Terminaller -> Yazilim guncelleme). Konteyner yenilense de kalir.
++    volumes:
++      - terminal-yazilim:/app/veri/terminal-yazilim
+     healthcheck:
+       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5001/api/saglik >/dev/null || exit 1"]
+       interval: 30s
+@@ -104,3 +108,4 @@ volumes:
+   db-veri:
+   caddy-veri:
+   caddy-ayar:
++  terminal-yazilim:
+diff --git a/sunucu/geri-al-011.sql b/sunucu/geri-al-011.sql
+new file mode 100644
+index 0000000..94b2003
+--- /dev/null
++++ b/sunucu/geri-al-011.sql
+@@ -0,0 +1,10 @@
++-- 011_terminal_yazilim.sql'i geri alir. Mevcut tablolara dokunmaz (terminal_cihaz'a eklenen bos kolon disinda).
++-- Yuklenen paket dosyalari docker volume'da kalir (iso-kys_terminal-yazilim); veritabanindan yalnizca kayitlari silinir.
++-- Calistirmadan once API durdurulmali:  docker compose stop api
++BEGIN;
++DROP TABLE IF EXISTS terminal_guncelleme_olay;
++DROP TABLE IF EXISTS terminal_yazilim_yayin;
++DROP TABLE IF EXISTS terminal_yazilim;
++ALTER TABLE terminal_cihaz DROP COLUMN IF EXISTS ekran_yazilim;
++DELETE FROM _migration WHERE ad = '011_terminal_yazilim.sql';
++COMMIT;

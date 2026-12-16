@@ -19,6 +19,7 @@ const t = require("../services/terminal");
 const v = require("../services/terminal-veri");
 const { kartlaKullaniciBul } = require("../services/personelKarti");
 const islem = require("../services/terminal-islem");
+const yazilim = require("../services/terminal-yazilim");
 
 const router = express.Router();
 const hata = (durum, kod, mesaj) => new HttpHata(durum, mesaj, kod);
@@ -39,12 +40,15 @@ async function cihazDogrula(req, _res, next) {
 
     const kimlik = String(req.headers["x-cihaz-id"] || "").slice(0, 60) || null;
     const yazilim = String(req.headers["x-yazilim"] || "").slice(0, 60) || null;
-    await pool.query(
+    const ekran = String(req.headers["x-ekran"] || "").slice(0, 60) || null; // istege bagli: ekran (DWIN) surumu
+    const g = await pool.query(
       `UPDATE terminal_cihaz SET son_gorulme = now(),
-              cihaz_kimligi = COALESCE($2, cihaz_kimligi), yazilim = COALESCE($3, yazilim)
-        WHERE id = $1`,
-      [cihaz.id, kimlik, yazilim],
+              cihaz_kimligi = COALESCE($2, cihaz_kimligi), yazilim = COALESCE($3, yazilim),
+              ekran_yazilim = COALESCE($4, ekran_yazilim)
+        WHERE id = $1 RETURNING yazilim`,
+      [cihaz.id, kimlik, yazilim, ekran],
     );
+    cihaz.yazilim = g.rows[0]?.yazilim || null; // guncelleme karari bu surumle verilir
     req.cihaz = cihaz;
     // Mevcut servislerin kullandigi baglam: degisiklik izinde "cihaz" olarak terminalin adi gorunur
     req.ctx = { firmaId: cihaz.firma_id, kullaniciId: null, cihaz: kimlik || cihaz.ad };
@@ -97,9 +101,19 @@ async function tekrarKoruma(req, res, next) {
 router.use(cihazDogrula, tekrarKoruma);
 
 // ---- 1. GET /ping : dakikada bir nabiz ----
-router.get("/ping", (req, res) => {
-  res.json({ durum: "ok", zaman: new Date().toISOString(), cihaz: req.cihaz.ad });
-});
+// "guncelleme": true ise bu terminal icin yayinda yeni yazilim paketi var (ayrinti: GET /guncelleme).
+router.get(
+  "/ping",
+  sar(async (req, res) => {
+    let guncelleme = false;
+    try {
+      guncelleme = !!(await yazilim.teklif(pool, req.cihaz));
+    } catch (e) {
+      console.error("[terminal] guncelleme kontrolu yapilamadi:", e.message); // nabiz yine cevap verir
+    }
+    res.json({ durum: "ok", zaman: new Date().toISOString(), cihaz: req.cihaz.ad, guncelleme });
+  }),
+);
 
 // ---- 2. POST /oturum : personel karti okutulunca ----
 // Istek: {"kart": "S-1043"}  (Tanimlar -> Terminaller'de "PIN sor" aciksa: {"kart", "pin"})
@@ -272,6 +286,76 @@ router.post(
   "/is-emirleri/:id/islem",
   sar(async (req, res) => {
     res.json(await islem.isEmriIslem(req.cihaz, req.params.id, req.body));
+  }),
+);
+
+// =================== Uzaktan yazilim guncelleme (OTA) ===================
+// Ayrinti: services/terminal-yazilim.js. Terminal, ping cevabinda "guncelleme": true gorunce bu uclari kullanir.
+
+// GET /guncelleme -> {"guncelleme": false} ya da {"guncelleme": true, "surum", "boyut", "sha256", "yol", "notlar", "kosullar"}
+router.get(
+  "/guncelleme",
+  sar(async (req, res) => {
+    const p = await yazilim.teklif(pool, req.cihaz);
+    res.json(p ? yazilim.teklifDisari(p) : { guncelleme: false, surum_mevcut: req.cihaz.yazilim || "" });
+  }),
+);
+
+// GET /guncelleme/paket/{id} -> paketin kendisi (application/octet-stream). Range desteklenir (yarida kalan indirme
+// kaldigi yerden devam eder). Yalnizca o an bu terminale teklif edilen paket indirilebilir.
+router.get(
+  "/guncelleme/paket/:id",
+  sar(async (req, res) => {
+    const p = await yazilim.teklif(pool, req.cihaz);
+    if (!p || p.yazilim_id !== req.params.id) throw hata(404, "PAKET_YOK", "Bu terminal için yayında paket yok");
+    const yol = yazilim.dosyaYolu(p.yazilim_id);
+    await new Promise((resolve, reject) => {
+      res.sendFile(
+        yol,
+        {
+          acceptRanges: true,
+          cacheControl: false,
+          lastModified: false,
+          etag: false,
+          headers: { "Content-Type": "application/octet-stream", "X-Sha256": p.sha256, "X-Surum": p.surum },
+        },
+        (err) => {
+          if (!err) return resolve();
+          if (res.headersSent) return resolve(); // baglanti yarida koptu: terminal Range ile devam eder
+          if (err.code === "ENOENT") return reject(hata(404, "PAKET_YOK", "Paket dosyası sunucuda bulunamadı"));
+          return reject(err);
+        },
+      );
+    });
+  }),
+);
+
+// POST /guncelleme/sonuc {"olay_id", "surum", "sonuc", "neden"?, "parcalar"?, "sure_ms"?}
+//   sonuc: BASLADI | TAMAM | GERI_DONULDU | HATA | ERTELENDI
+//   parcalar: terminalin kendi ayirdigi parcalarin sonucu, ornek {"esp": "TAMAM", "ekran": "ATLANDI"}
+router.post(
+  "/guncelleme/sonuc",
+  sar(async (req, res) => {
+    const b = req.body || {};
+    const sonuc = String(b.sonuc || "").toUpperCase();
+    if (!yazilim.CIHAZ_SONUCLARI.includes(sonuc)) throw hata(400, "SONUC_GECERSIZ", "Geçersiz güncelleme sonucu");
+    const surum = String(b.surum ?? "").trim().slice(0, 32);
+    if (!surum) throw hata(400, "SURUM_YOK", "Sürüm gerekli");
+    let parcalar = null;
+    if (b.parcalar && typeof b.parcalar === "object" && !Array.isArray(b.parcalar)) {
+      parcalar = {};
+      for (const [k, v] of Object.entries(b.parcalar).slice(0, 8)) parcalar[String(k).slice(0, 20)] = String(v ?? "").slice(0, 40);
+    }
+    const sure = Number.isFinite(Number(b.sure_ms)) && Number(b.sure_ms) >= 0 ? Math.min(Math.round(Number(b.sure_ms)), 2147483647) : null;
+    const neden = b.neden ? String(b.neden).slice(0, 200) : null;
+    const p = await pool.query("SELECT id FROM terminal_yazilim WHERE firma_id = $1 AND surum = $2", [req.cihaz.firma_id, surum]);
+    await pool.query(
+      `INSERT INTO terminal_guncelleme_olay (firma_id, cihaz_id, yazilim_id, surum, eski_surum, sonuc, neden, parcalar, sure_ms, olay_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [req.cihaz.firma_id, req.cihaz.id, p.rows[0]?.id || null, surum, req.cihaz.yazilim, sonuc, neden, parcalar, sure,
+        b.olay_id ? String(b.olay_id).slice(0, 100) : null],
+    );
+    res.json({ durum: "ok" });
   }),
 );
 

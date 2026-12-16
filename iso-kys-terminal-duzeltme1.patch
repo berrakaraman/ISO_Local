@@ -1,0 +1,229 @@
+diff --git a/backend/scripts/terminal-islem-testi.js b/backend/scripts/terminal-islem-testi.js
+index 2d3511b..730095f 100644
+--- a/backend/scripts/terminal-islem-testi.js
++++ b/backend/scripts/terminal-islem-testi.js
+@@ -142,7 +142,14 @@ async function main() {
+ 
+   console.log("\n4) Hammadde bobini");
+   beklenen("Kalite kontrolu yapilmamis bobin", await okut(IE, bekleyen), "HATA", "KALİTE ONAYI YOK");
+-  beklenen("Receteye uymayan malzeme (PA6)", await okut(IE, pa), "HATA", "YANLIŞ MALZEME");
++  const ym = await okut(IE, pa);
++  beklenen("Receteye uymayan malzeme (PA6)", ym, "HATA", "YANLIŞ MALZEME");
++  sonuc("YANLIŞ MALZEME beklenen malzemeyi soyler", ym.veri?.satirlar?.includes("Beklenen: PET monofilament 0,25 mm"), JSON.stringify(ym.veri?.satirlar));
++  const ieB = await okut(IE, IE);
++  beklenen("Bobin yerine is emri barkodu", ieB, "HATA", "YANLIŞ BARKOD");
++  sonuc("Ekranda 'Bu bir iş emri barkodu'", ieB.veri?.satirlar?.[0] === "Bu bir iş emri barkodu", JSON.stringify(ieB.veri?.satirlar));
++  const krtB = await okut(IE, "1002");
++  sonuc("Bobin yerine personel karti -> 'Bu bir personel kartı'", krtB.veri?.baslik === "YANLIŞ BARKOD" && krtB.veri.satirlar[0] === "Bu bir personel kartı", krtB.metin.slice(0, 200));
+   beklenen("Sistemde olmayan lot", await okut(IE, "RM-YOK-0001"), "HATA", "LOT BULUNAMADI");
+   beklenen("Baska ise bagli bobin", await okut(IE, p3), "HATA", "BAŞKA İŞE BAĞLI");
+   sonuc("Reddedilen okutmalarda baglama yok", (await sql("SELECT count(*)::int AS n FROM is_emri_baglama g JOIN is_emri ie ON ie.id = g.is_emri_id WHERE ie.no = $1", [IE]))[0].n === 0);
+@@ -163,6 +170,12 @@ async function main() {
+   sonuc("Olay gunlugu: depodan cekis + yukleme, cihaz ET-T1", olaylar.map((x) => x.tip).join() === "CEKIS,YUKLEME" && olaylar.every((x) => x.cihaz === "ET-T1"), JSON.stringify(olaylar));
+   const mz = await term(`/is-emirleri/${IE}/malzeme`);
+   sonuc("Malzeme ekraninda bobin 'baglandi'", mz.veri?.kayitlar?.some((k) => k.lot === p1 && k.durum === "baglandi"), mz.metin.slice(0, 200));
++  const mzT = (await term(`/is-emirleri/${IE}/malzeme?adet=20`)).veri;
++  const depoSatiri = mzT.kayitlar.find((k) => k.lot === p2);
++  sonuc("Malzeme ekraninda depodaki uygun bobin 'depoda' ve raf yeriyle", depoSatiri?.durum === "depoda" && depoSatiri.raf === "YR-D1-R01", JSON.stringify(mzT.kayitlar));
++  sonuc("Siralama: once bagli, sonra depodaki", mzT.kayitlar[0].lot === p1 && mzT.kayitlar.findIndex((k) => k.lot === p2) > 0);
++  sonuc("Kontrolsuz (K) ve receteye uymayan (PA6) bobin listede yok", !mzT.kayitlar.some((k) => [bekleyen, pa].includes(k.lot)));
++  sonuc("Baska ise bagli bobin (p3) listede yok", !mzT.kayitlar.some((k) => k.lot === p3));
+   beklenen("Ikinci bobin (ayni malzeme) de baglanir", await okut(IE, p2), "OK", "KABUL EDİLDİ");
+ 
+   console.log("\n5) Duraklat / devam");
+diff --git a/backend/src/services/terminal-islem.js b/backend/src/services/terminal-islem.js
+index 9bbe722..d1b3363 100644
+--- a/backend/src/services/terminal-islem.js
++++ b/backend/src/services/terminal-islem.js
+@@ -158,8 +158,13 @@ async function bobinOkutma(ctx, ie, b) {
+   const ilerleme = [hm.okutulan, hm.beklenen];
+   const red = (baslik, satirlar) => v.sonuc("HATA", baslik, satirlar, { ilerleme, sonraki: hm.talimat });
+ 
+-  if (!birim) return red("LOT BULUNAMADI", [`${b} sistemde yok`, "Depo ile görüşün"]);
+-  if (!["RM", "WIP"].includes(birim.tip)) return red("YANLIŞ BARKOD", ["Beklenen: hammadde bobini", `Okunan: ${b}`]);
++  if (!birim || !["RM", "WIP"].includes(birim.tip)) {
++    // Bobin degil: baska bir sey okutulduysa ne oldugunu soyle; hic tanimiyorsak lot bulunamadi
++    const tur = await v.barkodTuru(pool, F, b);
++    if (tur) return red("YANLIŞ BARKOD", [`Bu bir ${tur}`, `Okunan: ${b}`, "Hammadde bobini okutun"]);
++    if (!birim) return red("LOT BULUNAMADI", [`${b} sistemde yok`, "Depo ile görüşün"]);
++    return red("YANLIŞ BARKOD", ["Beklenen: hammadde bobini", `Okunan: ${b}`]);
++  }
+   if (ie.durum === S.PLANLANDI) return red("ÖNCE BAŞLATIN", [`${ie.no} henüz başlamadı`, "BAŞLAT'a basın, sonra okutun"]);
+ 
+   const bagli = await bir(
+@@ -187,8 +192,14 @@ async function bobinOkutma(ctx, ie, b) {
+         return red(K.BOBIN_RED_BASLIGI[birim.durum] || "KULLANILAMAZ", [...bobin, `Durum: ${K.BIRIM_DURUM_METNI[birim.durum] || birim.durum}`]);
+       case "TUKENMIS":
+         return red("LOT TÜKENDİ", [...bobin, "Bobinde malzeme kalmamış"]);
+-      case "RECETE_DISI":
+-        return red("YANLIŞ MALZEME", [...bobin, "Bu ürünün reçetesinde yok"]);
++      case "RECETE_DISI": {
++        const rc = await pool.query(
++          "SELECT m.ad FROM recete r JOIN malzeme m ON m.id = r.malzeme_id WHERE r.urun_id = $1 ORDER BY r.gram_metre DESC, m.ad",
++          [ie.urun_id],
++        );
++        const beklenen = rc.rows.map((x) => x.ad).join(", ");
++        return red("YANLIŞ MALZEME", [...bobin, "Bu ürünün reçetesinde yok", ...(beklenen ? [`Beklenen: ${beklenen}`] : [])]);
++      }
+       case "ZATEN_BAGLI": {
+         const baska = await bir(
+           pool,
+diff --git a/backend/src/services/terminal-kurallar.js b/backend/src/services/terminal-kurallar.js
+index 7a92b2f..20c8bcb 100644
+--- a/backend/src/services/terminal-kurallar.js
++++ b/backend/src/services/terminal-kurallar.js
+@@ -106,6 +106,24 @@ const BIRIM_DURUM_METNI = {
+   IPTAL: "İPTAL",
+ };
+ 
++// ---- Malzeme ekrani (GET /is-emirleri/{id}/malzeme) ----
++// Liste sirasi: makineye bagli bobinler, makinenin yanina (hatta) cekilmis bobinler, depodaki uygun bobinler
++// (recetedeki malzemeden, kalite kabul etmis, bir ise bagli olmayan; en eski once). Terminal bu yazilari gosterir.
++const MALZEME_DURUM = { bagli: "baglandi", hatta: "cekildi", depoda: "depoda" };
++const MALZEME_DEPO_EN_COK = 20; // depodan en cok kac bobin listelenir
++
++// ---- Hammadde adiminda bobin yerine baska bir barkod okutulunca ekranda ne yazar ----
++const BARKOD_TURU = {
++  FG_LOT: "makara barkodu",
++  FG: "mamul barkodu",
++  KR: "karantina barkodu",
++  NM: "numune barkodu",
++  IS_EMRI: "iş emri barkodu",
++  MAKINE: "makine etiketi",
++  RAF: "raf etiketi",
++  PERSONEL: "personel kartı",
++};
++
+ // ---- Hammadde okutmasinda kullanilamayan bobin: bobinin durumuna gore ekrandaki baslik ----
+ const BOBIN_RED_BASLIGI = {
+   KONTROL_BEKLIYOR: "KALİTE ONAYI YOK",
+@@ -151,6 +169,9 @@ module.exports = {
+   DURUS_NEDENLERI,
+   DURUS_KOD_ESLEME,
+   BOBIN_RED_BASLIGI,
++  MALZEME_DURUM,
++  MALZEME_DEPO_EN_COK,
++  BARKOD_TURU,
+   BILDIRIM_GUN,
+   SAYFA_ADET,
+   SAYFA_ADET_EN_COK,
+diff --git a/backend/src/services/terminal-veri.js b/backend/src/services/terminal-veri.js
+index 47e208f..fcc56ce 100644
+--- a/backend/src/services/terminal-veri.js
++++ b/backend/src/services/terminal-veri.js
+@@ -129,7 +129,7 @@ async function akis(db, ie) {
+ 
+ // ---- Malzeme: gereken / baglanan kg ve hattaki bobinler ----
+ async function malzeme(db, ie, q) {
+-  const [recete, bagli, hatta] = await Promise.all([
++  const [recete, bagli, hatta, depoda] = await Promise.all([
+     db.query("SELECT malzeme_id, gram_metre FROM recete WHERE urun_id = $1", [ie.urun_id]),
+     db.query(
+       `SELECT b.barkod, b.miktar, b.olcu_birimi, b.yer, g.baglama_miktari, m.ad AS malzeme_ad
+@@ -147,8 +147,19 @@ async function malzeme(db, ie, q) {
+         ORDER BY b.barkod`,
+       [ie.firma_id, `HAT:${ie.makine_kod}`, ie.urun_id],
+     ),
++    // Depoda duran uygun bobinler: operator nereden alacagini gorsun (en eski once)
++    db.query(
++      `SELECT b.barkod, b.miktar, b.olcu_birimi, b.yer, m.ad AS malzeme_ad
++         FROM birim b LEFT JOIN malzeme m ON m.id = b.malzeme_id
++        WHERE b.firma_id = $1 AND b.tip = 'RM' AND b.durum = 'KABUL' AND NOT b.bloke AND b.miktar > 0
++          AND (b.yer = 'DEPO' OR b.yer LIKE 'DEPO:%')
++          AND b.malzeme_id IN (SELECT malzeme_id FROM recete WHERE urun_id = $2)
++          AND NOT EXISTS (SELECT 1 FROM is_emri_baglama g WHERE g.birim_id = b.id AND g.cikarma_zamani IS NULL)
++        ORDER BY b.olusturma_zamani, b.barkod LIMIT $3`,
++      [ie.firma_id, ie.urun_id, K.MALZEME_DEPO_EN_COK],
++    ),
+   ]);
+-  const raf = (yer) => (yer ? String(yer).replace(/^DEPO:/, "").replace(/^HAT:/, "Hat ") : "");
++  const raf = (yer) => (yer ? String(yer).replace(/^DEPO:/, "").replace(/^HAT:/, "Hat ").replace(/^DEPO$/, "Depo") : "");
+   const satir = (b, durum) => ({
+     lot: b.barkod,
+     ad: mesajKisalt(b.malzeme_ad || b.barkod, 30),
+@@ -157,7 +168,8 @@ async function malzeme(db, ie, q) {
+     birim: b.olcu_birimi || "kg",
+     durum,
+   });
+-  const kayitlar = [...bagli.rows.map((b) => satir(b, "baglandi")), ...hatta.rows.map((b) => satir(b, "cekildi"))];
++  const D = K.MALZEME_DURUM;
++  const kayitlar = [...bagli.rows.map((b) => satir(b, D.bagli)), ...hatta.rows.map((b) => satir(b, D.hatta)), ...depoda.rows.map((b) => satir(b, D.depoda))];
+   // Recete gram/metre; urun metre ile planlanir -> kg
+   const gereken = n1(recete.rows.reduce((t, r) => t + Number(r.gram_metre) * Number(ie.hedef_miktar), 0) / 1000);
+   const okutulan = n1(bagli.rows.reduce((t, b) => t + Number(b.baglama_miktari || 0), 0));
+@@ -258,6 +270,17 @@ function sonuc(tur, baslik, satirlar, { ilerleme, sonraki = "", adimTamam = fals
+   return r;
+ }
+ 
++// Barkod bobin degilse ne oldugu (hammadde adiminda dogru uyari icin). Bilinmiyorsa null.
++async function barkodTuru(db, F, b) {
++  const birim = await db.query("SELECT tip FROM birim WHERE firma_id = $1 AND barkod = $2", [F, b]);
++  if (birim.rows[0]) return K.BARKOD_TURU[birim.rows[0].tip] || null;
++  if ((await db.query("SELECT 1 FROM is_emri WHERE firma_id = $1 AND no = $2", [F, b])).rowCount) return K.BARKOD_TURU.IS_EMRI;
++  if ((await db.query("SELECT 1 FROM makine WHERE firma_id = $1 AND kod = $2", [F, b])).rowCount) return K.BARKOD_TURU.MAKINE;
++  if ((await db.query("SELECT 1 FROM depo_yeri WHERE firma_id = $1 AND kod = $2", [F, b])).rowCount) return K.BARKOD_TURU.RAF;
++  if (await kartlaKullaniciBul(db, b, { firmaId: F })) return K.BARKOD_TURU.PERSONEL;
++  return null;
++}
++
+ // Serbest okutma: barkodun ne oldugunu soyler, hicbir kayit yazmaz.
+ // Arama sirasi: birim (bobin, makara, numune...) -> is emri -> makine -> raf -> personel karti
+ async function barkodBilgisi(db, F, ham) {
+@@ -288,4 +311,4 @@ async function barkodBilgisi(db, F, ham) {
+   return null;
+ }
+ 
+-module.exports = { onayMetni, sonuc, barkodBilgisi, isEmriDisari, isEmriListesi, isEmriBul, akis, malzeme, secenekler, bildirimKaynagi, bildirimler, saatMetni };
++module.exports = { onayMetni, barkodTuru, sonuc, barkodBilgisi, isEmriDisari, isEmriListesi, isEmriBul, akis, malzeme, secenekler, bildirimKaynagi, bildirimler, saatMetni };
+diff --git a/sunucu/TERMINAL_DUZELTME1_KURULUM.md b/sunucu/TERMINAL_DUZELTME1_KURULUM.md
+new file mode 100644
+index 0000000..cf6b905
+--- /dev/null
++++ b/sunucu/TERMINAL_DUZELTME1_KURULUM.md
+@@ -0,0 +1,46 @@
++# El terminali düzeltme 1: kurulum ve geri alma (16 Aralık 2026)
++
++Sahadaki testten sonra yapılan 3 küçük düzeltme. Veritabanı değişikliği yok.
++
++1. **Malzeme ekranı depodaki uygun bobinleri de gösterir.** Bunlar reçetedeki malzemeden, kalite kabul etmiş ve bir işe bağlı olmayan bobinlerdir; raf yeriyle ve en eski bobin önce listelenir. Liste sırası: makineye bağlı (`baglandi`), hatta (`cekildi`), depoda (`depoda`). Depodan en çok 20 bobin listelenir. Durum yazıları ve bu sınır `services/terminal-kurallar.js` dosyasında (`MALZEME_DURUM`, `MALZEME_DEPO_EN_COK`) değiştirilebilir.
++2. **Hammadde adımında bobin yerine başka bir barkod okutulursa doğru mesaj çıkar.** Örneğin iş emri, makara, karantina, numune, makine, raf ya da personel kartı okutulursa ekranda `YANLIŞ BARKOD · Bu bir iş emri barkodu · Hammadde bobini okutun` yazar. `LOT BULUNAMADI` yalnızca gerçekten tanınmayan barkodda çıkar.
++3. **`YANLIŞ MALZEME` mesajı beklenen malzemeyi de söyler.** Örnek: `Beklenen: PA6 granül, Siyah masterbatch`.
++
++## Kurulum
++
++Mac'te:
++```bash
++scp ~/Downloads/iso-kys-terminal-duzeltme1.patch root@178.105.208.113:/opt/iso-kys/
++```
++
++Sunucuda:
++```bash
++cd /opt/iso-kys/sunucu
++ZAMAN=$(date +%Y%m%d_%H%M); echo $ZAMAN
++docker compose exec -T yedek sh -c "pg_dump -Fc -f /yedekler/duzeltme1_oncesi_$ZAMAN.dump && pg_restore --list /yedekler/duzeltme1_oncesi_$ZAMAN.dump >/dev/null" && echo "VERITABANI YEDEGI TAMAM"
++cd /opt/iso-kys && git status --short > sunucu/yedekler/kod_durumu_duzeltme1_$ZAMAN.txt && git diff > sunucu/yedekler/kod_oncesi_duzeltme1_$ZAMAN.diff && echo "KOD DURUMU KAYDEDILDI"
++docker tag iso-kys-api:latest iso-kys-api:duzeltme1-oncesi && docker tag iso-kys-web:latest iso-kys-web:duzeltme1-oncesi && echo "IMAJ YEDEGI TAMAM"
++git apply --check iso-kys-terminal-duzeltme1.patch && echo "PATCH UYGULANABILIR"
++git apply iso-kys-terminal-duzeltme1.patch && echo "PATCH UYGULANDI"
++cd /opt/iso-kys/sunucu && docker compose build api
++docker compose up -d --no-deps api
++sleep 20; docker compose ps
++docker compose logs --tail 30 api | grep -E "API calisiyor|HATA"
++docker compose exec -T api node scripts/terminal-sozlesme-testi.js
++```
++
++Bu düzeltme yalnızca API'yi değiştiriyor; web ekranı aynı kalıyor. Bu yüzden yalnızca `api` derlenir.
++
++## Geri alma
++
++**Hızlı:**
++```bash
++cd /opt/iso-kys/sunucu
++docker tag iso-kys-api:duzeltme1-oncesi iso-kys-api:latest
++docker compose up -d --no-deps --force-recreate api
++```
++
++**Kodu da geri almak için:**
++```bash
++cd /opt/iso-kys && git apply -R iso-kys-terminal-duzeltme1.patch && echo "KOD GERI ALINDI"
++```

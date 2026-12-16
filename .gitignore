@@ -25,6 +25,9 @@ Thumbs.db
 # Veritabani yedekleri (git'e girmez; harici diske de kopyalayin)
 backend/yedekler/
 
+# El terminali yazilim paketleri (yerelde; sunucuda docker volume)
+backend/veri/
+
 # Sunucu: yedekler ve gizli ayarlar
 sunucu/yedekler/
 sunucu/ilk-sifreler.txt

@@ -152,6 +152,19 @@ async function main() {
     sonuc("Govde JSON ve durum = ok", ping.veri?.durum === "ok", ping.metin);
     sonuc("Date basligi var (cihaz saati buradan ayarlanir)", !!ping.basliklar.get("date"));
     sonuc("Yanit 64 KB'tan kucuk", ping.metin.length < 64 * 1024);
+    sonuc("Ping'de guncelleme alani true/false", typeof ping.veri?.guncelleme === "boolean", ping.metin);
+
+    // Uzaktan yazilim guncelleme: yalnizca kayit yazmayan yollar (paket yuklemez, sonuc yazmaz)
+    console.log("\nOTA. GET /guncelleme ve paket");
+    const gu = await istek("/guncelleme", { anahtar });
+    sonuc("GET /guncelleme 200 ve guncelleme true/false", gu.durum === 200 && typeof gu.veri?.guncelleme === "boolean", `${gu.durum} ${gu.metin}`);
+    if (gu.veri?.guncelleme === true) {
+      sonuc("Teklifte surum, boyut, sha256, yol, kosullar var",
+        !!gu.veri.surum && gu.veri.boyut > 0 && /^[0-9a-f]{64}$/.test(gu.veri.sha256) && gu.veri.yol.startsWith("/api/terminal/v1/guncelleme/paket/") && !!gu.veri.kosullar,
+        gu.metin);
+    }
+    hataBicimi("Olmayan paket", await istek(`/guncelleme/paket/${crypto.randomUUID()}`, { anahtar }), 404, "PAKET_YOK");
+    hataBicimi("Gecersiz guncelleme sonucu", await istek("/guncelleme/sonuc", { anahtar, yontem: "POST", govde: { surum: "0.0.0", sonuc: "UYDURMA" } }), 400, "SONUC_GECERSIZ");
     const kayit = (await db.query("SELECT cihaz_kimligi, yazilim, son_gorulme FROM terminal_cihaz WHERE id = $1", [cihaz.id])).rows[0];
     sonuc("X-Cihaz-Id ve X-Yazilim cihaz kaydina yazildi", kayit.cihaz_kimligi === "UT-TEST000000" && kayit.yazilim === "sozlesme-testi" && !!kayit.son_gorulme);
 
@@ -398,6 +411,7 @@ async function main() {
     sonuc("Web uclari hala kullanici oturumu istiyor (401 OTURUM_YOK)", web.durum === 401 && web.veri?.hata?.kod === "OTURUM_YOK", web.metin);
   } finally {
     if (testKullanici) await db.query("DELETE FROM terminal_bildirim_okundu WHERE zaman >= $1 AND kullanici_id = $2", [testBaslangic, testKullanici]);
+    await db.query("DELETE FROM terminal_guncelleme_olay WHERE cihaz_id = $1", [cihaz.id]);
     await db.query("DELETE FROM terminal_istek WHERE cihaz_id = $1", [cihaz.id]);
     await db.query("DELETE FROM terminal_sorun WHERE cihaz_id = $1", [cihaz.id]);
     await db.query("DELETE FROM terminal_makine_dogrulama WHERE cihaz_id = $1", [cihaz.id]);

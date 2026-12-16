@@ -52,6 +52,10 @@ services:
       SEED_FIRMA_UNVANI: ${SEED_FIRMA_UNVANI:-}
       TZ: Europe/Istanbul
       NODE_OPTIONS: --max-old-space-size=256
+      TERMINAL_YAZILIM_DIZINI: /app/veri/terminal-yazilim
+    # El terminali yazilim paketleri (Tanimlar -> Terminaller -> Yazilim guncelleme). Konteyner yenilense de kalir.
+    volumes:
+      - terminal-yazilim:/app/veri/terminal-yazilim
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5001/api/saglik >/dev/null || exit 1"]
       interval: 30s
@@ -104,3 +108,4 @@ volumes:
   db-veri:
   caddy-veri:
   caddy-ayar:
+  terminal-yazilim:

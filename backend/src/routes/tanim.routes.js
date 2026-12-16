@@ -675,6 +675,163 @@ router.post(
   }),
 );
 
+// ---- El terminali yazilim guncelleme (yalnizca ADMIN) ----
+// Raf -> yayin -> terminal kendisi alir. Ayrinti: services/terminal-yazilim.js
+const tYazilim = require("../services/terminal-yazilim");
+const fsp = require("fs/promises");
+
+// GET /api/tanimlar/terminal/yazilim -> raf, yayin, cihazlarin durumu, son olaylar
+router.get(
+  "/terminal/yazilim",
+  rol(ROLLER.ADMIN),
+  sar(async (req, res) => res.json(await tYazilim.panelDurumu(pool, req.ctx.firmaId))),
+);
+
+// POST /api/tanimlar/terminal/yazilim?surum=1.5.0&dosyaAdi=et.bin&notlar=...
+// Govde: dosyanin kendisi (Content-Type: application/octet-stream). Paket rafa konur; hicbir cihaz gormez.
+router.post(
+  "/terminal/yazilim",
+  rol(ROLLER.ADMIN),
+  sar(async (req, res) => {
+    const surum = String(req.query.surum || "").trim();
+    if (!tYazilim.SURUM_DESENI.test(surum)) throw hatalar.gecersiz("Surum harf, rakam ve nokta olmali (ornek: 1.5.0)");
+    const dosyaAdi = String(req.query.dosyaAdi || "paket.bin").replace(/[\\/\u0000-\u001f]/g, "_").slice(0, 120) || "paket.bin";
+    const notlar = req.query.notlar ? String(req.query.notlar).trim().slice(0, 300) : null;
+    if (!String(req.headers["content-type"] || "").startsWith("application/octet-stream")) {
+      throw hatalar.gecersiz("Dosya application/octet-stream olarak gonderilmeli");
+    }
+    const F = req.ctx.firmaId;
+    const var_ = await pool.query("SELECT 1 FROM terminal_yazilim WHERE firma_id = $1 AND surum = $2", [F, surum]);
+    if (var_.rowCount) throw hatalar.engel(`${surum} surumu rafta zaten var. Yeni paket icin yeni surum numarasi verin.`, "ZATEN_VAR");
+
+    let kayit;
+    try {
+      kayit = await tYazilim.govdeyiKaydet(req);
+    } catch (e) {
+      if (e.kod === "COK_BUYUK") throw new (require("../lib/hata").HttpHata)(413, "Dosya en cok 16 MB olabilir", "COK_BUYUK");
+      throw hatalar.gecersiz("Dosya alinamadi, tekrar deneyin");
+    }
+    try {
+      if (kayit.boyut === 0) throw hatalar.gecersiz("Dosya bos");
+      const yeni = await tx(async (c) => {
+        const r = await bir(
+          c,
+          `INSERT INTO terminal_yazilim (firma_id, surum, dosya_adi, boyut, sha256, notlar, yukleyen)
+           VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, surum, boyut, sha256`,
+          [F, surum, dosyaAdi, kayit.boyut, kayit.sha256, notlar, req.ctx.kullaniciId],
+        );
+        await fsp.rename(kayit.gecici, tYazilim.dosyaYolu(r.id)); // dosya yerine konmadan kayit tamamlanmaz
+        await izYaz(c, req.ctx, {
+          tablo: "terminal_yazilim",
+          kayitId: r.id,
+          islem: "EKLEME",
+          degisiklikler: [{ alan: "surum", eski: null, yeni: `${surum} · ${kayit.boyut} bayt · sha256 ${kayit.sha256}` }],
+        });
+        return r;
+      });
+      res.status(201).json({ ...yeni, boyut: Number(yeni.boyut) });
+    } catch (e) {
+      await fsp.rm(kayit.gecici, { force: true }).catch(() => {});
+      if (e.code === "23505") throw hatalar.engel(`${surum} surumu rafta zaten var`, "ZATEN_VAR");
+      throw e;
+    }
+  }),
+);
+
+// POST /api/tanimlar/terminal/yazilim/:id/yayinla  { hedefTumu: boolean, hedefCihazlar: [cihazId], gerekce? }
+// Ayni anda tek paket yayinda olur; yeni paket yayina alininca onceki yayindan kalkar.
+router.post(
+  "/terminal/yazilim/:id/yayinla",
+  rol(ROLLER.ADMIN),
+  sar(async (req, res) => {
+    const F = req.ctx.firmaId;
+    const b = req.body || {};
+    const hedefTumu = !!b.hedefTumu;
+    const hedefler = hedefTumu ? [] : d.dizi(b.hedefCihazlar, "Hedef terminaller", { min: 1, max: 200 }).map(String);
+    const gerekce = d.metin(b.gerekce, "Gerekce", { zorunlu: false, max: 500 });
+    await tx(async (c) => {
+      const p = await bir(c, "SELECT id, surum FROM terminal_yazilim WHERE id = $1 AND firma_id = $2", [req.params.id, F]);
+      if (!p) throw hatalar.bulunamadi("Paket bulunamadi");
+      try {
+        await fsp.access(tYazilim.dosyaYolu(p.id));
+      } catch {
+        throw hatalar.engel("Paket dosyasi sunucuda yok; paketi yeniden yukleyin", "DOSYA_YOK");
+      }
+      let adlar = [];
+      if (!hedefTumu) {
+        const r = await c.query("SELECT id, ad FROM terminal_cihaz WHERE firma_id = $1 AND aktif AND id = ANY($2::uuid[])", [F, hedefler]);
+        if (r.rowCount !== new Set(hedefler).size) throw hatalar.gecersiz("Secilen terminallerden biri bulunamadi ya da iptal edilmis");
+        adlar = r.rows.map((x) => x.ad).sort();
+      }
+      const eski = await tYazilim.yayinOku(c, F);
+      await c.query(
+        `INSERT INTO terminal_yazilim_yayin (firma_id, yazilim_id, hedef_tumu, hedef_cihazlar, yayinlayan, guncelleme)
+         VALUES ($1, $2, $3, $4, $5, now())
+         ON CONFLICT (firma_id) DO UPDATE SET yazilim_id = EXCLUDED.yazilim_id, hedef_tumu = EXCLUDED.hedef_tumu,
+              hedef_cihazlar = EXCLUDED.hedef_cihazlar, yayinlayan = EXCLUDED.yayinlayan, guncelleme = now()`,
+        [F, p.id, hedefTumu, hedefTumu ? [] : [...new Set(hedefler)], req.ctx.kullaniciId],
+      );
+      await izYaz(c, req.ctx, {
+        tablo: "terminal_yazilim_yayin",
+        kayitId: F,
+        islem: "GUNCELLEME",
+        degisiklikler: [
+          { alan: "yayindaki_surum", eski: eski?.surum || null, yeni: p.surum },
+          { alan: "hedef", eski: null, yeni: hedefTumu ? "Tum terminaller" : adlar.join(", ") },
+        ],
+        gerekce,
+      });
+    });
+    res.json(await tYazilim.panelDurumu(pool, F));
+  }),
+);
+
+// POST /api/tanimlar/terminal/yazilim/yayindan-kaldir { gerekce? } -> terminaller yeni paket gormez (kurulmus olan kalir)
+router.post(
+  "/terminal/yazilim/yayindan-kaldir",
+  rol(ROLLER.ADMIN),
+  sar(async (req, res) => {
+    const F = req.ctx.firmaId;
+    const gerekce = d.metin(req.body?.gerekce, "Gerekce", { zorunlu: false, max: 500 });
+    await tx(async (c) => {
+      const eski = await tYazilim.yayinOku(c, F);
+      if (!eski) throw hatalar.engel("Yayinda paket yok", "YANLIS_DURUM");
+      await c.query("UPDATE terminal_yazilim_yayin SET yazilim_id = NULL, yayinlayan = $2, guncelleme = now() WHERE firma_id = $1", [
+        F,
+        req.ctx.kullaniciId,
+      ]);
+      await izYaz(c, req.ctx, {
+        tablo: "terminal_yazilim_yayin",
+        kayitId: F,
+        islem: "DURUM",
+        degisiklikler: [{ alan: "yayindaki_surum", eski: eski.surum, yeni: null }],
+        gerekce,
+      });
+    });
+    res.json(await tYazilim.panelDurumu(pool, F));
+  }),
+);
+
+// POST /api/tanimlar/terminal/yazilim/cihaz/:cihazId/yeniden-dene
+// Terminal bu paketi kuramadigini bildirdiyse (GERI_DONULDU / HATA) paket ona bir daha teklif edilmez; bu kayitla yeniden edilir.
+router.post(
+  "/terminal/yazilim/cihaz/:cihazId/yeniden-dene",
+  rol(ROLLER.ADMIN),
+  sar(async (req, res) => {
+    const F = req.ctx.firmaId;
+    const yayin = await tYazilim.yayinOku(pool, F);
+    if (!yayin) throw hatalar.engel("Yayinda paket yok", "YANLIS_DURUM");
+    const cihaz = await bir(pool, "SELECT id, ad, yazilim FROM terminal_cihaz WHERE id = $1 AND firma_id = $2 AND aktif", [req.params.cihazId, F]);
+    if (!cihaz) throw hatalar.bulunamadi("Terminal bulunamadi");
+    await pool.query(
+      `INSERT INTO terminal_guncelleme_olay (firma_id, cihaz_id, yazilim_id, surum, eski_surum, sonuc, kullanici_id)
+       VALUES ($1, $2, $3, $4, $5, 'YENIDEN_DENE', $6)`,
+      [F, cihaz.id, yayin.yazilim_id, yayin.surum, cihaz.yazilim, req.ctx.kullaniciId],
+    );
+    res.json(await tYazilim.panelDurumu(pool, F));
+  }),
+);
+
 // ---- Genel tanim uclari ----
 
 // GET /api/tanimlar/:tur?hepsi=1  (hepsi=1 pasifleri de getirir)
