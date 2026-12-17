@@ -40,6 +40,25 @@ function dizinHazirla() {
   fs.mkdirSync(DIZIN, { recursive: true });
 }
 
+// Yukleme daha basinda reddedilirse (surum zaten var, gecersiz surum...) tarayici dosyayi gondermeye devam eder.
+// Govde okunmadan cevap verilirse araya giren Caddy yuklemeyi yarida birakir ve tarayici takili kalir (%14'te
+// takilan yukleme, 17 Aralik). Bu yuzden cevaptan once govde okunup atilir; sinir asilirsa baglanti kesilir.
+function govdeyiBosalt(req) {
+  return new Promise((resolve) => {
+    if (req.complete || req.readableEnded) return resolve();
+    let okunan = 0;
+    const bitir = () => resolve();
+    req.on("data", (p) => {
+      okunan += p.length;
+      if (okunan > EN_BUYUK + 1024 * 1024) req.destroy();
+    });
+    req.on("end", bitir);
+    req.on("close", bitir);
+    req.on("error", bitir);
+    req.resume();
+  });
+}
+
 // Istek govdesini gecici dosyaya yazar; ayni anda sha256 ve boyutu hesaplar. Sinir asilirsa yarida keser.
 // Donus: { gecici, boyut, sha256 }. Hata olursa gecici dosya silinir.
 function govdeyiKaydet(req) {
@@ -83,7 +102,7 @@ function govdeyiKaydet(req) {
 async function yayinOku(db, firmaId) {
   const r = await db.query(
     `SELECT y.yazilim_id, y.hedef_tumu, y.hedef_cihazlar, y.guncelleme, k.ad_soyad AS yayinlayan,
-            p.surum, p.boyut, p.sha256, p.notlar
+            p.surum, p.boyut, p.sha256, p.notlar, p.dosya_adi
        FROM terminal_yazilim_yayin y
        LEFT JOIN terminal_yazilim p ON p.id = y.yazilim_id
        LEFT JOIN kullanici k ON k.id = y.yayinlayan
@@ -150,7 +169,7 @@ async function panelDurumu(db, firmaId) {
     db.query(
       `SELECT p.id, p.surum, p.dosya_adi, p.boyut, p.sha256, p.notlar, p.yukleme_zamani, k.ad_soyad AS yukleyen
          FROM terminal_yazilim p LEFT JOIN kullanici k ON k.id = p.yukleyen
-        WHERE p.firma_id = $1 ORDER BY p.yukleme_zamani DESC`,
+        WHERE p.firma_id = $1 AND p.kaldirildi IS NULL ORDER BY p.yukleme_zamani DESC`,
       [firmaId],
     ),
     yayinOku(db, firmaId),
@@ -203,6 +222,7 @@ module.exports = {
   TAMAM_BEKLEME_MS,
   dosyaYolu,
   dizinHazirla,
+  govdeyiBosalt,
   govdeyiKaydet,
   yayinOku,
   sonOlay,

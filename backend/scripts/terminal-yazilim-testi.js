@@ -195,8 +195,38 @@ async function main() {
   r = await term(c2.anahtar, `/guncelleme/paket/${p1}`, { yazilim: "1.4.4" });
   sonuc("Kaldirilinca indirilemiyor -> 404", r.durum === 404);
 
+  console.log("\nRaftan kaldir");
+  await web(berra, "POST", `/tanimlar/terminal/yazilim/${p1}/yayinla`, { hedefTumu: false, hedefCihazlar: [c1.id] });
+  r = await web(berra, "POST", `/tanimlar/terminal/yazilim/${p1}/raftan-kaldir`, {});
+  sonuc("Yayindaki paket raftan kaldirilamaz -> 409 YAYINDA", r.durum === 409 && r.veri.hata?.kod === "YAYINDA", JSON.stringify(r.veri));
+  await web(berra, "POST", "/tanimlar/terminal/yazilim/yayindan-kaldir", {});
+  r = await web(mehmet, "POST", `/tanimlar/terminal/yazilim/${p1}/raftan-kaldir`, {});
+  sonuc("Yonetici olmayan kaldiramaz -> 403", r.durum === 403);
+  r = await web(berra, "POST", `/tanimlar/terminal/yazilim/${p1}/raftan-kaldir`, { gerekce: "Yanlis dosya" });
+  sonuc("Raftan kaldirildi, listede yok", r.durum === 200 && !r.veri.paketler.some((p) => p.id === p1), JSON.stringify(r.veri).slice(0, 200));
+  sonuc("Dosyasi diskten silindi", !require("fs").existsSync(tY.dosyaYolu(p1)));
+  r = await web(berra, "POST", `/tanimlar/terminal/yazilim/${p1}/raftan-kaldir`, {});
+  sonuc("Ikinci kez kaldirma -> 404", r.durum === 404);
+  r = await web(berra, "POST", `/tanimlar/terminal/yazilim/${p1}/yayinla`, { hedefTumu: true });
+  sonuc("Kaldirilan paket yayina alinamaz -> 404", r.durum === 404);
+  const paket2 = crypto.randomBytes(50 * 1024);
+  r = await yukle("1.5.0", paket2);
+  sonuc("Ayni surum numarasi dogru dosyayla yeniden yuklendi -> 201", r.durum === 201 && r.veri.id !== p1, JSON.stringify(r.veri));
+  const p2 = r.veri.id;
+  r = await yukle("1.5.0", paket2);
+  sonuc("Ama rafta varken yine ikinci kez yuklenemez -> 409", r.durum === 409 && r.veri.hata?.kod === "ZATEN_VAR");
+  const gecmis = (await db.query("SELECT count(*)::int AS n FROM terminal_guncelleme_olay WHERE yazilim_id = $1", [p1])).rows[0].n;
+  sonuc("Kaldirilan paketin gecmisi duruyor", gecmis >= 5, String(gecmis));
+  await web(berra, "POST", `/tanimlar/terminal/yazilim/${p2}/yayinla`, { hedefTumu: false, hedefCihazlar: [c2.id] });
+  r = await term(c2.anahtar, "/guncelleme", { yazilim: "1.4.4" });
+  sonuc("Yeni 1.5.0 teklif ediliyor (eski basarisizliklar ona baglanmiyor)", r.veri?.guncelleme === true && r.veri.yol.endsWith(p2));
+  await bildir(c2.anahtar, { olay_id: "k1", surum: "1.5.0", sonuc: "BASLADI" });
+  const bag = (await db.query("SELECT yazilim_id FROM terminal_guncelleme_olay WHERE olay_id = 'k1'")).rows[0]?.yazilim_id;
+  sonuc("Sonuc bildirimi yeni pakete baglandi", bag === p2, String(bag));
+  await web(berra, "POST", "/tanimlar/terminal/yazilim/yayindan-kaldir", {});
+
   const iz = (await db.query("SELECT count(*)::int AS n FROM degisiklik_izi WHERE tablo IN ('terminal_yazilim','terminal_yazilim_yayin')")).rows[0].n;
-  sonuc("Degisiklik izine yazildi (yukleme + 2 yayin + kaldirma)", iz >= 4, String(iz));
+  sonuc("Degisiklik izine yazildi (yukleme, yayin, kaldirma, raftan kaldirma)", iz >= 8, String(iz));
   const zincir = (await web(berra, "GET", "/panel/iz-dogrula")).veri;
   sonuc("Iz zinciri saglam", zincir && (zincir.saglam === true || zincir.gecerli === true || zincir.durum === "ok"), JSON.stringify(zincir).slice(0, 200));
 

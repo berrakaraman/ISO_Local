@@ -348,7 +348,10 @@ router.post(
     }
     const sure = Number.isFinite(Number(b.sure_ms)) && Number(b.sure_ms) >= 0 ? Math.min(Math.round(Number(b.sure_ms)), 2147483647) : null;
     const neden = b.neden ? String(b.neden).slice(0, 200) : null;
-    const p = await pool.query("SELECT id FROM terminal_yazilim WHERE firma_id = $1 AND surum = $2", [req.cihaz.firma_id, surum]);
+    const p = await pool.query(
+      "SELECT id FROM terminal_yazilim WHERE firma_id = $1 AND surum = $2 ORDER BY kaldirildi DESC NULLS FIRST LIMIT 1",
+      [req.cihaz.firma_id, surum],
+    );
     await pool.query(
       `INSERT INTO terminal_guncelleme_olay (firma_id, cihaz_id, yazilim_id, surum, eski_surum, sonuc, neden, parcalar, sure_ms, olay_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,

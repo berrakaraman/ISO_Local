@@ -267,6 +267,16 @@ function Adimlar({ v }: { v: Veri }) {
     },
     onError: (e) => toast.error(hataMesaji(e, "Kaldırılamadı.")),
   });
+  const [kaldirilacak, setKaldirilacak] = useState<Paket | null>(null);
+  const raftanKaldir = useMutation({
+    mutationFn: (p: Paket) => api<Veri>(`/tanimlar/terminal/yazilim/${p.id}/raftan-kaldir`, { govde: {} }),
+    onSuccess: (d, p) => {
+      qc.setQueryData(ANAHTAR, d);
+      setKaldirilacak(null);
+      toast.success(`${p.surum} raftan kaldırıldı.`);
+    },
+    onError: (e) => toast.error(hataMesaji(e, "Kaldırılamadı.")),
+  });
   const yayindaki = v.paketler.find((p) => p.yayinda);
   const rafta = v.paketler.filter((p) => !p.yayinda);
   const hedefAdlari = v.yayin && !v.yayin.hedefTumu ? v.cihazlar.filter((c) => v.yayin!.hedefCihazlar.includes(c.id)).map((c) => c.ad) : [];
@@ -277,7 +287,7 @@ function Adimlar({ v }: { v: Veri }) {
         <div className="min-w-0 flex-1">
           <div className="font-semibold text-murekkep">Dosyayı yükle</div>
           <p className="mb-2 text-xs text-tas-500">Yüklenen paket önce rafta bekler, hiçbir terminal görmez.</p>
-          <YuklemeFormu enBuyuk={v.enBuyuk} />
+          <YuklemeFormu enBuyuk={v.enBuyuk} paketler={v.paketler} />
         </div>
       </div>
 
@@ -293,6 +303,9 @@ function Adimlar({ v }: { v: Veri }) {
                 <span className="rounded-full bg-uygun-acik px-2 py-0.5 text-[11px] font-semibold text-uygun">yayında</span>
               </div>
               <div className="mt-1 text-xs text-tas-500">
+                {yayindaki.dosyaAdi} · {boyutYaz(yayindaki.boyut)}
+              </div>
+              <div className="text-xs text-tas-500">
                 {v.yayin.hedefTumu ? "Tüm terminaller" : `Yalnızca: ${hedefAdlari.join(", ") || "—"}`}
                 {v.yayin.yayinlayan ? ` · ${tr(v.yayin.yayinlayan)}` : ""} · {tarihSaat(v.yayin.guncelleme)}
               </div>
@@ -320,10 +333,36 @@ function Adimlar({ v }: { v: Veri }) {
                 <li key={p.id} className="rounded-lg border border-tas-200 bg-white p-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-sm font-bold text-murekkep">{p.surum}</span>
-                    <Button size="sm" onClick={() => setYayinla(p)} className="h-7 bg-unity px-2.5 text-xs hover:bg-unity-koyu">
-                      Yayına al
-                    </Button>
+                    <div className="flex gap-1.5">
+                      <Button size="sm" variant="outline" onClick={() => setKaldirilacak(p)} className="h-7 px-2.5 text-xs">
+                        Raftan kaldır
+                      </Button>
+                      <Button size="sm" onClick={() => setYayinla(p)} className="h-7 bg-unity px-2.5 text-xs hover:bg-unity-koyu">
+                        Yayına al
+                      </Button>
+                    </div>
                   </div>
+                  {kaldirilacak?.id === p.id && (
+                    <div className="mt-2 rounded-md border border-unity/30 bg-unity-acik p-2 text-murekkep">
+                      <div>
+                        {p.surum} raftan kaldırılsın mı? Dosyası sunucudan silinir, geçmiş kayıtları kalır. Aynı sürüm numarası doğru dosyayla yeniden
+                        yüklenebilir.
+                      </div>
+                      <div className="mt-1.5 flex justify-end gap-1.5">
+                        <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" onClick={() => setKaldirilacak(null)}>
+                          Vazgeç
+                        </Button>
+                        <Button
+                          size="sm"
+                          className="h-7 bg-unity px-2.5 text-xs hover:bg-unity-koyu"
+                          disabled={raftanKaldir.isPending}
+                          onClick={() => raftanKaldir.mutate(p)}
+                        >
+                          {raftanKaldir.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Evet, kaldır
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                   <div className="mt-0.5 text-tas-500">
                     {p.dosyaAdi} · {boyutYaz(p.boyut)} · {tarihSaat(p.yuklemeZamani)}
                     {p.yukleyen ? ` · ${tr(p.yukleyen)}` : ""}
@@ -363,7 +402,7 @@ function Adimlar({ v }: { v: Veri }) {
   );
 }
 
-function YuklemeFormu({ enBuyuk }: { enBuyuk: number }) {
+function YuklemeFormu({ enBuyuk, paketler }: { enBuyuk: number; paketler: Paket[] }) {
   const qc = useQueryClient();
   const [surum, setSurum] = useState("");
   const [notlar, setNotlar] = useState("");
@@ -385,15 +424,21 @@ function YuklemeFormu({ enBuyuk }: { enBuyuk: number }) {
   });
   const surumGecerli = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$/.test(surum.trim());
   const buyuk = !!dosya && dosya.size > enBuyuk;
+  // Ayni numara rafta varsa dosya hic gonderilmez (sunucu da reddeder)
+  const rafta = surumGecerli && paketler.some((p) => p.surum === surum.trim());
+  // Dosya adinda baska bir surum geciyorsa uyar (ornek: unity-et-1.5.1.utpk dosyasi 1.5.2 diye yukleniyor)
+  const addakiSurum = dosya?.name.match(/\d+\.\d+\.\d+/)?.[0];
+  const adUyusmuyor = !!addakiSurum && surumGecerli && addakiSurum !== surum.trim();
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (dosya && surumGecerli && !buyuk) m.mutate();
+        if (dosya && surumGecerli && !buyuk && !rafta) m.mutate();
       }}
       className="space-y-2"
     >
       <input className={cn(girdi, "font-mono")} value={surum} onChange={(e) => setSurum(e.target.value)} placeholder="Sürüm numarası, örn. 1.5.0" />
+      {rafta && <div className="text-[11px] text-unity">{surum.trim()} rafta zaten var. Önce "Raftaki sürümler"den kaldırın ya da başka numara verin.</div>}
       <input
         ref={girdiRef}
         type="file"
@@ -401,11 +446,17 @@ function YuklemeFormu({ enBuyuk }: { enBuyuk: number }) {
         className="block w-full rounded-lg border border-tas-300 bg-white text-sm file:mr-3 file:h-10 file:border-0 file:bg-tas-100 file:px-3 file:font-semibold file:text-murekkep"
       />
       {dosya && <div className={cn("text-[11px]", buyuk ? "text-unity" : "text-tas-400")}>{boyutYaz(dosya.size)}{buyuk ? ` · en çok ${boyutYaz(enBuyuk)}` : ""}</div>}
+      {adUyusmuyor && (
+        <div className="flex gap-1.5 rounded-md border border-dikkat/30 bg-dikkat-acik px-2 py-1.5 text-[11px] text-murekkep">
+          <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0 text-dikkat" /> Dosya adında {addakiSurum} geçiyor, sürüm olarak {surum.trim()} yazdınız. Terminal kurulumdan
+          sonra dosyanın içindeki sürümü bildirir; ikisi aynı olmalı.
+        </div>
+      )}
       <input className={girdi} value={notlar} onChange={(e) => setNotlar(e.target.value)} placeholder="Not (isteğe bağlı): ne değişti?" maxLength={300} />
       <p className="text-[11px] text-tas-400">
-        Sürüm, terminalin kurulumdan sonra bildireceği sürümle aynı olmalı. Aynı numara ikinci kez yüklenemez.
+        Sürüm, terminalin kurulumdan sonra bildireceği sürümle aynı olmalı. Rafta olan bir numara ikinci kez yüklenemez.
       </p>
-      <Button type="submit" disabled={!dosya || !surumGecerli || buyuk || m.isPending} className="h-10 w-full gap-2 bg-unity font-semibold hover:bg-unity-koyu">
+      <Button type="submit" disabled={!dosya || !surumGecerli || buyuk || rafta || m.isPending} className="h-10 w-full gap-2 bg-unity font-semibold hover:bg-unity-koyu">
         {m.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
         {m.isPending && yuzde !== null ? `Yükleniyor %${yuzde}` : "Yükle"}
       </Button>

@@ -693,16 +693,23 @@ router.post(
   "/terminal/yazilim",
   rol(ROLLER.ADMIN),
   sar(async (req, res) => {
+    const F = req.ctx.firmaId;
+    // Govdeyi okumadan once yapilan kontroller: reddedilirse once govde bosaltilir, sonra cevap verilir (takilma olmasin)
+    const reddet = async (e) => {
+      await tYazilim.govdeyiBosalt(req);
+      throw e;
+    };
     const surum = String(req.query.surum || "").trim();
-    if (!tYazilim.SURUM_DESENI.test(surum)) throw hatalar.gecersiz("Surum harf, rakam ve nokta olmali (ornek: 1.5.0)");
+    if (!tYazilim.SURUM_DESENI.test(surum)) await reddet(hatalar.gecersiz("Surum harf, rakam ve nokta olmali (ornek: 1.5.0)"));
     const dosyaAdi = String(req.query.dosyaAdi || "paket.bin").replace(/[\\/\u0000-\u001f]/g, "_").slice(0, 120) || "paket.bin";
     const notlar = req.query.notlar ? String(req.query.notlar).trim().slice(0, 300) : null;
     if (!String(req.headers["content-type"] || "").startsWith("application/octet-stream")) {
-      throw hatalar.gecersiz("Dosya application/octet-stream olarak gonderilmeli");
+      await reddet(hatalar.gecersiz("Dosya application/octet-stream olarak gonderilmeli"));
     }
-    const F = req.ctx.firmaId;
-    const var_ = await pool.query("SELECT 1 FROM terminal_yazilim WHERE firma_id = $1 AND surum = $2", [F, surum]);
-    if (var_.rowCount) throw hatalar.engel(`${surum} surumu rafta zaten var. Yeni paket icin yeni surum numarasi verin.`, "ZATEN_VAR");
+    const var_ = await pool.query("SELECT 1 FROM terminal_yazilim WHERE firma_id = $1 AND surum = $2 AND kaldirildi IS NULL", [F, surum]);
+    if (var_.rowCount) {
+      await reddet(hatalar.engel(`${surum} surumu rafta zaten var. Once raftan kaldirin ya da yeni surum numarasi verin.`, "ZATEN_VAR"));
+    }
 
     let kayit;
     try {
@@ -738,6 +745,35 @@ router.post(
   }),
 );
 
+// POST /api/tanimlar/terminal/yazilim/:id/raftan-kaldir { gerekce? }
+// Yanlis yuklenen paket icin. Kayit silinmez (gecmis ona bagli), "kaldirildi" isaretlenir ve dosyasi diskten silinir.
+// Surum numarasi bosa cikar; ayni numarayla dogru dosya yeniden yuklenebilir. Yayindaki paket kaldirilamaz.
+router.post(
+  "/terminal/yazilim/:id/raftan-kaldir",
+  rol(ROLLER.ADMIN),
+  sar(async (req, res) => {
+    const F = req.ctx.firmaId;
+    const gerekce = d.metin(req.body?.gerekce, "Gerekce", { zorunlu: false, max: 500 });
+    const p = await tx(async (c) => {
+      const p = await bir(c, "SELECT id, surum, kaldirildi FROM terminal_yazilim WHERE id = $1 AND firma_id = $2 FOR UPDATE", [req.params.id, F]);
+      if (!p || p.kaldirildi) throw hatalar.bulunamadi("Paket rafta bulunamadi");
+      const yayin = await tYazilim.yayinOku(c, F);
+      if (yayin && yayin.yazilim_id === p.id) throw hatalar.engel("Bu paket yayinda. Once yayindan kaldirin.", "YAYINDA");
+      await c.query("UPDATE terminal_yazilim SET kaldirildi = now(), kaldiran = $2 WHERE id = $1", [p.id, req.ctx.kullaniciId]);
+      await izYaz(c, req.ctx, {
+        tablo: "terminal_yazilim",
+        kayitId: p.id,
+        islem: "DURUM",
+        degisiklikler: [{ alan: "raf", eski: p.surum, yeni: "raftan kaldirildi" }],
+        gerekce,
+      });
+      return p;
+    });
+    await fsp.rm(tYazilim.dosyaYolu(p.id), { force: true }).catch((e) => console.error("[terminal-yazilim] dosya silinemedi:", e.message));
+    res.json(await tYazilim.panelDurumu(pool, F));
+  }),
+);
+
 // POST /api/tanimlar/terminal/yazilim/:id/yayinla  { hedefTumu: boolean, hedefCihazlar: [cihazId], gerekce? }
 // Ayni anda tek paket yayinda olur; yeni paket yayina alininca onceki yayindan kalkar.
 router.post(
@@ -750,8 +786,8 @@ router.post(
     const hedefler = hedefTumu ? [] : d.dizi(b.hedefCihazlar, "Hedef terminaller", { min: 1, max: 200 }).map(String);
     const gerekce = d.metin(b.gerekce, "Gerekce", { zorunlu: false, max: 500 });
     await tx(async (c) => {
-      const p = await bir(c, "SELECT id, surum FROM terminal_yazilim WHERE id = $1 AND firma_id = $2", [req.params.id, F]);
-      if (!p) throw hatalar.bulunamadi("Paket bulunamadi");
+      const p = await bir(c, "SELECT id, surum FROM terminal_yazilim WHERE id = $1 AND firma_id = $2 AND kaldirildi IS NULL", [req.params.id, F]);
+      if (!p) throw hatalar.bulunamadi("Paket rafta bulunamadi");
       try {
         await fsp.access(tYazilim.dosyaYolu(p.id));
       } catch {
