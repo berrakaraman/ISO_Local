@@ -191,9 +191,10 @@ async function bobinBagla(c, ctx, no, barkod) {
 async function sayaclar(c, ieId) {
   const r = await bir(
     c,
+    // Karantina: makine basinda ayrilan ilk kayitlar (parcalara bolunenlerin alt parcalari ikinci kez sayilmaz)
     `SELECT COALESCE(sum(ilk_miktar) FILTER (WHERE tip = 'FG_LOT'), 0) AS uretilen,
-            COALESCE(sum(ilk_miktar) FILTER (WHERE tip = 'KR'), 0) AS karantina,
-            count(*) FILTER (WHERE tip = 'KR') AS karantina_sayisi,
+            COALESCE(sum(ilk_miktar) FILTER (WHERE tip = 'KR' AND kaynak_birim_id IS NULL), 0) AS karantina,
+            count(*) FILTER (WHERE tip = 'KR' AND kaynak_birim_id IS NULL) AS karantina_sayisi,
             count(*) FILTER (WHERE tip = 'FG_LOT') AS top_sayisi
        FROM birim WHERE is_emri_id = $1 AND durum <> 'IPTAL'`,
     [ieId],
@@ -350,10 +351,12 @@ async function makaraKapat(c, ctx, no, { metraj, agirlik, etiketKaydi = true }) 
   for (const r of kullanilan.rows) await bagla(c, ctx, r.birim_id, top.id, "TUKETILDI");
 
   // Bu topun uretimi sirasinda ayrilan karantina parcalari bu lota baglanir
-  const kr = await c.query("SELECT id FROM birim WHERE is_emri_id = $1 AND tip = 'KR' AND lot_id IS NULL", [ie.id]);
+  // (parcalara bolunmus karantinanin alt parcalari da ayni lota girer; soy agacinda top -> ana karantina kaydi baglanir)
+  const kr = await c.query("SELECT id, kaynak_birim_id FROM birim WHERE is_emri_id = $1 AND tip = 'KR' AND lot_id IS NULL", [ie.id]);
+  const krKok = kr.rows.filter((r) => !r.kaynak_birim_id);
   for (const r of kr.rows) {
     await c.query("UPDATE birim SET lot_id = $1 WHERE id = $2", [lot.id, r.id]);
-    await bagla(c, ctx, top.id, r.id, "AYRILDI");
+    if (!r.kaynak_birim_id) await bagla(c, ctx, top.id, r.id, "AYRILDI");
   }
 
   await olayYaz(c, ctx, { tip: OLAY.URETIM, birimId: top.id, isEmriId: ie.id, miktar: metraj, olcuBirimi: ie.urun_birimi, veri: { agirlik } });
@@ -376,7 +379,7 @@ async function makaraKapat(c, ctx, no, { metraj, agirlik, etiketKaydi = true }) 
     await durumDegistir(c, ctx, ie, S.OLCUM_BEKLIYOR, `${ie.cikti_adi} degisti (${lotNo}); yeni ${ie.cikti_adi} olcumu bekleniyor`);
     durum = S.OLCUM_BEKLIYOR;
   }
-  return { lot, top, etiket, uyari, karantinaBaglanan: kr.rows.length, sayaclar: await sayaclar(c, ie.id), durum, olcumBekleniyor: durum === S.OLCUM_BEKLIYOR };
+  return { lot, top, etiket, uyari, karantinaBaglanan: krKok.length, sayaclar: await sayaclar(c, ie.id), durum, olcumBekleniyor: durum === S.OLCUM_BEKLIYOR };
 }
 
 // Isi bitirme (bolum 8.2): bagli bobinler kalan miktarla depoya iade edilir, miktar dengesi hesaplanir

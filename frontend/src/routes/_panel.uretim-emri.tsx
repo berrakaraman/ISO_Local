@@ -8,7 +8,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, AlertTriangle, Ban, CheckCircle2, ChevronDown, Flag, Pause, Play, Plus, Loader2, ScanBarcode, ShieldAlert, Ruler, XCircle } from "lucide-react";
+import { Activity, AlertTriangle, Ban, CheckCircle2, ChevronDown, CornerDownRight, Flag, Pause, Play, Plus, Loader2, ScanBarcode, ShieldAlert, Ruler, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/iso/PageHeader";
 import { KayitTablosu, type KayitSatiri } from "@/components/iso/KayitTablosu";
@@ -172,17 +172,39 @@ function CiktiDugmesi({ r, acik, ac }: { r: IsEmriSatiri; acik: boolean; ac: () 
 }
 
 type Cikti = EtiketDurumu & {
-  barkod: string; tip: "FG_LOT" | "KR"; ilkMiktar: number; olcuBirimi: string; durum: string; olusturmaZamani: string;
+  barkod: string; tip: "FG_LOT" | "KR" | "FG"; ilkMiktar: number; olcuBirimi: string; durum: string; olusturmaZamani: string;
   hataKodu: string | null; hataAciklama: string | null; kaydedenAd: string | null;
+  kaynakBarkod?: string | null; sartliKabul?: boolean | null;
 };
 
-// Satirin altinda: is emrinin makaralari ve karantina parcalari, etiket durumu ve "Etiket bas"
+const KR_BEKLEYEN = ["KARAR_BEKLIYOR", "YENIDEN_ISLEME"];
+const KR_KARAR: Record<string, string> = {
+  KARAR_BEKLIYOR: "karar bekliyor",
+  YENIDEN_ISLEME: "yeniden işlemede",
+  OLUMLU: "olumlu",
+  SARTLI_KABUL: "şartlı kabul",
+  HURDA: "hurda",
+  BOLUNDU: "parçalara ayrıldı",
+};
+
+// Satirin altinda: is emrinin makaralari, karantina parcalari ve karantina kararindan cikan yeni parcalar;
+// etiket durumu ve "Etiket bas". Karantinanin alt parcalari ve yeni parcasi kendi karantina satirinin altinda girintili durur.
+// Kural: karantina etiketi yalnizca karar bekleyen parcaya basilir; karar verilince gecerli etiket yeni parcanindir.
 function IsEmriCiktilari({ no, ciktiAdi }: { no: string; ciktiAdi?: string | null }) {
   const q = useQuery({ queryKey: ["is-emirleri", no, "ciktilar"], queryFn: () => api<Cikti[]>(`/is-emirleri/${encodeURIComponent(no)}/ciktilar`), refetchInterval: 10_000 });
   if (q.isLoading) return <Loader2 className="my-2 h-4 w-4 animate-spin text-tas-400" />;
   if (q.isError) return <p className="text-sm text-unity">{hataMesaji(q.error, "Liste yüklenemedi.")}</p>;
   const liste = q.data || [];
   if (!liste.length) return <p className="text-sm text-tas-400">Bu iş emrinde henüz {(ciktiAdi || "makara").toLocaleLowerCase("tr")} ya da karantina yok.</p>;
+  const barkodlar = new Set(liste.map((c) => c.barkod));
+  const kok = liste.filter((c) => !c.kaynakBarkod || !barkodlar.has(c.kaynakBarkod));
+  const altlari = (b: string) => liste.filter((c) => c.kaynakBarkod === b).sort((x, y) => (x.tip === y.tip ? x.barkod.localeCompare(y.barkod) : x.tip === "KR" ? -1 : 1));
+  const satirlar: { c: Cikti; girinti: number }[] = [];
+  const ekle = (c: Cikti, girinti: number) => {
+    satirlar.push({ c, girinti });
+    if (girinti < 5) altlari(c.barkod).forEach((x) => ekle(x, girinti + 1));
+  };
+  kok.forEach((c) => ekle(c, 0));
   return (
     <div className="overflow-hidden rounded-lg border border-tas-200 bg-white" onClick={(e) => e.stopPropagation()}>
       <table className="w-full text-sm">
@@ -197,31 +219,45 @@ function IsEmriCiktilari({ no, ciktiAdi }: { no: string; ciktiAdi?: string | nul
           </tr>
         </thead>
         <tbody className="divide-y divide-tas-100">
-          {liste.map((c) => (
-            <tr key={c.barkod}>
-              <td className="whitespace-nowrap px-3 py-2">
-                <BarkodLink barkod={c.barkod} />
-              </td>
-              <td className="whitespace-nowrap px-3 py-2 text-xs text-tas-600">
-                {c.tip === "FG_LOT" ? ciktiAdi || "Makara" : "Karantina"}
-                {c.hataKodu && <span className="ml-1 text-tas-400">· {c.hataKodu}{c.hataAciklama ? ` ${tr(c.hataAciklama)}` : ""}</span>}
-              </td>
-              <td className="sayi whitespace-nowrap px-3 py-2 text-right">
-                {sayi(c.ilkMiktar)} {c.olcuBirimi}
-              </td>
-              <td className="whitespace-nowrap px-3 py-2 text-xs text-tas-500">
-                {tr(c.kaydedenAd) || "—"} · {tarihSaat(c.olusturmaZamani)}
-              </td>
-              <td className="px-3 py-2">
-                <EtiketRozeti d={c} />
-              </td>
-              <td className="px-3 py-1.5">
-                <div className="flex justify-end">
-                  <EtiketBasDugmesi barkod={c.barkod} d={c} />
-                </div>
-              </td>
-            </tr>
-          ))}
+          {satirlar.map(({ c, girinti }) => {
+            const iptal = c.durum === "IPTAL";
+            const krKararli = c.tip === "KR" && !KR_BEKLEYEN.includes(c.durum);
+            return (
+              <tr key={c.barkod} className={cn(iptal && "text-tas-400")}>
+                <td className="whitespace-nowrap px-3 py-2" style={{ paddingLeft: 12 + girinti * 18 }}>
+                  <span className={cn("inline-flex items-center gap-1", iptal && "line-through")}>
+                    {girinti > 0 && <CornerDownRight className="h-3 w-3 text-tas-400" />}
+                    <BarkodLink barkod={c.barkod} />
+                  </span>
+                </td>
+                <td className="whitespace-nowrap px-3 py-2 text-xs text-tas-600">
+                  {c.tip === "FG_LOT" ? ciktiAdi || "Makara" : c.tip === "KR" ? (c.kaynakBarkod ? "Karantina alt parçası" : "Karantina") : "Yeni parça (karantinadan)"}
+                  {c.hataKodu && c.tip === "KR" && !c.kaynakBarkod && <span className="ml-1 text-tas-400">· {c.hataKodu}{c.hataAciklama ? ` ${tr(c.hataAciklama)}` : ""}</span>}
+                  {c.tip === "KR" && <span className={cn("ml-1 font-semibold", KR_BEKLEYEN.includes(c.durum) ? "text-dikkat" : "text-tas-500")}>· {KR_KARAR[c.durum] || durumAdi(c.durum)}</span>}
+                  {c.tip === "FG" && c.sartliKabul && !iptal && <span className="ml-1 font-semibold text-dikkat">· şartlı</span>}
+                  {iptal && <span className="ml-1 font-semibold text-unity">· iptal (karar geri alındı)</span>}
+                </td>
+                <td className="sayi whitespace-nowrap px-3 py-2 text-right">
+                  {sayi(c.ilkMiktar)} {c.olcuBirimi}
+                </td>
+                <td className="whitespace-nowrap px-3 py-2 text-xs text-tas-500">
+                  {tr(c.kaydedenAd) || "—"} · {tarihSaat(c.olusturmaZamani)}
+                </td>
+                <td className="px-3 py-2">
+                  {iptal ? (
+                    <span className="text-[11px] font-semibold text-unity">Geçersiz: basıldıysa parçadan sökün</span>
+                  ) : krKararli ? (
+                    <span className="text-[11px] text-tas-400">Karar verildi: karantina etiketi basılmaz</span>
+                  ) : (
+                    <EtiketRozeti d={c} />
+                  )}
+                </td>
+                <td className="px-3 py-1.5">
+                  <div className="flex justify-end">{!iptal && !krKararli && <EtiketBasDugmesi barkod={c.barkod} d={c} />}</div>
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

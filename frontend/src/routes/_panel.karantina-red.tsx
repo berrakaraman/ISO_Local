@@ -1,12 +1,15 @@
 // F-04 Karantina / Red: uretimde ayrilan parcalar (karantina etiketi basilir) ve kalitenin kararlari.
 // Karar: Olumlu / Sartli kabul -> parca yeni FG numarasiyla kullanilabilir olur; Yeniden isleme; Hurda.
+// Parcalara ayir: "5 m'nin 2 m'si olumlu, 3 m'si hurda" -> her parca KR-...-01, -02 alt numarasi alir, kendi kararini alir.
+// Karari degistir: verilen karar geri alinir (kayit silinmez), parca tekrar "karar bekliyor" olur, yeni karar verilir.
+// Yeni etiketler karar aninda "basildi" sayilmaz: bu ekrandan ya da Uretim Emri'nden basilinca kaydedilir.
 // Sorumlu/Onay sutunlari formun kendi kararini gosterir: karar kalitenindir.
 // Metraj olcumu tolerans disi cikan TOP da burada listelenir; karar: tekrar olc ve kes / sartli kabul / hurda.
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { EtiketBasDugmesi } from "@/components/barkod/EtiketBasma";
-import { Gavel, Loader2, Plus, ShieldAlert } from "lucide-react";
+import { EtiketBasDugmesi, useIlkBaski } from "@/components/barkod/EtiketBasma";
+import { CornerDownRight, Gavel, Loader2, Plus, RotateCcw, ShieldAlert, Split, Trash2, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/iso/PageHeader";
 import { KayitTablosu, type KayitSatiri } from "@/components/iso/KayitTablosu";
@@ -24,17 +27,26 @@ import { cn } from "@/lib/utils";
 export const Route = createFileRoute("/_panel/karantina-red")({ component: KarantinaRed });
 
 type KR = {
-  barkod: string; tip: "KR" | "FG_LOT"; ilkMiktar: number; miktar: number; olcuBirimi: string; durum: string;
-  ek: { hataKodu?: string; hataAciklama?: string; not?: string; karantina?: { neden?: string } };
+  barkod: string; tip: "KR" | "FG_LOT"; ilkMiktar: number; miktar: number; olcuBirimi: string; durum: string; bloke?: boolean;
+  ek: { hataKodu?: string; hataAciklama?: string; not?: string; karantina?: { neden?: string }; karantinaKarari?: { karar?: string } };
   olusturmaZamani: string; urunKod: string | null; lotNo: string | null; isEmriNo: string | null; makineKod: string | null;
   kaydedenAd: string | null; kaydedenSicil: string | null;
-  kararZamani: string | null; kararNotu: string | null; kararVerenAd: string | null; yeniBarkod: string | null;
+  kararZamani: string | null; kararNotu: string | null; kararVerenAd: string | null;
+  geriAlmaZamani?: string | null; geriAlmaGerekcesi?: string | null; geriAlanAd?: string | null;
+  yeniBarkod: string | null; yeniDurum?: string | null; yeniEtiketKopya?: number;
+  kaynakBarkod?: string | null; altParcalar?: string | null;
   etiketKopya?: number; etiketZamani?: string | null; etiketKisi?: string | null;
 };
 
 const BEKLEYEN = ["KARAR_BEKLIYOR", "YENIDEN_ISLEME"];
 // Karar bekliyor mu? Parca icin KARAR_BEKLIYOR/YENIDEN_ISLEME, top icin KARANTINA
 const bekliyorMu = (k?: KR) => !!k && (k.tip === "FG_LOT" ? k.durum === "KARANTINA" : BEKLEYEN.includes(k.durum));
+// Karar verilmis mi (geri alinabilecek bir karar var mi)? Kesin cevabi sunucu verir (geri-alma kontrolu).
+const kararVerildiMi = (k?: KR) =>
+  !!k &&
+  (k.tip === "FG_LOT"
+    ? (k.durum === "KESIM_BEKLIYOR" && !!k.ek?.karantinaKarari) || k.durum === "HURDA"
+    : ["OLUMLU", "SARTLI_KABUL", "HURDA", "YENIDEN_ISLEME", "BOLUNDU"].includes(k.durum));
 const miktarOf = (k: KR) => (k.tip === "FG_LOT" && k.durum === "KARANTINA" ? k.miktar : k.ilkMiktar);
 const ONAY_GIBI: Record<string, ["yesil" | "turuncu" | "kirmizi" | "gri", string]> = {
   KARAR_BEKLIYOR: ["gri", "Bekliyor"],
@@ -45,7 +57,10 @@ const ONAY_GIBI: Record<string, ["yesil" | "turuncu" | "kirmizi" | "gri", string
   OLUMLU: ["yesil", "Onaylandı · olumlu"],
   SARTLI_KABUL: ["yesil", "Onaylandı · şartlı"],
   HURDA: ["kirmizi", "Reddedildi · hurda"],
+  BOLUNDU: ["yesil", "Parçalara ayrıldı"],
+  IPTAL: ["gri", "İptal · bölme geri alındı"],
 };
+const kararAdi = (k: KR) => (k.tip === "KR" && k.durum === "BOLUNDU" ? "Parçalara ayrıldı" : durumAdi(k.durum));
 
 function KarantinaRed() {
   const table = getTable("karantina-red")!;
@@ -53,7 +68,7 @@ function KarantinaRed() {
   const kalite = rolVar(oturum, "KALITE");
   const ayirabilir = rolVar(oturum, "OPERATOR", "SEF", "KALITE");
   const arama = Route.useSearch() as { ac?: string };
-  const [secili, setSecili] = useState<{ no: string; karar?: boolean } | null>(arama.ac ? { no: arama.ac } : null);
+  const [secili, setSecili] = useState<{ no: string; karar?: boolean; degistir?: boolean } | null>(arama.ac ? { no: arama.ac } : null);
   const [yeni, setYeni] = useState(false);
   useEffect(() => {
     if (arama.ac) setSecili({ no: arama.ac });
@@ -71,21 +86,24 @@ function KarantinaRed() {
           "Ürün Kodu": k.urunKod,
           "Lot No": k.lotNo || "Top bitmedi",
           Makine: k.makineKod,
-          "Sepet/Ayrım": k.tip === "FG_LOT" ? "Top (metraj)" : tr(k.ek?.not) || "Karantina alanı",
+          "Sepet/Ayrım": k.tip === "FG_LOT" ? "Top (metraj)" : k.kaynakBarkod ? `↳ ${k.kaynakBarkod} parçası` : tr(k.ek?.not) || "Karantina alanı",
           "Hata Kodu": k.tip === "FG_LOT" ? "METRAJ" : k.ek?.hataKodu,
           "Hata Açıklaması": k.tip === "FG_LOT" ? tr(k.ek?.karantina?.neden) || "Metraj ölçümü tolerans dışı" : tr(k.ek?.hataAciklama),
           Miktar: miktarOf(k),
           Birim: k.olcuBirimi,
-          Karar: durumAdi(k.durum),
+          Karar: kararAdi(k),
           "Karar Veren": tr(k.kararVerenAd),
           "Karar Tarihi": k.kararZamani,
           "Etiket No": k.barkod,
-          "Yeni Etiket No": k.yeniBarkod,
+          "Yeni Etiket No": k.yeniBarkod || k.altParcalar,
         },
         baglantilar: { "Etiket No": k.barkod, ...(k.yeniBarkod ? { "Yeni Etiket No": k.yeniBarkod } : {}), ...(k.lotNo ? { "Lot No": k.lotNo } : {}) },
         akis: k.barkod,
-        barkodlar: k.yeniBarkod ? [k.yeniBarkod] : [],
+        barkodlar: [k.yeniBarkod, ...(k.altParcalar ? k.altParcalar.split(", ") : [])].filter(Boolean) as string[],
         kaydeden: { ad: k.kaydedenAd, zaman: k.olusturmaZamani },
+        // Alt parcalar ana kaydin metresinden gelir: genel toplamda ikinci kez sayilmaz
+        toplamaDahilDegil: !!k.kaynakBarkod,
+        iptal: k.durum === "IPTAL" ? { ad: k.geriAlanAd, zaman: k.geriAlmaZamani, gerekce: "Bölme geri alındı" } : null,
       })),
     [liste.data],
   );
@@ -105,18 +123,30 @@ function KarantinaRed() {
           onayHucre={(s) => {
             const k = bul(s.anahtar)!;
             const [renk, yazi] = ONAY_GIBI[k.durum] || ["gri", durumAdi(k.durum)];
-            return <DurumRozeti renk={renk} alt={k.kararVerenAd ? `${tr(k.kararVerenAd)} · ${tarihSaat(k.kararZamani)}` : undefined}>{yazi}</DurumRozeti>;
+            const alt = k.kararVerenAd
+              ? `${tr(k.kararVerenAd)} · ${tarihSaat(k.kararZamani)}`
+              : k.geriAlanAd
+                ? `Karar geri alındı · ${tr(k.geriAlanAd)} · ${tarihSaat(k.geriAlmaZamani)}`
+                : undefined;
+            return <DurumRozeti renk={renk} alt={alt}>{yazi}</DurumRozeti>;
           }}
           bendeMi={(s) => kalite && bekliyorMu(bul(s.anahtar))}
           ekIslem={(s) => {
             const k = bul(s.anahtar)!;
             return (
               <>
-                {/* Karantina etiketi: el terminalinden gelenler "basilmadi" olarak baslar (Uretim Emri ile ayni durum) */}
-                {k.tip === "KR" && !k.etiketKopya && <EtiketBasDugmesi barkod={k.barkod} d={k} />}
+                {/* Karantina etiketi: yalnizca karar bekleyen parcaya (el terminalinden gelenler "basilmadi" baslar) */}
+                {k.tip === "KR" && bekliyorMu(k) && !k.etiketKopya && <EtiketBasDugmesi barkod={k.barkod} d={k} />}
+                {/* Olumlu / sartli karardan cikan yeni parcanin etiketi henuz basilmadi */}
+                {k.yeniBarkod && !k.yeniEtiketKopya && <EtiketBasDugmesi barkod={k.yeniBarkod} d={{ etiketKopya: 0 }} yazi="Yeni etiketi bas" />}
                 {kalite && bekliyorMu(k) && (
                   <SatirDugmesi vurgu onClick={() => setSecili({ no: s.anahtar, karar: true })}>
                     <Gavel className="h-3.5 w-3.5" /> Karar ver
+                  </SatirDugmesi>
+                )}
+                {kalite && kararVerildiMi(k) && (
+                  <SatirDugmesi onClick={() => setSecili({ no: s.anahtar, degistir: true })} title="Verilen kararı geri alıp yeniden karar ver">
+                    <RotateCcw className="h-3.5 w-3.5" /> Kararı değiştir
                   </SatirDugmesi>
                 )}
               </>
@@ -133,7 +163,17 @@ function KarantinaRed() {
         <ParcaKarantinasi kalite={kalite} />
       </div>
       {yeni && <YeniKarantina kapat={() => setYeni(false)} />}
-      {secili && <KarantinaAyrinti kr={bul(secili.no)} no={secili.no} kararAcik={!!secili.karar} kapat={() => setSecili(null)} />}
+      {secili && (
+        <KarantinaAyrinti
+          key={secili.no}
+          kr={bul(secili.no)}
+          no={secili.no}
+          kararAcik={!!secili.karar}
+          degistirAcik={!!secili.degistir}
+          ac={(no) => setSecili({ no })}
+          kapat={() => setSecili(null)}
+        />
+      )}
     </div>
   );
 }
@@ -219,88 +259,357 @@ function YeniKarantina({ kapat }: { kapat: () => void }) {
   );
 }
 
-function KarantinaAyrinti({ kr, no, kararAcik, kapat }: { kr?: KR; no: string; kararAcik: boolean; kapat: () => void }) {
+type ParcaSatiri = { miktar: string; karar: string; not: string };
+type GeriAlmaKontrol = {
+  mumkun: boolean; neden?: string; barkod: string; tip: "KR" | "FG_LOT"; eskiKarar: string; miktar?: number;
+  yeniBarkod?: string; yer?: string | null; etkilenen: { barkod: string; tip: string; miktar: number; etiketBasildi: boolean; yer?: string | null }[];
+};
+const KARAR_SECENEK: [string, string][] = [
+  ["", "Karar sonra (karantinada kalsın)"],
+  ["OLUMLU", "Olumlu"],
+  ["SARTLI_KABUL", "Şartlı kabul"],
+  ["YENIDEN_ISLEME", "Yeniden işleme"],
+  ["HURDA", "Hurda"],
+];
+const sayiOku = (x: string) => Number(String(x).replace(",", "."));
+const yerAdi = (y?: string | null) => (y ? y.replace(/^DEPO:/, "").replace(/^KARANTINA:?/, "karantina alanı ").trim() : "");
+
+function KarantinaAyrinti({ kr, no, kararAcik, degistirAcik, ac, kapat }: {
+  kr?: KR; no: string; kararAcik: boolean; degistirAcik: boolean; ac: (no: string) => void; kapat: () => void;
+}) {
   const oturum = useOturum();
   const qc = useQueryClient();
+  const [mod, setMod] = useState<"tek" | "bol">("tek");
   const [karar, setKarar] = useState<string>("");
   const [not, setNot] = useState("");
-  const [yeniEtiket, setYeniEtiket] = useState<string | null>(null);
+  const [parcalar, setParcalar] = useState<ParcaSatiri[]>([{ miktar: "", karar: "", not: "" }, { miktar: "", karar: "", not: "" }]);
+  const [basilacak, setBasilacak] = useState<string[]>([]);
+  const [geriAl, setGeriAl] = useState(degistirAcik);
+  const [gerekce, setGerekce] = useState("");
+  const [sokulecek, setSokulecek] = useState<string[]>([]);
+  const ilkBaski = useIlkBaski();
   const bekliyor = bekliyorMu(kr);
   const top = kr?.tip === "FG_LOT";
   const kalite = rolVar(oturum, "KALITE");
-  const m = useMutation({
+  const topBitmedi = !!kr && kr.tip === "KR" && !kr.lotNo; // olumlu / sartli kabul top bitince verilir
+  const toplam = Math.round(parcalar.reduce((a, p) => a + (sayiOku(p.miktar) || 0), 0) * 1000) / 1000;
+  const hedef = kr ? Number(kr.miktar) : 0;
+
+  const bitti = (yeniler: string[], mesaj: string) => {
+    toast.success(mesaj);
+    setBasilacak(yeniler);
+    setKarar("");
+    setNot("");
+    setParcalar([{ miktar: "", karar: "", not: "" }, { miktar: "", karar: "", not: "" }]);
+    setMod("tek");
+    qc.invalidateQueries();
+  };
+  const tek = useMutation({
     mutationFn: () => api<any>(`/kalite/karantina/${no}/karar`, { govde: { karar, not: not || undefined } }),
-    onSuccess: (c) => {
-      toast.success(`${no}: ${durumAdi(c.karar)}${c.yeniBirim ? ` → yeni etiket ${c.yeniBirim.barkod}` : ""}`);
-      if (c.yeniBirim) setYeniEtiket(c.yeniBirim.barkod);
-      setKarar("");
-      setNot("");
-      qc.invalidateQueries();
-    },
+    onSuccess: (c) => bitti(c.yeniBirim ? [c.yeniBirim.barkod] : [], `${no}: ${durumAdi(c.karar)}${c.yeniBirim ? ` → yeni etiket ${c.yeniBirim.barkod}` : ""}`),
     onError: (e) => toast.error(hataMesaji(e, "Karar kaydedilemedi.")),
   });
+  const bol = useMutation({
+    mutationFn: () =>
+      api<any>(`/kalite/karantina/${no}/bol`, {
+        govde: { not: not || undefined, parcalar: parcalar.map((p) => ({ miktar: sayiOku(p.miktar), karar: p.karar || undefined, not: p.not || undefined })) },
+      }),
+    onSuccess: (c) => {
+      // Basilacak etiketler: olumlu / sartli parcanin yeni FG etiketi, karantinada kalan parcanin yeni KR etiketi. Hurdaya etiket gerekmez.
+      const yeniler = c.parcalar.flatMap((p: any) => (p.yeniBirim ? [p.yeniBirim.barkod] : !p.karar || p.karar === "YENIDEN_ISLEME" ? [p.barkod] : []));
+      bitti(yeniler, `${no} ${c.parcalar.length} parçaya ayrıldı: ${c.parcalar.map((p: any) => p.barkod).join(", ")}`);
+    },
+    onError: (e) => toast.error(hataMesaji(e, "Parçalara ayrılamadı.")),
+  });
+  const kontrol = useQuery({
+    queryKey: ["karantina-geri-alma", no, kr?.durum],
+    queryFn: () => api<GeriAlmaKontrol>(`/kalite/karantina/${no}/geri-alma`),
+    enabled: geriAl && kalite && kararVerildiMi(kr),
+  });
+  const geri = useMutation({
+    mutationFn: () => api<any>(`/kalite/karantina/${no}/geri-al`, { govde: { gerekce: gerekce.trim() } }),
+    onSuccess: (c) => {
+      toast.success(`${no}: karar geri alındı. Şimdi yeni kararı verin.`);
+      setSokulecek(c.iptalEdilen || []);
+      setGeriAl(false);
+      setGerekce("");
+      setBasilacak([]);
+      qc.invalidateQueries();
+    },
+    onError: (e) => toast.error(hataMesaji(e, "Karar geri alınamadı.")),
+  });
+
   const secenekler: [string, string, string, string][] = top ? [
     ["OLUMLU", "Tekrar ölç ve kes", "Ölçüm hatası; top kesime döner, metraj yeniden ölçülür", "border-uygun bg-uygun-acik text-uygun"],
     ["SARTLI_KABUL", "Şartlı kabul", "Ölçü dışı ama kabul; kesimde ölçüm kaydedilir, kesim durmaz", "border-uygun bg-uygun-acik text-uygun"],
     ["HURDA", "Hurda", "Topun kalan metrajının tamamı hurdaya düşer", "border-unity bg-sorun-acik text-unity-koyu"],
   ] : [
     ["OLUMLU", "Olumlu", "Parça kullanılabilir; yeni barkodla etiketlenir", "border-uygun bg-uygun-acik text-uygun"],
-    ["SARTLI_KABUL", "Şartlı kabul", "Kullanılabilir, şartı not edilir", "border-uygun bg-uygun-acik text-uygun"],
+    ["SARTLI_KABUL", "Şartlı kabul", "Kullanılabilir, şartı not edilir ve etikete yazılır", "border-uygun bg-uygun-acik text-uygun"],
     ...(kr?.durum === "KARAR_BEKLIYOR" ? ([["YENIDEN_ISLEME", "Yeniden işleme", "Düzeltilip tekrar değerlendirilir", "border-dikkat bg-dikkat-acik text-dikkat"]] as [string, string, string, string][]) : []),
     ["HURDA", "Hurda", "Kullanılamaz; fire olarak düşer", "border-unity bg-sorun-acik text-unity-koyu"],
   ];
+  const kilitli = (k: string) => topBitmedi && (k === "OLUMLU" || k === "SARTLI_KABUL");
   const notZorunlu = karar === "SARTLI_KABUL" || karar === "HURDA";
+  const parcaHatasi = (() => {
+    if (parcalar.length < 2) return "En az 2 parça girin.";
+    if (parcalar.some((p) => !(sayiOku(p.miktar) > 0))) return "Her parçanın miktarı sıfırdan büyük olmalı.";
+    if (Math.abs(toplam - hedef) > 0.0005) return `Parçaların toplamı ${sayi(toplam)} ${kr?.olcuBirimi}; ${sayi(hedef)} ${kr?.olcuBirimi} olmalı.`;
+    if (parcalar.some((p) => kilitli(p.karar))) return "Top bitmeden olumlu / şartlı kabul verilemez.";
+    if (parcalar.some((p) => (p.karar === "HURDA" || p.karar === "SARTLI_KABUL") && !p.not.trim() && !not.trim())) return "Hurda ve şartlı kabul için gerekçe yazın.";
+    return null;
+  })();
+  const parcaDegistir = (i: number, alan: keyof ParcaSatiri, deger: string) => setParcalar(parcalar.map((p, j) => (j === i ? { ...p, [alan]: deger } : p)));
+
+  // Geri almanin parcaya / etikete etkisi, sade cumlelerle
+  const etkiCumleleri = (g: GeriAlmaKontrol): string[] => {
+    const b = kr?.olcuBirimi || "m";
+    if (g.tip === "FG_LOT") {
+      return g.eskiKarar === "HURDA"
+        ? [`Hurdaya yazılan ${sayi(g.miktar)} ${b} geri alınır; hurda kaydı silinmez, yanına eksi kayıt eklenir.`, "Top tekrar karantinaya döner; karar verilmeden kesilemez."]
+        : ["Top tekrar karantinaya döner; yeni karar verilmeden kesilemez."];
+    }
+    if (g.eskiKarar === "HURDA") return [`Hurdaya yazılan ${sayi(g.miktar)} ${b} geri alınır; hurda kaydı silinmez, yanına eksi kayıt eklenir.`, "Parça fiziksel olarak duruyorsa karantina alanına geri getirin."];
+    if (g.eskiKarar === "YENIDEN_ISLEME") return ["Parça yeniden \"karar bekliyor\" olur."];
+    if (g.eskiKarar === "BOLUNDU") {
+      const basilan = g.etkilenen.filter((x) => x.etiketBasildi).map((x) => x.barkod);
+      return [
+        `Alt parçalar iptal edilir: ${g.etkilenen.map((x) => `${x.barkod} (${sayi(x.miktar)} ${b})`).join(", ")}. Numaraları bir daha kullanılmaz.`,
+        `${sayi(g.miktar)} ${b} ana kayda (${no}) döner.`,
+        ...(basilan.length ? [`Basılmış alt parça etiketlerini sökün: ${basilan.join(", ")}.`] : []),
+      ];
+    }
+    const e = g.etkilenen[0];
+    return [
+      `Yeni parça ${e.barkod} (${sayi(e.miktar)} ${b}) iptal edilir; numara bir daha kullanılmaz.`,
+      e.etiketBasildi ? `${e.barkod} etiketini parçadan sökün. Parçanın üzerindeki ${no} karantina etiketi yeniden geçerli olur.` : `${e.barkod} etiketi henüz basılmamış.`,
+      ...(e.yer && e.yer.startsWith("DEPO") ? [`Parça rafta (${yerAdi(e.yer)}): karantina alanına geri getirin.`] : []),
+      `${sayi(e.miktar)} ${b} tekrar ${no} üzerinde karar bekler.`,
+    ];
+  };
 
   return (
     <Dialog open onOpenChange={(o) => !o && kapat()}>
       <DialogContent className="max-h-[94vh] max-w-5xl overflow-y-auto p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
         <PencereBasligi
-          ust={top ? "F-04 · Karantinadaki top" : "F-04 · Karantina parçası"}
+          ust={top ? "F-04 · Karantinadaki top" : kr?.kaynakBarkod ? "F-04 · Karantina alt parçası" : "F-04 · Karantina parçası"}
           baslik={no}
           mono
+          ustuCizili={kr?.durum === "IPTAL"}
           aciklama={kr ? `${top ? tr(kr.ek?.karantina?.neden) || "Metraj ölçümü tolerans dışı" : `${kr.ek?.hataKodu} ${tr(kr.ek?.hataAciklama)}`} · iş emri ${kr.isEmriNo} · ${kr.makineKod}` : ""}
         >
-          {kr && <DurumRozeti renk={(ONAY_GIBI[kr.durum] || ["gri"])[0]}>{durumAdi(kr.durum)}</DurumRozeti>}
+          {kr && <DurumRozeti renk={(ONAY_GIBI[kr.durum] || ["gri"])[0]}>{kararAdi(kr)}</DurumRozeti>}
           <AkisDugmesi barkod={no} />
         </PencereBasligi>
         {kr && (
           <div className="grid gap-6 px-6 pb-6 lg:grid-cols-[1.3fr_1fr]">
             <div className="space-y-5">
-              {bekliyor && kalite && (
-                <div className={cn("space-y-4 rounded-xl border-2 bg-white p-4", kararAcik ? "border-murekkep/80" : "border-tas-200")}>
-                  <div className="font-display text-lg font-bold text-murekkep">Kalite kararı</div>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    {secenekler.map(([k, e, a, s]) => (
-                      <button key={k} type="button" onClick={() => setKarar(k)} className={cn("rounded-lg border-2 px-3 py-2.5 text-left transition", karar === k ? s : "border-tas-200 text-tas-600 hover:border-tas-300")}>
-                        <div className="text-sm font-semibold">{e}</div>
-                        <div className="text-[11px] opacity-80">{a}</div>
-                      </button>
-                    ))}
+              {sokulecek.length > 0 && (
+                <div className="flex gap-2 rounded-xl border-2 border-dikkat bg-dikkat-acik/60 p-4 text-sm text-murekkep">
+                  <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-dikkat" />
+                  <div className="space-y-2">
+                    <div>
+                      <b>İptal edilen etiket{sokulecek.length > 1 ? "ler" : ""}: {sokulecek.join(", ")}.</b> Basıldıysa parçadan sökün; bu barkodlar artık geçersiz.
+                      {!top && ` Parçanın geçerli etiketi ${no}.`}
+                    </div>
+                    {!top && (
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs text-tas-600">Karantina etiketi kayıp ya da üstü kapanmışsa:</span>
+                        <EtiketBasDugmesi barkod={no} d={{ etiketKopya: kr.etiketKopya }} />
+                      </div>
+                    )}
                   </div>
-                  <Alan etiket={notZorunlu ? "Gerekçe (zorunlu)" : "Not (isteğe bağlı)"}>
-                    <input className={girdi} value={not} onChange={(e) => setNot(e.target.value)} />
-                  </Alan>
-                  <Button onClick={() => m.mutate()} disabled={!karar || (notZorunlu && !not.trim()) || m.isPending} className="bg-unity font-semibold hover:bg-unity-koyu">
-                    {m.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Gavel className="h-4 w-4" />} Kararı kaydet
-                  </Button>
                 </div>
               )}
-              {yeniEtiket && <EtiketListesi barkodlar={[yeniEtiket]} baslik="Parçanın yeni etiketi: eski karantina etiketinin üstüne yapıştırın" />}
+
+              {bekliyor && kalite && (
+                <div className={cn("space-y-4 rounded-xl border-2 bg-white p-4", kararAcik || sokulecek.length ? "border-murekkep/80" : "border-tas-200")}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-display text-lg font-bold text-murekkep">Kalite kararı</div>
+                    {!top && (
+                      <div className="flex rounded-lg bg-tas-100 p-0.5 text-xs font-semibold">
+                        {([["tek", "Tamamına tek karar"], ["bol", "Parçalara ayır"]] as const).map(([m, e]) => (
+                          <button key={m} type="button" onClick={() => setMod(m)} className={cn("rounded-md px-3 py-1.5 transition", mod === m ? "bg-white text-murekkep shadow-sm" : "text-tas-500 hover:text-murekkep")}>
+                            {m === "bol" && <Split className="mr-1 inline h-3.5 w-3.5" />}
+                            {e}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  {topBitmedi && (
+                    <p className="rounded-lg bg-tas-100 px-3 py-2 text-xs text-tas-600">
+                      Bu parçanın topu henüz bitmedi. <b>Olumlu</b> ve <b>şartlı kabul</b> top bitince açılır (parça topun lot numarasını alır). Hurda ve yeniden işleme şimdi verilebilir.
+                    </p>
+                  )}
+
+                  {mod === "tek" ? (
+                    <>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {secenekler.map(([k, e, a, s]) => (
+                          <button
+                            key={k}
+                            type="button"
+                            disabled={kilitli(k)}
+                            onClick={() => setKarar(k)}
+                            title={kilitli(k) ? "Top bitince açılır" : undefined}
+                            className={cn("rounded-lg border-2 px-3 py-2.5 text-left transition disabled:cursor-not-allowed disabled:opacity-40", karar === k ? s : "border-tas-200 text-tas-600 hover:border-tas-300")}
+                          >
+                            <div className="text-sm font-semibold">{e}</div>
+                            <div className="text-[11px] opacity-80">{kilitli(k) ? "Top bitince açılır" : a}</div>
+                          </button>
+                        ))}
+                      </div>
+                      <Alan etiket={notZorunlu ? "Gerekçe (zorunlu)" : "Not (isteğe bağlı)"}>
+                        <input className={girdi} value={not} onChange={(e) => setNot(e.target.value)} />
+                      </Alan>
+                      <Button onClick={() => tek.mutate()} disabled={!karar || kilitli(karar) || (notZorunlu && !not.trim()) || tek.isPending} className="bg-unity font-semibold hover:bg-unity-koyu">
+                        {tek.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Gavel className="h-4 w-4" />} Kararı kaydet
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-xs text-tas-500">
+                        {sayi(hedef)} {kr.olcuBirimi} parçayı fiziksel olarak ayırın, her parçanın miktarını ve kararını yazın. Her parça {no}-01, -02… alt numarasını alır.
+                        Karantinada kalan parçaya yeni karantina etiketi, olumlu parçaya yeni ürün etiketi basılır; hurdaya etiket gerekmez.
+                      </p>
+                      <div className="space-y-2">
+                        {parcalar.map((p, i) => (
+                          <div key={i} className="grid grid-cols-[2.2rem_6rem_1fr_1fr_2rem] items-center gap-2">
+                            <span className="text-xs font-semibold text-tas-400">-{String(i + 1).padStart(2, "0")}</span>
+                            <input className={girdi} inputMode="decimal" placeholder={kr.olcuBirimi} value={p.miktar} onChange={(e) => parcaDegistir(i, "miktar", e.target.value)} aria-label={`${i + 1}. parça miktarı`} />
+                            <select className={girdi} value={p.karar} onChange={(e) => parcaDegistir(i, "karar", e.target.value)} aria-label={`${i + 1}. parça kararı`}>
+                              {KARAR_SECENEK.map(([k, e]) => (
+                                <option key={k} value={k} disabled={kilitli(k)}>
+                                  {e}{kilitli(k) ? " (top bitince)" : ""}
+                                </option>
+                              ))}
+                            </select>
+                            <input className={girdi} placeholder={p.karar === "HURDA" || p.karar === "SARTLI_KABUL" ? "Gerekçe" : "Not"} value={p.not} onChange={(e) => parcaDegistir(i, "not", e.target.value)} />
+                            <button type="button" disabled={parcalar.length <= 2} onClick={() => setParcalar(parcalar.filter((_, j) => j !== i))} className="flex h-8 w-8 items-center justify-center rounded-md text-tas-400 hover:bg-unity-acik hover:text-unity disabled:opacity-30" aria-label="Parçayı sil">
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button type="button" disabled={parcalar.length >= 20} onClick={() => setParcalar([...parcalar, { miktar: "", karar: "", not: "" }])} className="text-sm font-semibold text-unity hover:underline disabled:opacity-40">
+                          + Parça ekle
+                        </button>
+                        <span className={cn("sayi text-sm font-semibold", Math.abs(toplam - hedef) <= 0.0005 ? "text-uygun" : "text-unity")}>
+                          Toplam {sayi(toplam)} / {sayi(hedef)} {kr.olcuBirimi}
+                        </span>
+                      </div>
+                      <Alan etiket="Ortak gerekçe (satırda yazılmadıysa kullanılır)">
+                        <input className={girdi} value={not} onChange={(e) => setNot(e.target.value)} />
+                      </Alan>
+                      {parcaHatasi && <p className="text-xs text-unity">{parcaHatasi}</p>}
+                      <Button onClick={() => bol.mutate()} disabled={!!parcaHatasi || bol.isPending} className="bg-unity font-semibold hover:bg-unity-koyu">
+                        {bol.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Split className="h-4 w-4" />} Parçalara ayır ve kaydet
+                      </Button>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {basilacak.length > 0 && (
+                <BasilacakEtiketler barkodlar={basilacak} basildi={(b) => ilkBaski.mutate(b)} />
+              )}
+
+              {kalite && kararVerildiMi(kr) && !geriAl && (
+                <Button variant="outline" onClick={() => setGeriAl(true)} className="gap-2">
+                  <RotateCcw className="h-4 w-4" /> Kararı değiştir
+                </Button>
+              )}
+              {kalite && kararVerildiMi(kr) && geriAl && (
+                <div className="space-y-3 rounded-xl border-2 border-dikkat bg-white p-4">
+                  <div className="font-display text-lg font-bold text-murekkep">Kararı geri al</div>
+                  {kontrol.isLoading && <Loader2 className="h-5 w-5 animate-spin text-tas-400" />}
+                  {kontrol.isError && <p className="text-sm text-unity">{hataMesaji(kontrol.error, "Kontrol edilemedi.")}</p>}
+                  {kontrol.data && !kontrol.data.mumkun && (
+                    <p className="rounded-lg bg-sorun-acik px-3 py-2 text-sm text-unity-koyu">
+                      <b>Geri alınamaz.</b> {tr(kontrol.data.neden)}
+                    </p>
+                  )}
+                  {kontrol.data?.mumkun && (
+                    <>
+                      <p className="text-sm text-tas-600">
+                        Şu anki karar: <b className="text-murekkep">{kontrol.data.eskiKarar === "BOLUNDU" ? "Parçalara ayrıldı" : durumAdi(kontrol.data.eskiKarar)}</b>. Geri alınınca:
+                      </p>
+                      <ul className="list-disc space-y-1 pl-5 text-sm text-tas-700">
+                        {etkiCumleleri(kontrol.data).map((c) => (
+                          <li key={c}>{c}</li>
+                        ))}
+                      </ul>
+                      <p className="text-xs text-tas-500">Hiçbir kayıt silinmez; geri alma, kimin yaptığı ve gerekçesiyle geçmişe yazılır. Sonra yeni kararı verirsiniz.</p>
+                      <Alan etiket="Gerekçe (zorunlu)">
+                        <input className={girdi} value={gerekce} onChange={(e) => setGerekce(e.target.value)} placeholder="Yanlış karar verildi, tekrar ölçüldü…" autoFocus />
+                      </Alan>
+                    </>
+                  )}
+                  <div className="flex gap-2">
+                    <Button variant="outline" onClick={() => setGeriAl(false)}>
+                      Vazgeç
+                    </Button>
+                    {kontrol.data?.mumkun && (
+                      <Button onClick={() => geri.mutate()} disabled={gerekce.trim().length < 3 || geri.isPending} className="bg-dikkat font-semibold text-white hover:bg-dikkat/90">
+                        {geri.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />} Kararı geri al
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <BilgiKutulari
                 kutular={[
                   ["Miktar", `${sayi(miktarOf(kr))} ${kr.olcuBirimi}`],
                   ["Ayıran", tr(kr.kaydedenAd) || "—"],
                   ["Lot", kr.lotNo || "—"],
-                  ["Karar", durumAdi(kr.durum)],
+                  ["Karar", kararAdi(kr)],
                 ]}
               />
+              {(kr.kaynakBarkod || kr.altParcalar || kr.yeniBarkod) && (
+                <div className="space-y-2 rounded-lg border border-tas-200 px-4 py-3 text-sm">
+                  {kr.kaynakBarkod && (
+                    <div className="flex items-center gap-2 text-tas-600">
+                      <CornerDownRight className="h-4 w-4 text-tas-400" /> Bölündüğü kayıt:
+                      <button type="button" onClick={() => ac(kr.kaynakBarkod!)} className="font-mono font-semibold text-murekkep hover:text-unity">
+                        {kr.kaynakBarkod}
+                      </button>
+                    </div>
+                  )}
+                  {kr.altParcalar && (
+                    <div className="flex flex-wrap items-center gap-2 text-tas-600">
+                      Alt parçalar:
+                      {kr.altParcalar.split(", ").map((b) => (
+                        <button key={b} type="button" onClick={() => ac(b)} className="rounded-md border border-tas-200 px-2 py-0.5 font-mono text-xs font-semibold text-murekkep hover:border-unity hover:text-unity">
+                          {b}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {kr.yeniBarkod && (
+                    <div className="flex flex-wrap items-center gap-2 text-tas-600">
+                      Yeni parça: <span className="font-mono font-semibold text-murekkep">{kr.yeniBarkod}</span>
+                      <span className="text-xs">· {durumAdi(kr.yeniDurum)} · etiket {kr.yeniEtiketKopya ? "basıldı" : "basılmadı"}</span>
+                      <EtiketBasDugmesi barkod={kr.yeniBarkod} d={{ etiketKopya: kr.yeniEtiketKopya }} yazi="Yeni etiketi bas" />
+                    </div>
+                  )}
+                </div>
+              )}
               {kr.kararVerenAd && (
                 <div className="rounded-lg bg-tas-50 px-4 py-3 text-sm text-tas-600">
-                  <b className="text-murekkep">{tr(kr.kararVerenAd)}</b> · {tarihSaat(kr.kararZamani)} · {durumAdi(kr.durum)}
+                  <b className="text-murekkep">{tr(kr.kararVerenAd)}</b> · {tarihSaat(kr.kararZamani)} · {kararAdi(kr)}
                   {kr.kararNotu && <div>“{tr(kr.kararNotu)}”</div>}
                 </div>
               )}
-              <Bolum baslik="Karantina etiketi">
+              {!kr.kararVerenAd && kr.geriAlanAd && (
+                <div className="rounded-lg bg-dikkat-acik/50 px-4 py-3 text-sm text-tas-600">
+                  Önceki karar geri alındı: <b className="text-murekkep">{tr(kr.geriAlanAd)}</b> · {tarihSaat(kr.geriAlmaZamani)}
+                  {kr.geriAlmaGerekcesi && <div>“{tr(kr.geriAlmaGerekcesi)}”</div>}
+                </div>
+              )}
+              <Bolum baslik={top ? "Top etiketi" : "Karantina etiketi"}>
                 <EtiketOnizleme barkod={no} />
               </Bolum>
             </div>
@@ -311,6 +620,34 @@ function KarantinaAyrinti({ kr, no, kararAcik, kapat }: { kr?: KR; no: string; k
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+// Karar sonrasi basilacak yeni etiketler. Yazdir penceresi acilinca ilk baski kaydedilir (karar aninda "basildi" sayilmaz).
+function BasilacakEtiketler({ barkodlar, basildi }: { barkodlar: string[]; basildi: (barkod: string) => void }) {
+  const [secili, setSecili] = useState(barkodlar[0]);
+  const gosterilen = barkodlar.includes(secili) ? secili : barkodlar[0];
+  return (
+    <div className="space-y-3 rounded-xl border border-uygun/30 bg-uygun-acik/50 p-4">
+      <div className="text-sm font-semibold text-uygun">
+        Yeni etiket{barkodlar.length > 1 ? "ler" : ""}: basıp parçalara yapıştırın (eski karantina etiketinin üstüne). Basılmayan etiket listede "Etiket basılmadı" olarak kalır.
+      </div>
+      {barkodlar.length > 1 && (
+        <div className="flex flex-wrap gap-1.5">
+          {barkodlar.map((b) => (
+            <button
+              key={b}
+              type="button"
+              onClick={() => setSecili(b)}
+              className={cn("rounded-md border px-2.5 py-1 font-mono text-xs font-semibold transition", gosterilen === b ? "border-murekkep bg-murekkep text-white" : "border-tas-200 bg-white text-tas-600 hover:border-unity hover:text-unity")}
+            >
+              {b}
+            </button>
+          ))}
+        </div>
+      )}
+      <EtiketOnizleme key={gosterilen} barkod={gosterilen} basildi={() => basildi(gosterilen)} />
+    </div>
   );
 }
 

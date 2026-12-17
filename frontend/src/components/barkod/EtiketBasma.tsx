@@ -36,13 +36,14 @@ export function EtiketRozeti({ d }: { d: EtiketDurumu }) {
   );
 }
 
-export function EtiketBasDugmesi({ barkod, d }: { barkod: string; d: EtiketDurumu }) {
+// yazi: dugmede "Etiket bas" yerine baska yazi (ornek: karantina kararindan cikan parca icin "Yeni etiketi bas")
+export function EtiketBasDugmesi({ barkod, d, yazi }: { barkod: string; d: EtiketDurumu; yazi?: string }) {
   const [acik, setAcik] = useState(false);
   const basilmadi = !(d.etiketKopya ?? 0);
   return (
     <>
-      <SatirDugmesi vurgu={basilmadi} onClick={() => setAcik(true)} title={basilmadi ? "Etiketi bas" : "Etiket basıldı; yeniden basmak için neden sorulur"}>
-        {basilmadi ? <Printer className="h-3.5 w-3.5" /> : <RotateCcw className="h-3.5 w-3.5" />} {basilmadi ? "Etiket bas" : "Yeniden bas"}
+      <SatirDugmesi vurgu={basilmadi} onClick={() => setAcik(true)} title={basilmadi ? `${barkod} etiketini bas` : "Etiket basıldı; yeniden basmak için neden sorulur"}>
+        {basilmadi ? <Printer className="h-3.5 w-3.5" /> : <RotateCcw className="h-3.5 w-3.5" />} {basilmadi ? yazi || "Etiket bas" : "Yeniden bas"}
       </SatirDugmesi>
       {acik && <EtiketBasPenceresi barkod={barkod} ilkBaski={basilmadi} kapat={() => setAcik(false)} />}
     </>
@@ -125,4 +126,21 @@ function EtiketBasPenceresi({ barkod, ilkBaski, kapat }: { barkod: string; ilkBa
       </DialogContent>
     </Dialog>
   );
+}
+
+// Etiketi hic basilmamis birimlerin ilk baskisini kaydeder (karar penceresinde "yazdir" acilinca).
+// Baska ekrandan basilmissa (ZATEN_BASILDI) sessizce gecer.
+export function useIlkBaski() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (barkod: string) => api(`/birimler/${encodeURIComponent(barkod)}/ilk-etiket`, { govde: {} }),
+    onSuccess: (_v, barkod) => {
+      toast.success(`${barkod} etiketi basıldı olarak kaydedildi.`);
+      qc.invalidateQueries();
+    },
+    onError: (e) => {
+      if (e instanceof ApiHatasi && e.kod === "ZATEN_BASILDI") return;
+      toast.error(hataMesaji(e, "Baskı kaydedilemedi."));
+    },
+  });
 }

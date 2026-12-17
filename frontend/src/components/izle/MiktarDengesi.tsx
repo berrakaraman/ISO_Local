@@ -103,6 +103,9 @@ export function UretimLotuOzeti({ u, onBarkod }: { u: any; onBarkod?: (b: string
   const krBarkodlari = new Set((u.karantina as any[]).map((k) => k.barkod));
   const kok = yapraklar.filter((p) => !p.kaynak || (!krBarkodlari.has(p.kaynak) && !yapraklar.some((y) => y.barkod === p.kaynak)));
   const cocuklari = (x: string) => yapraklar.filter((p) => p.kaynak === x);
+  // Karantina: makine basinda ayrilan ana kayitlar; parcalara ayrilanlarin alt parcalari (KR-...-01) altinda girintili
+  const krKok = (u.karantina as any[]).filter((k) => !k.kaynak);
+  const krAltlari = (x: string) => (u.karantina as any[]).filter((k) => k.kaynak === x);
 
   return (
     <div className="space-y-5">
@@ -122,7 +125,7 @@ export function UretimLotuOzeti({ u, onBarkod }: { u: any; onBarkod?: (b: string
         />
       </Kart>
 
-      <Kart ust="Parça parça · her makaranın başına gelenler" baslik={`${kok.length + u.karantina.length + u.numune.length} kayıt`}>
+      <Kart ust="Parça parça · her makaranın başına gelenler" baslik={`${kok.length + krKok.length + u.numune.length} kayıt`}>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[720px] text-sm">
             <thead>
@@ -137,12 +140,8 @@ export function UretimLotuOzeti({ u, onBarkod }: { u: any; onBarkod?: (b: string
               {kok.map((p) => (
                 <ParcaSatirlari key={p.barkod} p={p} cocuklari={cocuklari} b={b} onBarkod={onBarkod} />
               ))}
-              {u.karantina.map((k: any) => (
-                <KarantinaSatiri key={k.barkod} k={k} b={b} onBarkod={onBarkod}>
-                  {cocuklari(k.barkod).map((c) => (
-                    <ParcaSatirlari key={c.barkod} p={c} cocuklari={cocuklari} b={b} onBarkod={onBarkod} girinti={1} />
-                  ))}
-                </KarantinaSatiri>
+              {krKok.map((k: any) => (
+                <KarantinaAgaci key={k.barkod} k={k} b={b} onBarkod={onBarkod} cocuklari={cocuklari} krAltlari={krAltlari} girinti={0} />
               ))}
               {u.numune.map((n: any) => (
                 <tr key={n.barkod} className="border-b border-tas-100 last:border-0">
@@ -226,14 +225,33 @@ export function UretimLotuOzeti({ u, onBarkod }: { u: any; onBarkod?: (b: string
   );
 }
 
-function KarantinaSatiri({ k, b, onBarkod, children }: { k: any; b: string; onBarkod?: (b: string) => void; children?: React.ReactNode }) {
+// Karantina kaydi + (parcalara ayrildiysa) alt parcalari + karardan cikan yeni parcalar
+function KarantinaAgaci({ k, b, onBarkod, cocuklari, krAltlari, girinti }: {
+  k: any; b: string; onBarkod?: (b: string) => void; cocuklari: (x: string) => any[]; krAltlari: (x: string) => any[]; girinti: number;
+}) {
+  return (
+    <KarantinaSatiri k={k} b={b} onBarkod={onBarkod} girinti={girinti}>
+      {krAltlari(k.barkod).map((a) => (
+        <KarantinaAgaci key={a.barkod} k={a} b={b} onBarkod={onBarkod} cocuklari={cocuklari} krAltlari={krAltlari} girinti={girinti + 1} />
+      ))}
+      {cocuklari(k.barkod).map((c) => (
+        <ParcaSatirlari key={c.barkod} p={c} cocuklari={cocuklari} b={b} onBarkod={onBarkod} girinti={girinti + 1} />
+      ))}
+    </KarantinaSatiri>
+  );
+}
+
+function KarantinaSatiri({ k, b, onBarkod, children, girinti = 0 }: { k: any; b: string; onBarkod?: (b: string) => void; children?: React.ReactNode; girinti?: number }) {
   return (
     <>
-      <tr className="border-b border-tas-100 bg-amber-50/40 last:border-0">
-        <td className="py-2.5 pr-3">
-          <Barkod b={k.barkod} onBarkod={onBarkod} />
+      <tr className={cn("border-b border-tas-100 bg-amber-50/40 last:border-0", ["BOLUNDU", "IPTAL"].includes(k.durum) && "text-tas-400")}>
+        <td className="py-2.5 pr-3" style={{ paddingLeft: girinti * 18 }}>
+          <span className="flex items-center gap-1">
+            {girinti > 0 && <CornerDownRight className="h-3 w-3 text-tas-400" />}
+            <Barkod b={k.barkod} onBarkod={onBarkod} />
+          </span>
           <div className="text-[11px] text-tas-400">
-            makine başında ayrıldı · {k.hataKodu} {tr(k.neden)}
+            {k.kaynak ? `${k.kaynak} parçalara ayrılınca` : "makine başında ayrıldı"} · {k.hataKodu} {tr(k.neden)}
           </div>
         </td>
         <td className="sayi py-2.5 pr-3 text-right">

@@ -46,15 +46,24 @@ function sutunSatirlari(sutun: string, dugumler: Dugum[], baglar: Bag[], idx: Re
   const sirala = (a: Dugum, b: Dugum) => a.baslik.localeCompare(b.baslik, "tr", { numeric: true });
 
   const satirlar: Satir[] = [];
-  const ekle = (d: Dugum, bolum?: string) => {
-    satirlar.push({ dugum: d, bolum });
+  // Cocuklar girintili yazilir; karantina parcalara ayrilip alt parcadan yeni barkod cikarsa torun da gosterilir
+  const altlariEkle = (d: Dugum, derinlik: number) => {
+    if (derinlik > 4) return;
     for (const c of cocuklar(d.id).sort(sirala)) {
       const bag = ebeveyn[c.id];
       satirlar.push({
         dugum: c,
-        girinti: bag.tip === "BOLUNDU" ? `${d.baslik} ambalajından bölündü` : `Karantina sonrası yeni barkod`,
+        girinti:
+          bag.tip === "BOLUNDU"
+            ? d.tur === "KR" ? `${d.baslik} parçalara ayrıldı` : `${d.baslik} ambalajından bölündü`
+            : `${d.baslik} karantina kararı sonrası yeni barkod`,
       });
+      altlariEkle(c, derinlik + 1);
     }
+  };
+  const ekle = (d: Dugum, bolum?: string) => {
+    satirlar.push({ dugum: d, bolum });
+    altlariEkle(d, 1);
   };
   const kokler = dugumler.filter((d) => !ebeveyn[d.id]).sort(sirala);
   if (sutun !== "parca") {

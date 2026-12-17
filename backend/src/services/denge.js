@@ -1,6 +1,7 @@
 // Uretim lotu miktar dengesi (F-03, YP, hammadde bakiye karti ortak kullanir).
 //
 // Bir uretim lotu = bir top (FG_LOT) + bu top uretilirken ayrilan karantina parcalari (KR).
+// Karantina girisi ana KR kayitlarindan sayilir; parcalara bolunen KR'nin alt parcalari (KR-...-01) yalnizca dagilimda yer alir.
 //
 //   GIRIS   = top metraji + karantinaya ayrilan metre
 //   DAGILIM = kesilmemis top + sahit numune
@@ -48,15 +49,15 @@ const LOT_SECIM = `
              sum(b.miktar) FILTER (WHERE b.durum = 'SEVK_EDILDI') AS sevk_edilen,
              sum(b.miktar) FILTER (WHERE b.durum = 'KALITE_BEKLIYOR') AS kalite_bekleyen,
              sum(b.miktar) FILTER (WHERE b.durum = 'KARANTINA') AS fg_karantina,
-             count(*) FILTER (WHERE b.durum NOT IN ('BOLUNDU','RET','HURDA')) AS parca_sayisi,
-             count(*) FILTER (WHERE b.bloke AND b.durum NOT IN ('BOLUNDU','RET','HURDA')) AS bloke_parca,
+             count(*) FILTER (WHERE b.durum NOT IN ('BOLUNDU','RET','HURDA','IPTAL')) AS parca_sayisi,
+             count(*) FILTER (WHERE b.bloke AND b.durum NOT IN ('BOLUNDU','RET','HURDA','IPTAL')) AS bloke_parca,
              -- Depoda duran uygun parcalar: bloke olanlar ayri sayilir (sevk edilemezler)
              sum(b.miktar) FILTER (WHERE b.bloke AND b.durum IN ('SERBEST','DEPODA','SIPARISE_AYRILDI')) AS bloke_miktar,
              sum(b.miktar) FILTER (WHERE NOT b.bloke AND b.durum IN ('SERBEST','DEPODA')) AS stokta,
              sum(b.miktar) FILTER (WHERE NOT b.bloke AND b.durum = 'SIPARISE_AYRILDI') AS sevke_ayrilan
         FROM birim b WHERE b.lot_id = l.id AND b.tip = 'FG') f ON true
     LEFT JOIN LATERAL (
-      SELECT sum(b.ilk_miktar) AS karantina,
+      SELECT sum(b.ilk_miktar) FILTER (WHERE b.kaynak_birim_id IS NULL) AS karantina,
              sum(b.miktar) FILTER (WHERE b.durum IN ('KARAR_BEKLIYOR','YENIDEN_ISLEME')) AS karantina_bekleyen,
              sum(b.ilk_miktar) FILTER (WHERE b.durum IN ('OLUMLU','SARTLI_KABUL')) AS karantina_olumlu
         FROM birim b WHERE b.lot_id = l.id AND b.tip = 'KR') k ON true

@@ -20,7 +20,7 @@ router.get(
          (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim
            WHERE firma_id = $1 AND tip = 'FG_LOT' AND olusturma_zamani >= date_trunc('day', now() AT TIME ZONE f.saat_dilimi) AT TIME ZONE f.saat_dilimi) AS bugun_uretilen,
          (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim
-           WHERE firma_id = $1 AND tip = 'KR' AND olusturma_zamani >= date_trunc('day', now() AT TIME ZONE f.saat_dilimi) AT TIME ZONE f.saat_dilimi) AS bugun_karantina,
+           WHERE firma_id = $1 AND tip = 'KR' AND kaynak_birim_id IS NULL AND olusturma_zamani >= date_trunc('day', now() AT TIME ZONE f.saat_dilimi) AT TIME ZONE f.saat_dilimi) AS bugun_karantina,
          (SELECT count(*) FROM birim WHERE firma_id = $1 AND tip = 'KR' AND durum IN ('KARAR_BEKLIYOR','YENIDEN_ISLEME')) AS karar_bekleyen,
          (SELECT count(*) FROM birim WHERE firma_id = $1 AND bloke) AS bloke_birim,
          (SELECT count(DISTINCT lot_id) FROM birim WHERE firma_id = $1 AND bloke) AS bloke_lot,
@@ -46,7 +46,7 @@ router.get(
               mu.kod AS makine_urun_kod, mu.ad AS makine_urun_ad, mc.olcum_uyari_dk AS uyari_dk,
               ie.no AS is_emri_no, ie.durum AS is_emri_durumu, ie.hedef_miktar, u.kod AS urun_kod,
               (SELECT COALESCE(sum(ilk_miktar),0) FROM birim WHERE is_emri_id = ie.id AND tip = 'FG_LOT' AND durum <> 'IPTAL') AS uretilen,
-              (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim WHERE makine_id = m.id AND tip = 'KR'
+              (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim WHERE makine_id = m.id AND tip = 'KR' AND kaynak_birim_id IS NULL
                  AND olusturma_zamani >= date_trunc('day', now() AT TIME ZONE f.saat_dilimi) AT TIME ZONE f.saat_dilimi) AS bugun_karantina,
               (SELECT k.sicil_no FROM is_emri_baglama g JOIN kullanici k ON k.id = g.kullanici_id
                 WHERE g.is_emri_id = ie.id ORDER BY g.baglama_zamani DESC LIMIT 1) AS son_operator,
@@ -140,7 +140,7 @@ router.get(
              FROM olcum o WHERE o.firma_id = $1 AND o.asama = 'ILK_PARCA' AND o.deneme_no = 1 AND ${ARALIK("o.zaman")}
             GROUP BY o.is_emri_id) x`, P),
       pool.query(
-        `SELECT COALESCE(sum(ilk_miktar) FILTER (WHERE tip = 'FG_LOT'), 0) AS top, COALESCE(sum(ilk_miktar) FILTER (WHERE tip = 'KR'), 0) AS kr
+        `SELECT COALESCE(sum(ilk_miktar) FILTER (WHERE tip = 'FG_LOT'), 0) AS top, COALESCE(sum(ilk_miktar) FILTER (WHERE tip = 'KR' AND kaynak_birim_id IS NULL), 0) AS kr
            FROM birim WHERE firma_id = $1 AND tip IN ('FG_LOT','KR') AND durum <> 'IPTAL' AND ${ARALIK("olusturma_zamani")}`, P),
       pool.query(
         `SELECT COALESCE(sum(o.miktar), 0) AS hurda FROM olay o JOIN birim b ON b.id = o.birim_id
@@ -219,7 +219,7 @@ router.get(
       pool.query(
         `SELECT ie.no, ie.durum, ie.hedef_miktar, ie.baslangic, u.kod AS urun_kod, u.ad AS urun_ad,
                 (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim WHERE is_emri_id = ie.id AND tip = 'FG_LOT' AND durum <> 'IPTAL') AS uretilen,
-                (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim WHERE is_emri_id = ie.id AND tip = 'KR' AND durum <> 'IPTAL') AS karantina
+                (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim WHERE is_emri_id = ie.id AND tip = 'KR' AND kaynak_birim_id IS NULL AND durum <> 'IPTAL') AS karantina
            FROM is_emri ie JOIN urun u ON u.id = ie.urun_id
           WHERE ie.makine_id = $1 AND ie.durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR','OLCUM_BEKLIYOR','DURAKLATILDI') ORDER BY ie.baslangic DESC NULLS LAST LIMIT 1`,
         [m.id]),
@@ -275,7 +275,7 @@ router.get(
             g AS (SELECT COALESCE($2::date, (now() AT TIME ZONE (SELECT saat_dilimi FROM f))::date) AS gun)
        SELECT s.saat,
               COALESCE(sum(b.ilk_miktar) FILTER (WHERE b.tip = 'FG_LOT'), 0) AS uretim,
-              COALESCE(sum(b.ilk_miktar) FILTER (WHERE b.tip = 'KR'), 0) AS karantina
+              COALESCE(sum(b.ilk_miktar) FILTER (WHERE b.tip = 'KR' AND b.kaynak_birim_id IS NULL), 0) AS karantina
          FROM generate_series(0, 23) s(saat)
          LEFT JOIN birim b ON b.firma_id = $1 AND b.tip IN ('FG_LOT','KR')
               AND (b.olusturma_zamani AT TIME ZONE (SELECT saat_dilimi FROM f))::date = (SELECT gun FROM g)

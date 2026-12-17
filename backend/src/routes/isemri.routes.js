@@ -110,12 +110,15 @@ router.get(
          LEFT JOIN kullanici kk ON kk.id = o.karar_veren
          LEFT JOIN LATERAL (
            SELECT sum(ilk_miktar) FILTER (WHERE tip = 'FG_LOT') AS uretilen,
-                  sum(ilk_miktar) FILTER (WHERE tip = 'KR') AS karantina,
+                  sum(ilk_miktar) FILTER (WHERE tip = 'KR' AND kaynak_birim_id IS NULL) AS karantina,
                   count(*) FILTER (WHERE tip = 'FG_LOT')::int AS top_sayisi,
-                  count(*) FILTER (WHERE tip = 'KR')::int AS kr_sayisi,
-                  -- Etiketi henuz basilmamis makara / karantina (el terminalinden gelenler)
-                  count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM etiket_baskisi e WHERE e.birim_id = birim.id))::int AS bekleyen_etiket
-             FROM birim WHERE is_emri_id = ie.id AND tip IN ('FG_LOT','KR') AND durum <> 'IPTAL') s ON true
+                  count(*) FILTER (WHERE tip = 'KR' AND kaynak_birim_id IS NULL)::int AS kr_sayisi,
+                  -- Etiketi henuz basilmamis: makara, karar bekleyen karantina parcasi (el terminalinden gelenler)
+                  -- ve karantina kararindan cikan yeni parca (FG)
+                  count(*) FILTER (WHERE (tip = 'FG_LOT' OR (tip = 'KR' AND durum IN ('KARAR_BEKLIYOR','YENIDEN_ISLEME'))
+                                          OR (tip = 'FG' AND EXISTS (SELECT 1 FROM birim k WHERE k.id = birim.kaynak_birim_id AND k.tip = 'KR')))
+                                     AND NOT EXISTS (SELECT 1 FROM etiket_baskisi e WHERE e.birim_id = birim.id))::int AS bekleyen_etiket
+             FROM birim WHERE is_emri_id = ie.id AND tip IN ('FG_LOT','KR','FG') AND durum <> 'IPTAL') s ON true
         WHERE ie.firma_id = $1 AND ($2::text[] IS NULL OR ie.durum = ANY($2)) AND ($3::text IS NULL OR m.kod = $3)
         ORDER BY ie.olusturma_zamani DESC
         LIMIT 500`,
@@ -125,21 +128,27 @@ router.get(
   }),
 );
 
-// GET /api/is-emirleri/:no/ciktilar -> is emrinin makaralari ve karantina parcalari + etiket durumu
-// (Uretim Emri listesinde satirin altinda acilir; kiosk'ta etiket buradan basilir)
+// GET /api/is-emirleri/:no/ciktilar -> is emrinin makaralari, karantina parcalari ve karantina kararindan cikan
+// yeni parcalar (FG) + etiket durumu. (Uretim Emri listesinde satirin altinda acilir; kiosk'ta etiket buradan basilir)
+// kaynak_barkod: alt parcanin / yeni parcanin geldigi karantina kaydi. Iptal edilen yeni parcalar da gelir
+// (karar geri alindi: etiketi parcadan sokulmeli), iptal edilen alt karantina parcalari gelmez.
 router.get(
   "/:no/ciktilar",
   sar(async (req, res) => {
     const ie = await isEmriBul(pool, req.ctx.firmaId, req.params.no, { kilit: false });
     const r = await pool.query(
       `SELECT b.barkod, b.tip, b.ilk_miktar, b.olcu_birimi, b.durum, b.olusturma_zamani, b.ek->>'hataKodu' AS hata_kodu,
-              h.aciklama AS hata_aciklama, k.ad_soyad AS kaydeden_ad, et.etiket_kopya, et.etiket_zamani, et.etiket_kisi
+              h.aciklama AS hata_aciklama, k.ad_soyad AS kaydeden_ad, kb.barkod AS kaynak_barkod,
+              (b.ek->>'sartliKabul')::boolean AS sartli_kabul,
+              et.etiket_kopya, et.etiket_zamani, et.etiket_kisi
          FROM birim b
+         LEFT JOIN birim kb ON kb.id = b.kaynak_birim_id
          LEFT JOIN kullanici k ON k.id = b.olusturan
          LEFT JOIN hata_kodu h ON h.firma_id = b.firma_id AND h.kod = b.ek->>'hataKodu'
          ${etiketDurumuSql("b")}
-        WHERE b.is_emri_id = $1 AND b.tip IN ('FG_LOT','KR') AND b.durum <> 'IPTAL'
-        ORDER BY b.olusturma_zamani DESC`,
+        WHERE b.is_emri_id = $1
+          AND ((b.tip IN ('FG_LOT','KR') AND b.durum <> 'IPTAL') OR (b.tip = 'FG' AND kb.tip = 'KR'))
+        ORDER BY b.olusturma_zamani DESC, b.sira`,
       [ie.id],
     );
     res.json(r.rows);
@@ -162,7 +171,7 @@ router.get(
       ),
       pool.query(
         `SELECT b.id, b.barkod, b.tip, b.ilk_miktar, b.miktar, b.olcu_birimi, b.durum, b.bloke, b.ek, b.olusturma_zamani,
-                l.no AS lot_no, k.sicil_no AS operator_sicil
+                b.kaynak_birim_id, l.no AS lot_no, k.sicil_no AS operator_sicil
            FROM birim b LEFT JOIN lot l ON l.id = b.lot_id LEFT JOIN kullanici k ON k.id = b.olusturan
           WHERE b.is_emri_id = $1 AND b.tip IN ('FG_LOT','KR') ORDER BY b.olusturma_zamani`,
         [ie.id],
@@ -193,7 +202,8 @@ router.get(
       sayaclar: sayac,
       baglamalar: baglamalar.rows,
       toplar: birimler.rows.filter((b) => b.tip === "FG_LOT"),
-      karantinalar: birimler.rows.filter((b) => b.tip === "KR"),
+      // Makine basinda ayrilan ana kayitlar (parcalara bolunenlerin alt parcalari F-04'te)
+      karantinalar: birimler.rows.filter((b) => b.tip === "KR" && !b.kaynak_birim_id),
       olcumler: olcumler.rows,
       karakteristikler: karakteristikler.rows,
       recete: recete.rows,

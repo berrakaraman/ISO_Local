@@ -17,6 +17,9 @@ const tarih = (t) =>
     : "";
 const gun = (t) => (t ? new Date(t).toLocaleDateString("tr-TR", { timeZone: "Europe/Istanbul", day: "numeric", month: "long" }) : "");
 
+const KARAR_ADI = { OLUMLU: "olumlu", HURDA: "hurda", SARTLI_KABUL: "şartlı kabul", KESIM_BEKLIYOR: "tekrar ölç ve kes", YENIDEN_ISLEME: "yeniden işleme", BOLUNDU: "parçalara ayırma" };
+const KARAR_ADI_TOP = { OLUMLU: "tekrar ölç ve kes", SARTLI_KABUL: "şartlı kabul", HURDA: "hurda" };
+
 // Bir birimin olaylarindan kisa adimlar uretir (en eskiden en yeniye)
 function adimlar(olaylar) {
   const sonuc = [];
@@ -77,7 +80,18 @@ function adimlar(olaylar) {
         ana = true;
         break;
       case "KARANTINA_KARARI":
-        metin = `Kalite kararı: ${{ OLUMLU: "olumlu", HURDA: "hurda", SARTLI_KABUL: "şartlı kabul", KESIM_BEKLIYOR: "yeniden işleme", YENIDEN_ISLEME: "yeniden işleme" }[v.yeni] || v.yeni || ""}`;
+        if (v.yeni === "BOLUNDU") {
+          const p = Array.isArray(v.parcalar) ? v.parcalar : [];
+          metin = `Parçalara ayrıldı: ${p.map((x) => `${x.barkod} ${sayi(x.miktar)} ${o.olcu_birimi || "m"}${x.karar ? ` (${KARAR_ADI[x.karar] || x.karar})` : " (karar bekliyor)"}`).join(", ")}`;
+        } else {
+          metin = `Kalite kararı: ${(v.karar && v.yeni === "KESIM_BEKLIYOR" ? KARAR_ADI_TOP[v.karar] : KARAR_ADI[v.yeni]) || v.yeni || ""}`;
+        }
+        ana = true;
+        break;
+      case "KARAR_GERI_ALMA":
+        metin = `Kalite kararı geri alındı (${KARAR_ADI[v.eskiKarar] || KARAR_ADI_TOP[v.eskiKarar] || v.eskiKarar || "?"})${
+          Array.isArray(v.iptalEdilen) && v.iptalEdilen.length ? `: ${v.iptalEdilen.join(", ")} iptal edildi` : ""
+        }`;
         ana = true;
         break;
       case "YERLESTIRME":
@@ -95,7 +109,9 @@ function adimlar(olaylar) {
         ana = true;
         break;
       case "HURDA":
-        metin = v.neden === "KESIM_FIRESI" ? `Kesim firesi: ${sayi(o.miktar)} ${o.olcu_birimi || ""}` : `Hurdaya ayrıldı: ${sayi(o.miktar)} ${o.olcu_birimi || ""}`;
+        metin = v.geriAlma
+          ? `Hurda kaydı geri alındı: ${sayi(-Number(o.miktar))} ${o.olcu_birimi || ""}`
+          : v.neden === "KESIM_FIRESI" ? `Kesim firesi: ${sayi(o.miktar)} ${o.olcu_birimi || ""}` : `Hurdaya ayrıldı: ${sayi(o.miktar)} ${o.olcu_birimi || ""}`;
         ana = true;
         break;
       case "BLOKE":
@@ -114,7 +130,7 @@ function adimlar(olaylar) {
         }
         break;
       case "IPTAL":
-        metin = "İptal edildi";
+        metin = v.karantina ? `İptal edildi: ${v.karantina} için verilen karar geri alındı, bu etiket geçersiz` : "İptal edildi";
         ana = true;
         break;
       default:
@@ -133,6 +149,7 @@ function simdi(b, ek = {}) {
   if (b.durum === "BOLUNDU") return ek.cocuklar?.length ? `Bölündü: ${ek.cocuklar.join(" + ")}` : "Bölündü";
   if (b.durum === "TUKENDI") return "Tamamı kullanıldı";
   if (b.durum === "KESILDI") return "Tamamı kesildi";
+  if (b.durum === "IPTAL" && b.tip === "FG" && b.ek?.karantinadan) return "İptal edildi: karantina kararı geri alındı, etiketi geçersiz";
   if (b.durum === "IPTAL") return "İptal edildi";
   if (b.bloke) return `Depoda, bloke: sevk edilemez${yer}`;
   if (b.durum === "SIPARISE_AYRILDI") return `Sevkiyata ayrıldı, henüz gönderilmedi${yer}`;
@@ -143,6 +160,7 @@ function simdi(b, ek = {}) {
   if (b.durum === "KARANTINA" && b.tip === "RM") return `Depoda, karantinada: kullanılamaz${yer}`;
   if (b.durum === "KARANTINA") return "Karantina alanında, kalite kararı bekliyor";
   if (b.durum === "KARAR_BEKLIYOR") return "Karantinada, kalite kararı bekliyor";
+  if (b.durum === "YENIDEN_ISLEME") return "Karantinada, yeniden işlemede";
   if (b.durum === "KESIM_BEKLIYOR") return "Kesim bekliyor";
   if (b.durum === "KONTROL_BEKLIYOR") return "Giriş kontrolü bekliyor";
   if (b.yer && b.yer.startsWith("HAT:")) return `Makine başında (${b.yer.slice(4)})`;
@@ -181,7 +199,7 @@ async function yolculuklar(c, F, birimler) {
     [idler],
   );
   const cocuk = await c.query(
-    "SELECT kaynak_birim_id, barkod, ilk_miktar FROM birim WHERE kaynak_birim_id = ANY($1::uuid[]) ORDER BY sira NULLS LAST, barkod",
+    "SELECT kaynak_birim_id, barkod, ilk_miktar FROM birim WHERE kaynak_birim_id = ANY($1::uuid[]) AND durum <> 'IPTAL' ORDER BY sira NULLS LAST, barkod",
     [idler],
   );
   const sonuc = {};
@@ -236,9 +254,13 @@ async function uretimLotuOzeti(c, F, topId) {
       karantinadanGelen: !!(x.ek && x.ek.karantinadan),
       ...yol[x.id],
     }));
+  // Karantina kayitlari; parcalara ayrilanlarin alt parcalari "kaynak" ile ana kayda baglanir (iptal edilen alt parcalar gelmez)
   const karantina = birimler
-    .filter((x) => x.tip === "KR")
-    .map((x) => ({ barkod: x.barkod, metre: Number(x.ilk_miktar), durum: x.durum, neden: x.ek?.hataAciklama, hataKodu: x.ek?.hataKodu, ...yol[x.id] }));
+    .filter((x) => x.tip === "KR" && !(x.kaynak_birim_id && x.durum === "IPTAL"))
+    .map((x) => ({
+      barkod: x.barkod, metre: Number(x.ilk_miktar), durum: x.durum, neden: x.ek?.hataAciklama, hataKodu: x.ek?.hataKodu,
+      kaynak: birimler.find((y) => y.id === x.kaynak_birim_id)?.barkod || null, ...yol[x.id],
+    }));
   const numune = birimler.filter((x) => x.tip === "NM").map((x) => ({ barkod: x.barkod, metre: Number(x.ilk_miktar), yer: x.ek?.arsivYeri }));
 
   // Bu topu ureten is emri: hangi bobinden ne kadar kullanildi, is emrinden baska ne cikti
@@ -276,7 +298,7 @@ async function uretimLotuOzeti(c, F, topId) {
     const ciktilar = (
       await c.query(
         `SELECT b.barkod, b.tip, b.ilk_miktar, b.durum FROM birim b
-          WHERE b.is_emri_id = $1 AND (b.tip = 'FG_LOT' OR (b.tip = 'KR')) ORDER BY b.olusturma_zamani`,
+          WHERE b.is_emri_id = $1 AND (b.tip = 'FG_LOT' OR (b.tip = 'KR' AND b.kaynak_birim_id IS NULL)) ORDER BY b.olusturma_zamani`,
         [ie.id],
       )
     ).rows.map((x) => ({ barkod: x.barkod, tip: x.tip, metre: Number(x.ilk_miktar), durum: x.durum }));
@@ -403,16 +425,21 @@ async function uretimLotuOzeti(c, F, topId) {
       (bolumler.length > 1 ? ` Kontrol: ${sayi(topToplam)} ${b}${Number(satir.olcum_fazlasi) ? ` (kesimde ${sayi(satir.olcum_fazlasi)} ${b} ölçüm fazlası dahil)` : ""}.` : ""),
   );
   if (Number(satir.karantina)) {
-    const krParcalar = birimler.filter((x) => x.tip === "KR");
-    const krDurum = krParcalar.map((k) => {
+    const krParcalar = birimler.filter((x) => x.tip === "KR" && !x.kaynak_birim_id);
+    const krAnlat = (k) => {
       const m = `${sayi(k.ilk_miktar)} ${b}`;
-      const yeni = birimler.find((x) => x.kaynak_birim_id === k.id);
+      const yeni = birimler.find((x) => x.kaynak_birim_id === k.id && x.tip === "FG" && x.durum !== "IPTAL");
       if (k.durum === "OLUMLU") return `${m} olumlu → ${yeni ? yeni.barkod : "yeni numara"}`;
       if (k.durum === "SARTLI_KABUL") return `${m} şartlı kabul → ${yeni ? yeni.barkod : "yeni numara"}`;
       if (k.durum === "HURDA") return `${m} hurda`;
       if (k.durum === "YENIDEN_ISLEME") return `${m} yeniden işlemede`;
+      if (k.durum === "BOLUNDU") {
+        const altlar = birimler.filter((x) => x.kaynak_birim_id === k.id && x.tip === "KR" && x.durum !== "IPTAL");
+        return `${m} parçalara ayrıldı (${altlar.map((x) => `${x.barkod}: ${krAnlat(x)}`).join(", ")})`;
+      }
       return `${m} kalite kararı bekliyor`;
-    });
+    };
+    const krDurum = krParcalar.map(krAnlat);
     cumleler.push(
       `Ayrıca top bitmeden, makine başında ${sayi(satir.karantina)} ${b} karantinaya ayrıldı (topun ${sayi(satir.top_metraji)} ${b}'sine dahil değildir): ${krDurum.join("; ")}.`,
     );
@@ -543,7 +570,7 @@ async function ozet(c, F, ham) {
   const sonuc = { cozum: { tur: r.tur, no: r.no }, odak: null, uretimLotlari: [], hammaddeLotlari: [] };
   const lotIdleri = { fg: new Set(), rm: new Set() };
   if (r.tur === "BIRIM") {
-    const b = await bir(c, "SELECT id, tip, lot_id, barkod, durum, bloke, ilk_miktar, miktar, olcu_birimi, yer, kaynak_birim_id FROM birim WHERE id = $1", [r.birim.id]);
+    const b = await bir(c, "SELECT id, tip, lot_id, barkod, durum, bloke, ilk_miktar, miktar, olcu_birimi, yer, ek, kaynak_birim_id, olusturma_zamani FROM birim WHERE id = $1", [r.birim.id]);
     const y = (await yolculuklar(c, F, [b]))[b.id];
     sonuc.odak = { barkod: b.barkod, tip: b.tip, metre: Number(b.ilk_miktar), kalan: Number(b.miktar), birim: b.olcu_birimi, ...y };
     if (["FG_LOT", "FG", "KR", "NM"].includes(b.tip)) {

@@ -30,6 +30,7 @@ const BIRIM_JOIN = `
 
 // Soy agaci renkleri (sunum sayfa 8): yesil uygun, turuncu kontrol gerekli, kirmizi sorun
 function renk(b) {
+  if (b.durum === "IPTAL") return "gri"; // iptal edilen numara (ornek: karantina karari geri alindi)
   if (["RET", "HURDA", "KARANTINA"].includes(b.durum)) return "kirmizi";
   if (b.bloke) return "turuncu";
   if (["KONTROL_BEKLIYOR", "KALITE_BEKLIYOR", "KARAR_BEKLIYOR", "YENIDEN_ISLEME", "SARTLI_KABUL", "TAMAMLANDI_FARK"].includes(b.durum)) return "turuncu";
@@ -311,7 +312,8 @@ async function hammaddeBakiye(c, F, lotNo) {
          FROM birim b
          LEFT JOIN LATERAL (SELECT * FROM olay WHERE birim_id = b.id AND tip = 'KARANTINA_KARARI' ORDER BY zaman DESC LIMIT 1) o ON true
          LEFT JOIN kullanici k ON k.id = o.kullanici_id
-        WHERE b.lot_id = (SELECT lot_id FROM birim WHERE id = $1) AND b.tip = 'KR' ORDER BY b.olusturma_zamani`,
+        WHERE b.lot_id = (SELECT lot_id FROM birim WHERE id = $1) AND b.tip = 'KR' AND b.durum NOT IN ('BOLUNDU','IPTAL')
+        ORDER BY b.olusturma_zamani, b.sira NULLS FIRST`,
       [t.id],
     );
     kr.rows.forEach((x) => kararlar.push({ ...x, fgLotNo: t.barkod }));

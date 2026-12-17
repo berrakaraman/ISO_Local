@@ -25,6 +25,7 @@ export type KayitSatiri = {
   kaydeden?: { ad?: string | null; zaman?: string | null };
   onay?: OnayOzet | null;
   iptal?: { ad?: string | null; zaman?: string | null; gerekce?: string | null } | null;
+  toplamaDahilDegil?: boolean; // genel toplamda sayilmaz (ornek: parcalara ayrilan karantinanin alt parcalari)
 };
 
 type Filtre = "hepsi" | "bende" | "iptal";
@@ -146,7 +147,8 @@ export function KayitTablosu({
     </button>
   );
 
-  const toplanacak = filtreli.filter((s) => !s.iptal);
+  const toplanacak = filtreli.filter((s) => !s.iptal && !s.toplamaDahilDegil);
+  const altSayisi = filtreli.filter((s) => !s.iptal && s.toplamaDahilDegil).length;
 
   return (
     <div className="overflow-hidden rounded-xl border border-tas-200 bg-white">
@@ -363,6 +365,7 @@ export function KayitTablosu({
                 })}
                 <td colSpan={onaySutunlariYok ? 1 : 3} className="whitespace-nowrap px-4 py-3.5 text-xs font-normal text-tas-400">
                   {toplanacak.length} kayıt{iptalSayisi ? ` · ${iptalSayisi} iptal toplama dahil değil` : ""}
+                  {altSayisi ? ` · ${altSayisi} alt parça toplama dahil değil` : ""}
                 </td>
                 <td className="sticky right-0 bg-tas-50 shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.25)]" />
               </tr>

@@ -100,6 +100,8 @@ function zplUret(b, kopyaNo = 1) {
           `Lot: ${b.lot_no}   Parca ${b.sira}${b.lot_parca_sayisi ? ` / ${b.lot_parca_sayisi}` : ""}`,
           `Boy: ${b.ilk_miktar} ${b.olcu_birimi}`,
           `Tarih: ${tarihSaat(b.olusturma_zamani)}`,
+          // Karantinadan sartli kabulle gelen parca: depo ve sevkiyat etiketten gorsun
+          b.ek?.sartliKabul ? `SARTLI KABUL${b.kaynak_barkod ? ` (${b.kaynak_barkod})` : ""}` : null,
         ],
       });
     case "KR":
@@ -113,6 +115,8 @@ function zplUret(b, kopyaNo = 1) {
           `Miktar: ${b.ilk_miktar} ${b.olcu_birimi}`,
           `Is emri: ${b.is_emri_no || "-"}   Makine: ${b.makine_kod || "-"}`,
           `${tarihSaat(b.olusturma_zamani)}   Operator: ${b.operator_sicil || "-"}`,
+          // Parcalara ayrilan karantinanin alt parcasi: ana kayit
+          b.kaynak_barkod ? `Bolundugu kayit: ${b.kaynak_barkod}` : null,
         ],
       });
     case "NM":
@@ -135,7 +139,8 @@ async function etiketVerisi(client, firmaId, birimId) {
             u.kod AS urun_kod, u.ad AS urun_ad,
             t.unvan AS tedarikci, mk.kod AS makine_kod, ie.no AS is_emri_no,
             k.sicil_no AS operator_sicil,
-            (SELECT count(*) FROM birim x WHERE x.lot_id = b.lot_id AND x.tip = 'FG') AS lot_parca_sayisi,
+            (SELECT count(*) FROM birim x WHERE x.lot_id = b.lot_id AND x.tip = 'FG' AND x.durum <> 'IPTAL') AS lot_parca_sayisi,
+            (SELECT kb.barkod FROM birim kb WHERE kb.id = b.kaynak_birim_id) AS kaynak_barkod,
             -- Makara (top) etiketinde bu makaranin son uygun olcumu (makaranin baslangici ile kapanisi arasi).
             -- Ayni olcu (ornek: dis cap) ilk parcada ve proseste ayri karakteristiktir, ada gore en son deger alinir.
             CASE WHEN b.tip = 'FG_LOT' THEN (

@@ -6,10 +6,10 @@ const d = require("../lib/dogrula");
 const { barkodCoz } = require("../lib/barkod");
 const { ROLLER, BIRIM_DURUM: D, OLAY } = require("../lib/sabitler");
 const { rol } = require("../middleware/auth");
-const { altNumara } = require("../services/numara");
 const { olayYaz, birimDurumu, izYaz } = require("../services/iz");
-const { etiketBas, etiketDurumuSql } = require("../services/etiket");
-const { birimBul, birimOlustur, bagla, birimGuncelle, blokeKontrol } = require("../services/birim");
+const { etiketDurumuSql } = require("../services/etiket");
+const { birimBul, birimGuncelle, blokeKontrol } = require("../services/birim");
+const { krKarar, topKarar, krBol, geriAlmaKontrol, kararGeriAl } = require("../services/karantina");
 const { yuvarla, sifirMi } = require("../lib/miktar");
 
 const router = express.Router();
@@ -81,10 +81,9 @@ router.get(
 );
 
 // POST /api/kalite/karantina/:barkod/karar  { karar: OLUMLU|YENIDEN_ISLEME|HURDA|SARTLI_KABUL, not? }
-// Iki tur karantina vardir:
-//  - KR: uretim sirasinda ayrilan parca. Olumlu/sartli -> ayni lot altinda yeni FG (serbest); hurda -> miktar sifir.
-//  - FG_LOT: metraj olcumu tolerans disi cikan top. Olumlu -> tekrar olculup kesilir; sartli -> olcum kesimi
-//    durdurmaz; hurda -> topun tamami hurda. Bu karar verilmeden top kesilemez, sevk edilemez.
+// KR: uretim sirasinda ayrilan parca. Olumlu/sartli -> ayni lot altinda yeni FG (serbest, etiketi "basilmadi"); hurda -> miktar sifir.
+// FG_LOT: metraj olcumu tolerans disi cikan top. Olumlu -> tekrar olculup kesilir; sartli -> olcum kesimi
+// durdurmaz; hurda -> topun tamami hurda. Kurallar services/karantina.js'de.
 router.post(
   "/karantina/:barkod/karar",
   rol(ROLLER.KALITE),
@@ -92,54 +91,52 @@ router.post(
     const karar = d.secim(req.body.karar, "Karar", [D.OLUMLU, D.YENIDEN_ISLEME, D.HURDA, D.SARTLI_KABUL]);
     const not = d.metin(req.body.not, "Not", { zorunlu: karar === D.SARTLI_KABUL || karar === D.HURDA, max: 1000 });
     const sonuc = await tx(async (c) => {
-      const F = req.ctx.firmaId;
-      const kr = await birimBul(c, F, req.params.barkod, { tipler: ["KR", "FG_LOT"] });
+      const kr = await birimBul(c, req.ctx.firmaId, req.params.barkod, { tipler: ["KR", "FG_LOT"] });
+      if (kr.tip === "FG_LOT") return topKarar(c, req.ctx, kr, karar, not);
+      const r = await krKarar(c, req.ctx, kr, karar, not);
+      return { ...r, etiket: null };
+    });
+    res.json(sonuc);
+  }),
+);
 
-      if (kr.tip === "FG_LOT") {
-        if (kr.durum !== D.KARANTINA) throw hatalar.engel(`${kr.barkod} karantinada degil (durum: ${kr.durum})`, "YANLIS_DURUM");
-        if (karar === D.YENIDEN_ISLEME) throw hatalar.engel("Top icin karar: olumlu (tekrar olc), sartli kabul ya da hurda", "GECERSIZ_KARAR");
-        if (karar === D.HURDA) {
-          const miktar = yuvarla(kr.miktar);
-          await olayYaz(c, req.ctx, { tip: OLAY.HURDA, birimId: kr.id, miktar, olcuBirimi: kr.olcu_birimi, aciklama: not, veri: { neden: "TOP_HURDA" } });
-          await birimGuncelle(c, req.ctx, kr.id, { miktar: 0 });
-          await birimDurumu(c, req.ctx, kr, D.HURDA, { olayTipi: OLAY.KARANTINA_KARARI, aciklama: not, gerekce: not, veri: { karar } });
-          await c.query("UPDATE lot SET durum = $1 WHERE id = $2", [D.HURDA, kr.lot_id]);
-          return { barkod: kr.barkod, karar, hurda: miktar };
-        }
-        const ek = { ...kr.ek, karantinaKarari: { karar, not, zaman: new Date().toISOString() } };
-        if (karar === D.SARTLI_KABUL) ek.sartliKabul = true;
-        await birimGuncelle(c, req.ctx, kr.id, { ek });
-        await birimDurumu(c, req.ctx, kr, D.KESIM_BEKLIYOR, { olayTipi: OLAY.KARANTINA_KARARI, aciklama: not || "Tekrar olcum ve kesime gonderildi", gerekce: not, veri: { karar } });
-        await c.query("UPDATE lot SET durum = $1 WHERE id = $2", [D.KESIM_BEKLIYOR, kr.lot_id]);
-        return { barkod: kr.barkod, karar, yeniDurum: D.KESIM_BEKLIYOR };
-      }
+// POST /api/kalite/karantina/:barkod/bol  { parcalar: [{ miktar, karar?, not? }], not? }
+// Karantina parcasini (KR) parcalara ayirip her parcaya ayri karar: "5 m'nin 2 m'si olumlu, 3 m'si hurda".
+// Parcalarin toplami KR'nin miktarina esit olmali. Her parca KR-...-01, -02 alt numarasi alir.
+router.post(
+  "/karantina/:barkod/bol",
+  rol(ROLLER.KALITE),
+  sar(async (req, res) => {
+    const not = d.metin(req.body.not, "Not", { zorunlu: false, max: 1000 });
+    d.dizi(req.body.parcalar, "Parcalar", { min: 2, max: 20 });
+    const sonuc = await tx(async (c) => {
+      const kr = await birimBul(c, req.ctx.firmaId, req.params.barkod, { tipler: ["KR", "FG_LOT"] });
+      return krBol(c, req.ctx, kr, req.body.parcalar, not);
+    });
+    res.json(sonuc);
+  }),
+);
 
-      if (![D.KARAR_BEKLIYOR, D.YENIDEN_ISLEME].includes(kr.durum)) throw hatalar.engel(`${kr.barkod} icin zaten karar verilmis (${kr.durum})`, "YANLIS_DURUM");
-      if (karar === D.YENIDEN_ISLEME && kr.durum === D.YENIDEN_ISLEME) throw hatalar.engel("Parca zaten yeniden islemede", "YANLIS_DURUM");
-      blokeKontrol(kr);
+// GET /api/kalite/karantina/:barkod/geri-alma -> karar geri alinabilir mi, neler etkilenir (hicbir sey degistirmez)
+router.get(
+  "/karantina/:barkod/geri-alma",
+  sar(async (req, res) => {
+    const b = await birimBul(pool, req.ctx.firmaId, req.params.barkod, { kilit: false, tipler: ["KR", "FG_LOT"] });
+    res.json(await geriAlmaKontrol(pool, b));
+  }),
+);
 
-      let yeniBirim = null;
-      let etiket = null;
-      if (karar === D.OLUMLU || karar === D.SARTLI_KABUL) {
-        if (!kr.lot_id) throw hatalar.engel("Bu karantina parcasinin topu henuz bitirilmemis. Once kioskta 'Topu Bitir' yapilmali.", "LOT_YOK");
-        // Parca satilabilir hale gelir: ayni lot altinda yeni FG numarasi, KR ile baglanir (bolum 10.1 kural 5)
-        const { barkod, sira } = await altNumara(c, F, kr.lot_no);
-        yeniBirim = await birimOlustur(c, req.ctx, {
-          barkod, sira, tip: "FG", lotId: kr.lot_id, urunId: kr.urun_id, isEmriId: kr.is_emri_id, makineId: kr.makine_id,
-          miktar: kr.miktar, olcuBirimi: kr.olcu_birimi, durum: D.SERBEST, yer: "KARANTINA", kaynakBirimId: kr.id,
-          ek: karar === D.SARTLI_KABUL ? { sartliKabul: true, not } : {},
-        });
-        await bagla(c, req.ctx, kr.id, yeniBirim.id, "YENIDEN_ETIKET", kr.miktar);
-        await olayYaz(c, req.ctx, { tip: OLAY.YENIDEN_ETIKET, birimId: kr.id, karsiBirimId: yeniBirim.id, miktar: kr.miktar, olcuBirimi: kr.olcu_birimi });
-        etiket = await etiketBas(c, req.ctx, yeniBirim.id);
-        await birimGuncelle(c, req.ctx, kr.id, { miktar: 0 });
-      }
-      if (karar === D.HURDA) {
-        await olayYaz(c, req.ctx, { tip: OLAY.HURDA, birimId: kr.id, miktar: kr.miktar, olcuBirimi: kr.olcu_birimi, aciklama: not, veri: { neden: "KARANTINA_HURDA" } });
-        await birimGuncelle(c, req.ctx, kr.id, { miktar: 0 });
-      }
-      await birimDurumu(c, req.ctx, kr, karar, { olayTipi: OLAY.KARANTINA_KARARI, aciklama: not, gerekce: not, veri: { yeniBarkod: yeniBirim?.barkod } });
-      return { barkod: kr.barkod, karar, yeniBirim, etiket };
+// POST /api/kalite/karantina/:barkod/geri-al  { gerekce }
+// Karari geri alir; parca tekrar "karar bekliyor" olur (top: karantina). Kayit silinmez, geri alma ayri olay olarak yazilir.
+router.post(
+  "/karantina/:barkod/geri-al",
+  rol(ROLLER.KALITE),
+  sar(async (req, res) => {
+    const gerekce = d.metin(req.body.gerekce, "Gerekce", { max: 1000 });
+    if (gerekce.length < 3) throw hatalar.gecersiz("Gerekce en az 3 karakter olmali");
+    const sonuc = await tx(async (c) => {
+      const b = await birimBul(c, req.ctx.firmaId, req.params.barkod, { tipler: ["KR", "FG_LOT"] });
+      return kararGeriAl(c, req.ctx, b, gerekce);
     });
     res.json(sonuc);
   }),
@@ -216,7 +213,7 @@ router.get(
          LEFT JOIN sevkiyat_satiri ss ON ss.birim_id = x.id
          LEFT JOIN sevkiyat s ON s.id = ss.sevkiyat_id
          LEFT JOIN musteri mu ON mu.id = s.musteri_id
-        WHERE x.lot_id IN (SELECT lot_id FROM toplar) AND x.tip IN ('FG_LOT','FG','KR','NM') AND x.durum <> 'BOLUNDU'
+        WHERE x.lot_id IN (SELECT lot_id FROM toplar) AND x.tip IN ('FG_LOT','FG','KR','NM') AND x.durum NOT IN ('BOLUNDU','IPTAL')
         ORDER BY l.no, x.sira NULLS FIRST`,
       [F, makine, baslangic, bitis],
     );
@@ -339,15 +336,26 @@ router.post(
 );
 
 // GET /api/kalite/karantinalar  -> F-04: tum karantina parcalari, kim ayirdi, kim karar verdi
+// Parcalara ayrilan KR'nin alt parcalari (KR-...-01) da listelenir: kaynak_barkod ana kaydi gosterir.
+// yeni_*: olumlu / sartli karardan cikan gecerli FG parcasi ve etiketinin basilip basilmadigi.
+// Son olay karar geri alma ise karar sutunlari bos gelir (parca yeniden karar bekliyor).
 router.get(
   "/karantinalar",
   sar(async (req, res) => {
     const r = await pool.query(
-      `SELECT b.barkod, b.tip, b.ilk_miktar, b.miktar, b.olcu_birimi, b.durum, b.ek, b.olusturma_zamani,
+      `SELECT b.barkod, b.tip, b.ilk_miktar, b.miktar, b.olcu_birimi, b.durum, b.ek, b.olusturma_zamani, b.bloke,
               u.kod AS urun_kod, l.no AS lot_no, ie.no AS is_emri_no, m.kod AS makine_kod,
               ko.ad_soyad AS kaydeden_ad, ko.sicil_no AS kaydeden_sicil,
-              kr.zaman AS karar_zamani, kr.aciklama AS karar_notu, kk.ad_soyad AS karar_veren_ad,
-              kr.veri->>'yeniBarkod' AS yeni_barkod,
+              kb.barkod AS kaynak_barkod,
+              CASE WHEN kr.tip = 'KARANTINA_KARARI' THEN kr.zaman END AS karar_zamani,
+              CASE WHEN kr.tip = 'KARANTINA_KARARI' THEN kr.aciklama END AS karar_notu,
+              CASE WHEN kr.tip = 'KARANTINA_KARARI' THEN kk.ad_soyad END AS karar_veren_ad,
+              CASE WHEN kr.tip = 'KARAR_GERI_ALMA' THEN kr.zaman END AS geri_alma_zamani,
+              CASE WHEN kr.tip = 'KARAR_GERI_ALMA' THEN kr.aciklama END AS geri_alma_gerekcesi,
+              CASE WHEN kr.tip = 'KARAR_GERI_ALMA' THEN kk.ad_soyad END AS geri_alan_ad,
+              yb.barkod AS yeni_barkod, yb.durum AS yeni_durum, COALESCE(yb.etiket_kopya, 0) AS yeni_etiket_kopya,
+              (SELECT string_agg(x.barkod, ', ' ORDER BY x.sira) FROM birim x
+                WHERE x.kaynak_birim_id = b.id AND x.tip = 'KR' AND x.durum <> 'IPTAL') AS alt_parcalar,
               et.etiket_kopya, et.etiket_zamani, et.etiket_kisi
          FROM birim b
          LEFT JOIN urun u ON u.id = b.urun_id
@@ -355,14 +363,20 @@ router.get(
          LEFT JOIN is_emri ie ON ie.id = b.is_emri_id
          LEFT JOIN makine m ON m.id = b.makine_id
          LEFT JOIN kullanici ko ON ko.id = b.olusturan
+         LEFT JOIN birim kb ON kb.id = b.kaynak_birim_id
          LEFT JOIN LATERAL (
-           SELECT o.* FROM olay o WHERE o.birim_id = b.id AND o.tip = 'KARANTINA_KARARI' ORDER BY o.zaman DESC LIMIT 1) kr ON true
+           SELECT o.* FROM olay o WHERE o.birim_id = b.id AND o.tip IN ('KARANTINA_KARARI','KARAR_GERI_ALMA')
+            ORDER BY o.zaman DESC, o.id DESC LIMIT 1) kr ON true
          LEFT JOIN kullanici kk ON kk.id = kr.kullanici_id
+         LEFT JOIN LATERAL (
+           SELECT y.barkod, y.durum, (SELECT count(*)::int FROM etiket_baskisi e WHERE e.birim_id = y.id) AS etiket_kopya
+             FROM birim y WHERE y.kaynak_birim_id = b.id AND y.tip = 'FG' AND y.durum <> 'IPTAL'
+            ORDER BY y.olusturma_zamani DESC LIMIT 1) yb ON true
          ${etiketDurumuSql("b")}
         WHERE b.firma_id = $1
           AND (b.tip = 'KR' OR (b.tip = 'FG_LOT' AND EXISTS (
                 SELECT 1 FROM olay x WHERE x.birim_id = b.id AND x.tip = 'KARANTINAYA_AYIRMA')))
-        ORDER BY b.olusturma_zamani DESC LIMIT 1000`,
+        ORDER BY COALESCE(kb.olusturma_zamani, b.olusturma_zamani) DESC, b.sira NULLS FIRST LIMIT 1000`,
       [req.ctx.firmaId],
     );
     res.json(r.rows);

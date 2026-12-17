@@ -64,6 +64,7 @@ const OLAY = {
   URETIM: "URETIM",
   KARANTINAYA_AYIRMA: "KARANTINAYA_AYIRMA",
   KARANTINA_KARARI: "KARANTINA_KARARI",
+  KARAR_GERI_ALMA: "KARAR_GERI_ALMA", // karantina karari geri alindi (kayit silinmez, bu olay eklenir)
   KESIM: "KESIM",
   SON_KONTROL: "SON_KONTROL",
   NUMUNE: "NUMUNE",

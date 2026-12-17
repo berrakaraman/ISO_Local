@@ -58,6 +58,15 @@ router.get(
   }),
 );
 
+// Gecersiz etiket basilmasin: iptal edilen parca (karantina karari / bolme geri alindi) ve karari verilmis
+// karantina parcasi (olumlu: yeni FG etiketi gecerli; hurda; parcalara ayrildi: alt parcalarin etiketi gecerli)
+function baskiKontrol(b) {
+  if (b.durum === "IPTAL") throw hatalar.engel(`${b.barkod} iptal edildi; etiketi gecersiz, basilamaz.`, "ETIKET_GECERSIZ");
+  if (b.tip === "KR" && !["KARAR_BEKLIYOR", "YENIDEN_ISLEME"].includes(b.durum)) {
+    throw hatalar.engel(`${b.barkod} icin kalite karari verildi (${b.durum}); karantina etiketi artik basilmaz.`, "ETIKET_GECERSIZ");
+  }
+}
+
 // POST /api/birimler/:barkod/etiket  { neden }  -> yeniden baski (Kopya 2, 3...)
 router.post(
   "/birimler/:barkod/etiket",
@@ -67,6 +76,7 @@ router.post(
     if (neden.length < 3) throw hatalar.gecersiz("Yeniden baski nedeni en az 3 karakter olmali");
     const sonuc = await tx(async (c) => {
       const b = await birimBul(c, req.ctx.firmaId, req.params.barkod);
+      baskiKontrol(b);
       const etiket = await etiketBas(c, req.ctx, b.id, neden);
       await olayYaz(c, req.ctx, { tip: OLAY.ETIKET_BASKISI, birimId: b.id, aciklama: `Kopya ${etiket.kopyaNo} - ${neden}` });
       return etiket;
@@ -83,6 +93,7 @@ router.post(
   sar(async (req, res) => {
     const sonuc = await tx(async (c) => {
       const b = await birimBul(c, req.ctx.firmaId, req.params.barkod); // birim satiri kilitlenir: ayni anda iki ilk baski olmaz
+      baskiKontrol(b);
       const onceki = await c.query("SELECT 1 FROM etiket_baskisi WHERE birim_id = $1 LIMIT 1", [b.id]);
       if (onceki.rowCount) throw hatalar.engel("Bu etiket daha once basildi. Yeniden basmak icin neden girin.", "ZATEN_BASILDI");
       const etiket = await etiketBas(c, req.ctx, b.id);

@@ -1,0 +1,2326 @@
+diff --git a/backend/package.json b/backend/package.json
+index 5adb871..9afd3b4 100644
+--- a/backend/package.json
++++ b/backend/package.json
+@@ -14,6 +14,7 @@
+     "db:seed": "node src/db/seed.js",
+     "db:reset": "node src/db/migrate.js --sifirla && node src/db/seed.js",
+     "test:akis": "node scripts/akis-testi.js",
++    "test:karantina": "node scripts/karantina-testi.js",
+     "yedekle": "node scripts/yedekle.js",
+     "geri-yukle": "node scripts/geri-yukle.js",
+     "test:terminal": "node scripts/terminal-sozlesme-testi.js"
+diff --git a/backend/scripts/demo-veri.js b/backend/scripts/demo-veri.js
+index dca8095..5662980 100644
+--- a/backend/scripts/demo-veri.js
++++ b/backend/scripts/demo-veri.js
+@@ -375,9 +375,12 @@ async function main() {
+   const bit4 = await yap(`İşi bitirdi (OR04): ${b(L5, 1)} bobininde kalan 18 kg depoya döndü`, ahmet, "POST", `/is-emirleri/${S4.no}/bitir`, { iadeler: [{ barkod: b(L5, 1), kalanMiktar: 18 }] });
+   kontrol("Hikâye 4: 25 + 7 = 32 kg → beklenen 400 m; üretilen 380 top + 20 karantina = 400 m", [400, 400, "TAMAMLANDI"], [bit4.denge.beklenenMetraj, bit4.denge.uretilenToplam, bit4.durum]);
+   await an(4, "15:40");
+-  await yap("Karantina kararı 6 m: olumlu (tekrar ölçüldü)", berra, "POST", `/kalite/karantina/${kr1.karantina.barkod}/karar`, { karar: "OLUMLU", not: "Tekrar ölçüldü: 12,0 tur/cm, uygun. Parça yeni numarayla stoğa girdi." });
++  const kk1 = await yap("Karantina kararı 6 m: olumlu (tekrar ölçüldü)", berra, "POST", `/kalite/karantina/${kr1.karantina.barkod}/karar`, { karar: "OLUMLU", not: "Tekrar ölçüldü: 12,0 tur/cm, uygun. Parça yeni numarayla stoğa girdi." });
++  // Yeni etiket karar aninda "basildi" sayilmaz; ekrandan basilir
++  await yap(`Yeni etiketi bastı: ${kk1.yeniBirim.barkod}`, berra, "POST", `/birimler/${kk1.yeniBirim.barkod}/ilk-etiket`, {});
+   await an(4, "15:43");
+-  await yap("Karantina kararı 4 m: şartlı kabul", berra, "POST", `/kalite/karantina/${kr3.karantina.barkod}/karar`, { karar: "SARTLI_KABUL", not: "Sapma 0,05 mm. Arçelik kalite biriminin yazılı onayıyla kabul edildi." });
++  const kk3 = await yap("Karantina kararı 4 m: şartlı kabul", berra, "POST", `/kalite/karantina/${kr3.karantina.barkod}/karar`, { karar: "SARTLI_KABUL", not: "Sapma 0,05 mm. Arçelik kalite biriminin yazılı onayıyla kabul edildi." });
++  await yap(`Yeni etiketi bastı: ${kk3.yeniBirim.barkod}`, berra, "POST", `/birimler/${kk3.yeniBirim.barkod}/ilk-etiket`, {});
+   await an(4, "15:46");
+   await yap("Karantina kararı 5 m: hurda", berra, "POST", `/kalite/karantina/${kr2.karantina.barkod}/karar`, { karar: "HURDA", not: "Kopuk teller onarılamaz." });
+   console.log(`      5 m renk farkı (${kr4.karantina.barkod}) karar bekliyor`);
+diff --git a/backend/scripts/karantina-testi.js b/backend/scripts/karantina-testi.js
+new file mode 100644
+index 0000000..c49a145
+--- /dev/null
++++ b/backend/scripts/karantina-testi.js
+@@ -0,0 +1,276 @@
++// Karantina kararlari testi (17 Aralik 2026): parcalara ayirarak karar, karari geri alma, etiketler, sayilar.
++// Kayit YAZAR: yalnizca BOS bir test veritabaninda calistirin (gercek sunucuda CALISTIRMAYIN).
++//   npm run db:reset   (sonra API'yi baslatin)
++//   node scripts/karantina-testi.js
++//
++// Senaryo: OR03'te 300 m top + makine basinda 4 karantina (5 + 6 + 4 + 3 = 18 m).
++//   KR-A 5 m: 2 m olumlu + 3 m hurda (parcalara ayrilir)
++//   KR-B 6 m: olumlu -> geri alinir (yeni FG iptal) -> sartli kabul (yeni numara)
++//   KR-C 4 m: hurda -> geri al -> yeniden isleme -> geri al -> karar bekliyor
++//   KR-D 3 m: top bitmeden 1 m hurda + 2 m bekliyor -> 2 m olumlu -> hepsi geri -> bolme geri -> 3 m hurda
++//   Ikinci top 50 m: metraj karantinasi -> olumlu / hurda kararlari geri alinir -> sartli kabul -> kesim
++// Sonda lot dengesi: giris 300 + 18 = 318 = numune 1 + uygun 305 + hurda 8 + karar bekleyen 4.
++const API = process.env.API || "http://localhost:5001/api";
++const { pool: db } = require("../src/config/db");
++const sql = async (q, p) => (await db.query(q, p)).rows;
++
++let gecen = 0;
++let kalan = 0;
++const tamam = (ad) => {
++  gecen++;
++  console.log(`  ✔ ${ad}`);
++};
++const hata = (ad, detay) => {
++  kalan++;
++  console.log(`  ✘ ${ad}\n      ${detay}`);
++};
++async function istek(token, yontem, yol, govde) {
++  const r = await fetch(`${API}${yol}`, {
++    method: yontem,
++    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
++    body: govde ? JSON.stringify(govde) : undefined,
++  });
++  return { durum: r.status, veri: await r.json().catch(() => ({})) };
++}
++async function ok(ad, token, yontem, yol, govde) {
++  const r = await istek(token, yontem, yol, govde);
++  if (r.durum >= 200 && r.durum < 300) tamam(ad);
++  else hata(ad, `${r.durum} ${JSON.stringify(r.veri)}`);
++  return r.veri;
++}
++async function engel(ad, beklenenKod, token, yontem, yol, govde) {
++  const r = await istek(token, yontem, yol, govde);
++  if (r.durum >= 400 && r.veri?.hata?.kod === beklenenKod) tamam(`${ad} -> engellendi (${beklenenKod})`);
++  else hata(ad, `Beklenen ${beklenenKod}, gelen ${r.durum} ${JSON.stringify(r.veri)}`);
++  return r.veri;
++}
++function esit(ad, gercek, beklenen) {
++  if (JSON.stringify(gercek) === JSON.stringify(beklenen)) tamam(`${ad} = ${JSON.stringify(gercek)}`);
++  else hata(ad, `beklenen ${JSON.stringify(beklenen)}, gelen ${JSON.stringify(gercek)}`);
++}
++const birim = async (barkod) => (await sql("SELECT * FROM birim WHERE barkod = $1", [barkod]))[0];
++const durumMiktar = async (barkod) => {
++  const b = await birim(barkod);
++  return b ? [b.durum, Number(b.miktar)] : null;
++};
++
++async function main() {
++  console.log(`\nAPI: ${API}\n`);
++  if ((await istek(null, "GET", "/saglik")).durum !== 200) {
++    console.log("API'ye ulasilamadi. Once API'yi baslatin.");
++    process.exit(1);
++  }
++
++  console.log("1) Hazirlik: mal kabul, is emri, ilk parca");
++  const giris = async (k, s) => (await ok(`${k} giris`, null, "POST", "/auth/giris", { kullaniciAdi: k, sifre: s })).token;
++  const depo = await giris("ayse", "Ayse.1234");
++  const kalite = await giris("berra", "Berra.1234");
++  const sef = await giris("mehmet", "Mehmet.1234");
++  const op = await giris("ahmet", "Ahmet.1234");
++  const t = await ok("Tanimlar", depo, "GET", "/tanimlar");
++  const pet = t.malzemeler.find((x) => x.kod === "PET-025");
++  const urun = t.urunler.find((x) => x.kod === "KTS-PET-010");
++  const or3 = t.makineler.find((x) => x.kod === "OR03");
++  const musteri = t.musteriler[0];
++  const kar = (asama) => t.karakteristikler.filter((x) => x.urunId === urun.id && x.asama === asama);
++  const olc = (asama, f = (k) => k.nominal) => ({ olcumler: kar(asama).map((k) => ({ karakteristikId: k.id, deger: f(k) })) });
++  const kaliteKisi = (await ok("Kalite kisileri", depo, "GET", "/onaylar/kisiler?rol=KALITE")).find((x) => x.roller.includes("KALITE"));
++  const kabul = await ok("Mal kabul 2 x 25 kg", depo, "POST", "/hammadde/kabul", {
++    malzemeId: pet.id, tedarikciId: t.tedarikciler[0].id, tedarikciLot: "TF-KR-01", ambalajlar: [25, 25], atananId: kaliteKisi.id,
++  });
++  await ok("Giris kontrolu kabul", kalite, "POST", `/hammadde/lotlar/${kabul.lot.no}/kontrol`, { karar: "KABUL" });
++  const ie1 = await ok("Is emri OR03 500 m", sef, "POST", "/is-emirleri", { urunId: urun.id, makineId: or3.id, hedefMiktar: 500, atananId: kaliteKisi.id });
++  const ie = ie1.isEmri.no;
++  await ok("Is emri onayi", kalite, "POST", `/onaylar/${ie1.onay.id}/karar`, { durum: "ONAYLANDI" });
++  await ok("Baslat", op, "POST", `/is-emirleri/${ie}/baslat`);
++  for (const b of kabul.birimler) await ok(`${b.barkod} makineye`, op, "POST", `/is-emirleri/${ie}/bagla`, { barkod: b.barkod });
++  await ok("Ilk parca uygun", kalite, "POST", `/is-emirleri/${ie}/ilk-parca`, olc("ILK_PARCA"));
++
++  console.log("\n2) Makine basinda karantina, top bitmeden");
++  const KA = (await ok("KR-A 5 m renk", op, "POST", `/is-emirleri/${ie}/karantina`, { hataKodu: "H-03", miktar: 5 })).karantina.barkod;
++  const KB = (await ok("KR-B 6 m cap", op, "POST", `/is-emirleri/${ie}/karantina`, { hataKodu: "H-02", miktar: 6 })).karantina.barkod;
++  const KC = (await ok("KR-C 4 m tel", op, "POST", `/is-emirleri/${ie}/karantina`, { hataKodu: "H-05", miktar: 4 })).karantina.barkod;
++  const KD = (await ok("KR-D 3 m", op, "POST", `/is-emirleri/${ie}/karantina`, { hataKodu: "H-04", miktar: 3 })).karantina.barkod;
++  await engel("Top bitmeden olumlu", "LOT_YOK", kalite, "POST", `/kalite/karantina/${KA}/karar`, { karar: "OLUMLU" });
++  await engel("Top bitmeden bolme + olumlu", "LOT_YOK", kalite, "POST", `/kalite/karantina/${KD}/bol`, { parcalar: [{ miktar: 1, karar: "OLUMLU" }, { miktar: 2 }] });
++  esit("Engellenen bolmeden sonra KR-D degismedi", await durumMiktar(KD), ["KARAR_BEKLIYOR", 3]);
++  await engel("Operator bolme yapar", "YETKI_YOK", op, "POST", `/kalite/karantina/${KD}/bol`, { parcalar: [{ miktar: 1 }, { miktar: 2 }] });
++  await engel("Hurda parcasi gerekcesiz", "GECERSIZ_ISTEK", kalite, "POST", `/kalite/karantina/${KD}/bol`, { parcalar: [{ miktar: 1, karar: "HURDA" }, { miktar: 2 }] });
++  const bolD = await ok("KR-D top bitmeden: 1 m hurda + 2 m bekliyor", kalite, "POST", `/kalite/karantina/${KD}/bol`, {
++    parcalar: [{ miktar: 1, karar: "HURDA", not: "Kopuk" }, { miktar: 2 }],
++  });
++  const [KD1, KD2] = bolD.parcalar.map((x) => x.barkod);
++  esit("Alt numaralar ana kaydin altinda", [KD1, KD2], [`${KD}-01`, `${KD}-02`]);
++  esit("KR-D bolundu, miktar 0", await durumMiktar(KD), ["BOLUNDU", 0]);
++  esit("Alt parcalar: hurda 0 / bekliyor 2", [await durumMiktar(KD1), await durumMiktar(KD2)], [["HURDA", 0], ["KARAR_BEKLIYOR", 2]]);
++  const say0 = (await ok("Is emri sayaclari", sef, "GET", `/is-emirleri/${ie}`)).sayaclar;
++  esit("Karantina toplami alt parcalari iki kez saymaz (5+6+4+3)", [Number(say0.karantina), Number(say0.karantinaSayisi)], [18, 4]);
++  const krEtD2 = await istek(op, "GET", `/birimler/${KD2}/etiket`);
++  esit("Bekleyen alt parcanin etiketinde ana kayit", /Bolundugu kayit: KR-/.test(krEtD2.veri.zpl) && /Miktar: 2 m/.test(krEtD2.veri.zpl), true);
++
++  console.log("\n3) Top bitir, numune, kesim");
++  const top = await ok("Topu bitir 300 m", op, "POST", `/is-emirleri/${ie}/top-bitir`, { metraj: 300 });
++  const fgLot = top.lot.no;
++  esit("Lota baglanan karantina (ana kayitlar)", top.karantinaBaglanan, 4);
++  esit("Alt parcalar da lota girdi", (await birim(KD2)).lot_id === top.lot.id, true);
++  const bagSay = await sql("SELECT count(*)::int AS n FROM birim_bagi bb JOIN birim h ON h.id = bb.hedef_id WHERE bb.tip = 'AYRILDI' AND bb.kaynak_id = $1", [top.top.id]);
++  esit("Soy agaci: top -> 4 ana karantina", bagSay[0].n, 4);
++  await ok("Numune 1 m", kalite, "POST", `/lotlar/${fgLot}/numune`, {});
++  const kesim = await ok("Kesim 3 x 99 m (fire 2)", op, "POST", `/lotlar/${fgLot}/kesim`, { parcalar: [99, 99, 99], kesimFiresi: 2, ...olc("METRAJ") });
++  await ok("Son kontrol serbest", kalite, "POST", "/kalite/son-kontrol", { lotNo: fgLot, karar: "SERBEST" });
++  const lotParcaOnce = Number((await ok("Lot", sef, "GET", `/lotlar/${fgLot}`)).lot.parcaSayisi);
++
++  console.log("\n4) KR-A: parcalara ayir (2 m olumlu + 3 m hurda)");
++  await engel("Toplam tutmuyor (2 + 2 != 5)", "TOPLAM_TUTMUYOR", kalite, "POST", `/kalite/karantina/${KA}/bol`, { parcalar: [{ miktar: 2 }, { miktar: 2 }] });
++  await engel("Tek parca", "GECERSIZ_ISTEK", kalite, "POST", `/kalite/karantina/${KA}/bol`, { parcalar: [{ miktar: 5 }] });
++  const bolA = await ok("KR-A bol", kalite, "POST", `/kalite/karantina/${KA}/bol`, {
++    parcalar: [{ miktar: 2, karar: "OLUMLU" }, { miktar: "3", karar: "HURDA", not: "Renk farki belirgin" }],
++  });
++  const [KA1, KA2] = bolA.parcalar.map((x) => x.barkod);
++  const FA = bolA.parcalar[0].yeniBirim?.barkod;
++  esit("Olumlu parca yeni FG numarasi aldi", typeof FA === "string" && FA.startsWith(`${fgLot}-`), true);
++  esit("KR-A-01 olumlu 0 / KR-A-02 hurda 0 / FG 2 m serbest", [await durumMiktar(KA1), await durumMiktar(KA2), await durumMiktar(FA)], [["OLUMLU", 0], ["HURDA", 0], ["SERBEST", 2]]);
++  await engel("Bolunen kayda ikinci karar", "YANLIS_DURUM", kalite, "POST", `/kalite/karantina/${KA}/karar`, { karar: "HURDA", not: "x" });
++  const etA = await sql("SELECT count(*)::int AS n FROM etiket_baskisi e JOIN birim b ON b.id = e.birim_id WHERE b.barkod = $1", [FA]);
++  esit("Yeni etiket karar aninda basilmis sayilmaz", etA[0].n, 0);
++  await engel("Karari verilmis KR'nin karantina etiketi basilir", "ETIKET_GECERSIZ", kalite, "POST", `/birimler/${KA}/etiket`, { neden: "deneme" });
++
++  console.log("\n5) KR-B: olumlu -> geri al -> sartli kabul");
++  const kB = await ok("KR-B olumlu", kalite, "POST", `/kalite/karantina/${KB}/karar`, { karar: "OLUMLU" });
++  const FB1 = kB.yeniBirim.barkod;
++  esit("Cevapta etiket yok (sonra basilir)", kB.etiket, null);
++  await ok("Yeni etiketi bas (ilk baski)", kalite, "POST", `/birimler/${FB1}/ilk-etiket`, {});
++  const gk = await ok("Geri alinabilir mi?", kalite, "GET", `/kalite/karantina/${KB}/geri-alma`);
++  esit("Geri alinabilir; etkilenen FG ve etiketi basildi", [gk.mumkun, gk.etkilenen[0].barkod, gk.etkilenen[0].etiketBasildi], [true, FB1, true]);
++  await engel("Gerekcesiz geri alma", "GECERSIZ_ISTEK", kalite, "POST", `/kalite/karantina/${KB}/geri-al`, {});
++  await engel("Operator geri alir", "YETKI_YOK", op, "POST", `/kalite/karantina/${KB}/geri-al`, { gerekce: "Yanlis karar" });
++  const gB = await ok("KR-B karar geri al", kalite, "POST", `/kalite/karantina/${KB}/geri-al`, { gerekce: "Yanlis parca olculmus" });
++  esit("Geri alma sonucu", [gB.eskiKarar, gB.yeniDurum, gB.iptalEdilen], ["OLUMLU", "KARAR_BEKLIYOR", [FB1]]);
++  esit("KR-B tekrar 6 m karar bekliyor, FG iptal 0", [await durumMiktar(KB), await durumMiktar(FB1)], [["KARAR_BEKLIYOR", 6], ["IPTAL", 0]]);
++  await engel("Iptal FG etiketi yeniden basilir", "ETIKET_GECERSIZ", kalite, "POST", `/birimler/${FB1}/etiket`, { neden: "deneme" });
++  const sv = await ok("Sevkiyat ac", depo, "POST", "/sevkiyat", { musteriId: musteri.id, urunId: urun.id, atananId: kaliteKisi.id });
++  await engel("Iptal FG sevkiyata okutulur", "SERBEST_DEGIL", depo, "POST", `/sevkiyat/${sv.no}/okut`, { barkod: FB1 });
++  await engel("Karari olmayan parcada geri alma", "GERI_ALINAMAZ", kalite, "POST", `/kalite/karantina/${KB}/geri-al`, { gerekce: "deneme" });
++  await ok("KR-B karantina etiketi yeniden basilabilir (karar bekliyor)", kalite, "POST", `/birimler/${KB}/etiket`, { neden: "Karar geri alindi" });
++  const kB2 = await ok("KR-B sartli kabul", kalite, "POST", `/kalite/karantina/${KB}/karar`, { karar: "SARTLI_KABUL", not: "Musteri yazili onayi" });
++  const FB2 = kB2.yeniBirim.barkod;
++  esit("Yeni karar yeni numara alir (iptal numara tekrar kullanilmaz)", FB2 !== FB1 && FB2.startsWith(`${fgLot}-`), true);
++  const etB = await ok("Sartli parca etiketi", kalite, "GET", `/birimler/${FB2}/etiket`);
++  esit("Etikette SARTLI KABUL ve kaynak karantina", etB.zpl.includes(`SARTLI KABUL (${KB})`), true);
++  esit("Lot parca sayisi iptali saymaz (etiket)", Number(etB.veri.lotParcaSayisi), lotParcaOnce + 2);
++
++  console.log("\n6) KR-C: hurda -> geri al -> yeniden isleme -> geri al");
++  await ok("KR-C hurda", kalite, "POST", `/kalite/karantina/${KC}/karar`, { karar: "HURDA", not: "Tel kopuk" });
++  const gC = await ok("KR-C hurda geri al", kalite, "POST", `/kalite/karantina/${KC}/geri-al`, { gerekce: "Tel ek yeri, parca saglam" });
++  esit("KR-C 4 m geri geldi", [gC.yeniDurum, await durumMiktar(KC)], ["KARAR_BEKLIYOR", ["KARAR_BEKLIYOR", 4]]);
++  const hC = await sql("SELECT array_agg(o.miktar::float ORDER BY o.id) AS m FROM olay o JOIN birim b ON b.id = o.birim_id WHERE b.barkod = $1 AND o.tip = 'HURDA'", [KC]);
++  esit("Hurda kaydi silinmedi, eksi kayit eklendi", hC[0].m, [4, -4]);
++  await engel("Geri alinmis hurda tekrar geri alinir", "GERI_ALINAMAZ", kalite, "POST", `/kalite/karantina/${KC}/geri-al`, { gerekce: "deneme" });
++  await ok("KR-C yeniden isleme", kalite, "POST", `/kalite/karantina/${KC}/karar`, { karar: "YENIDEN_ISLEME" });
++  await ok("KR-C yeniden isleme geri al", kalite, "POST", `/kalite/karantina/${KC}/geri-al`, { gerekce: "Isleme gerek yok" });
++  esit("KR-C karar bekliyor 4 m", await durumMiktar(KC), ["KARAR_BEKLIYOR", 4]);
++
++  console.log("\n7) KR-D: alt parcalar ve bolmeyi geri alma");
++  const kD2 = await ok("KR-D-02 olumlu (top artik bitti)", kalite, "POST", `/kalite/karantina/${KD2}/karar`, { karar: "OLUMLU" });
++  const FD = kD2.yeniBirim.barkod;
++  const gD = await engel("Alt parcalarin karari dururken bolme geri alinir", "GERI_ALINAMAZ", kalite, "POST", `/kalite/karantina/${KD}/geri-al`, { gerekce: "deneme" });
++  esit("Engel nedeni alt parcalari sayar", /KR-.*-01 \(HURDA\).*-02 \(OLUMLU\)/.test(gD.hata?.mesaj || ""), true);
++  await ok("KR-D-01 hurda geri al", kalite, "POST", `/kalite/karantina/${KD1}/geri-al`, { gerekce: "Bolme yanlis" });
++  await ok("KR-D-02 olumlu geri al", kalite, "POST", `/kalite/karantina/${KD2}/geri-al`, { gerekce: "Bolme yanlis" });
++  const gDb = await ok("KR-D bolme geri al", kalite, "POST", `/kalite/karantina/${KD}/geri-al`, { gerekce: "Bolme yanlis" });
++  esit("Alt parcalar iptal, KR-D 3 m karar bekliyor", [gDb.iptalEdilen, await durumMiktar(KD), await durumMiktar(KD1), await durumMiktar(KD2), await durumMiktar(FD)], [
++    [KD1, KD2], ["KARAR_BEKLIYOR", 3], ["IPTAL", 0], ["IPTAL", 0], ["IPTAL", 0],
++  ]);
++  await engel("Iptal alt parcanin etiketi basilir", "ETIKET_GECERSIZ", kalite, "POST", `/birimler/${KD2}/ilk-etiket`, {});
++  await ok("KR-D tamami hurda", kalite, "POST", `/kalite/karantina/${KD}/karar`, { karar: "HURDA", not: "Dogrudan hurda" });
++
++  console.log("\n8) Kullanilmis parcanin karari geri alinamaz");
++  await ok("FG (KR-A'dan) sevkiyata okutuldu", depo, "POST", `/sevkiyat/${sv.no}/okut`, { barkod: FA });
++  const gA = await ok("Geri alinabilir mi?", kalite, "GET", `/kalite/karantina/${KA1}/geri-alma`);
++  esit("Sevkiyattaki parca: geri alinamaz, neden sevkiyat no", [gA.mumkun, (gA.neden || "").includes(sv.no)], [false, true]);
++  await engel("Sevkiyattaki parcanin karari geri alinir", "GERI_ALINAMAZ", kalite, "POST", `/kalite/karantina/${KA1}/geri-al`, { gerekce: "deneme" });
++  await ok("Sevkiyattan cikar", depo, "POST", `/sevkiyat/${sv.no}/cikar`, { barkod: FA });
++  esit("Cikarilinca geri alinabilir", (await istek(kalite, "GET", `/kalite/karantina/${KA1}/geri-alma`)).veri.mumkun, true);
++  await ok("Rafa koy", depo, "POST", `/birimler/${FA}/yerlestir`, { yerKodu: "YR-D1-R01" });
++  const gA2 = (await istek(kalite, "GET", `/kalite/karantina/${KA1}/geri-alma`)).veri;
++  esit("Raftaki parca: geri alinabilir, yeri bildirilir", [gA2.mumkun, gA2.etkilenen[0].yer], [true, "DEPO:YR-D1-R01"]);
++  await ok("Kalite blokeler", kalite, "POST", "/kalite/bloke", { barkodlar: [FA], neden: "Inceleme" });
++  esit("Bloke parca: geri alinamaz", (await istek(kalite, "GET", `/kalite/karantina/${KA1}/geri-alma`)).veri.mumkun, false);
++
++  console.log("\n9) Etiket listesi (Uretim Emri) ve F-04 listesi");
++  const cik = await ok("Is emri ciktilari", sef, "GET", `/is-emirleri/${ie}/ciktilar`);
++  const tipSay = (tp) => cik.filter((x) => x.tip === tp).length;
++  // KR: 4 ana + KR-A-01/-02 (KR-D'nin iptal alt parcalari gelmez); FG: FA, FB1 (iptal), FB2, FD (iptal)
++  esit("Ciktilar: 1 top + 6 karantina + 4 yeni parca", [tipSay("FG_LOT"), tipSay("KR"), tipSay("FG")], [1, 6, 4]);
++  esit("Yeni parcalar kaynak karantinayla gelir", cik.filter((x) => x.tip === "FG").map((x) => x.kaynakBarkod).sort(), [KA1, KB, KB, KD2].sort());
++  esit("Iptal parca listede iptal olarak", cik.find((x) => x.barkod === FB1).durum, "IPTAL");
++  let ieSatir = (await ok("Is emri listesi", sef, "GET", "/is-emirleri")).find((x) => x.no === ie);
++  // Basilmamis etiket: FA (KR-A'dan) ve FB2 (sartli). Iptaller ve karari verilmis KR sayilmaz.
++  esit("Bekleyen etiket 2, karantina 18 / 4 kayit", [ieSatir.bekleyenEtiket, Number(ieSatir.karantina), ieSatir.krSayisi], [2, 18, 4]);
++  await ok("FA etiketi basildi", kalite, "POST", `/birimler/${FA}/ilk-etiket`, {});
++  await ok("FB2 etiketi basildi", kalite, "POST", `/birimler/${FB2}/ilk-etiket`, {});
++  ieSatir = (await istek(sef, "GET", "/is-emirleri")).veri.find((x) => x.no === ie);
++  esit("Bekleyen etiket 0", ieSatir.bekleyenEtiket, 0);
++  const f04 = await ok("F-04 listesi", kalite, "GET", "/kalite/karantinalar");
++  const satir = (b) => f04.find((x) => x.barkod === b);
++  esit("KR-A bolundu, alt parcalar listede", [satir(KA).durum, satir(KA).altParcalar, satir(KA1).kaynakBarkod], ["BOLUNDU", `${KA1}, ${KA2}`, KA]);
++  esit("KR-B yeni etiket = sartli parca, basildi", [satir(KB).yeniBarkod, satir(KB).yeniEtiketKopya], [FB2, 1]);
++  esit("KR-C son islem geri alma: karar bos, geri alan dolu", [satir(KC).kararZamani, satir(KC).geriAlanAd, satir(KC).geriAlmaGerekcesi], [null, "Berra Karaman", "Isleme gerek yok"]);
++  const kokToplam = f04.filter((x) => x.tip === "KR" && !x.kaynakBarkod && [KA, KB, KC, KD].includes(x.barkod)).reduce((a, x) => a + Number(x.ilkMiktar), 0);
++  esit("F-04 ana kayit toplami 18", kokToplam, 18);
++
++  console.log("\n10) Lot dengesi, hikaye, KPI, iz zinciri");
++  const L = (await ok("Lot dengesi", sef, "GET", `/lotlar/${fgLot}`)).lot;
++  // Giris 300 + 18 = 318; uygun 297 + 2 + 6 = 305; hurda 2 fire + 3 (A-02) + 3 (D) = 8; bekleyen 4 (C); numune 1
++  esit("Lot: toplam / uygun / hurda / bekleyen / numune", [L.toplam, L.uygun, L.hurdaToplam, L.karantinaBekleyen, L.numune], [318, 305, 8, 4, 1]);
++  esit("Lot: karantina / karantina hurdasi / kesim firesi", [L.karantina, L.karantinaHurda, L.kesimFiresi], [18, 6, 2]);
++  esit("Lot dengesi tutuyor", [L.denge.tutuyor, L.denge.fark], [true, 0]);
++  const oz = await ok("Urun hikayesi", sef, "GET", `/izlenebilirlik/${fgLot}/ozet`);
++  const u = oz.uretimLotlari[0];
++  esit("Hikaye dengesi tutuyor", u.denge.tutuyor, true);
++  const krCumle = u.cumleler.find((c) => c.includes("karantinaya ayrıldı")) || "";
++  esit("Hikaye: KR-A parcalara ayrildi cumlesi", krCumle.includes(`5 m parçalara ayrıldı (${KA1}: 2 m olumlu → ${FA}, ${KA2}: 3 m hurda)`), true);
++  esit("Hikaye: KR-B sartli kabul → yeni numara, KR-C bekliyor, KR-D hurda", [krCumle.includes(`6 m şartlı kabul → ${FB2}`), krCumle.includes("4 m kalite kararı bekliyor"), krCumle.includes("3 m hurda")], [true, true, true]);
++  esit("Hikaye karantina listesi: ana kayit + gecerli alt parcalar", u.karantina.map((x) => x.barkod).sort(), [KA, KA1, KA2, KB, KC, KD].sort());
++  const ozFB1 = await ok("Iptal edilen parcanin hikayesi", sef, "GET", `/izlenebilirlik/${FB1}/ozet`);
++  esit("Iptal parca: simdi + adimlar", [ozFB1.odak.simdi, ozFB1.odak.adimlar.some((a) => a.metin.includes(`${KB} için verilen karar geri alındı`))], ["İptal edildi: karantina kararı geri alındı, etiketi geçersiz", true]);
++  const ozKC = await ok("KR-C hikayesi", sef, "GET", `/izlenebilirlik/${KC}/ozet`);
++  esit("KR-C adimlari: hurda, geri alma, eksi hurda", ["Kalite kararı: hurda", "Hurda kaydı geri alındı: 4 m", "Kalite kararı geri alındı (hurda)", "Kalite kararı geri alındı (yeniden işleme)"].every((m) => ozKC.odak.adimlar.some((a) => a.metin === m)), true);
++  const gecmis = await ok("F-04 kim ne yapti (KR-B)", kalite, "GET", `/gecmis/KARANTINA/${KB}`);
++  esit("Gecmiste geri alma ve iptal edilen FG", [gecmis.some((x) => x.tip === "KARAR_GERI_ALMA"), gecmis.some((x) => x.tip === "IPTAL" && x.barkod === FB1)], [true, true]);
++  const kpi = await ok("KPI", sef, "GET", "/panel/kpi");
++  const G = Object.fromEntries(kpi.gostergeler.map((x) => [x.ad, x]));
++  esit("KPI: karantina 18 m, fire 8 m / uretilen 318 m", [G.karantinaOrani.pay, G.fireOrani.pay, G.fireOrani.payda], [18, 8, 318]);
++
++  console.log("\n11) Ikinci top: metraj karantinasi kararini geri alma");
++  await ok("Yeni topun olcumu (kalite)", kalite, "POST", `/is-emirleri/${ie}/proses-olcum`, olc("PROSES"));
++  const t2 = (await ok("Top 2: 50 m", op, "POST", `/is-emirleri/${ie}/top-bitir`, { metraj: 50 })).lot.no;
++  await ok("Top 2 numune", kalite, "POST", `/lotlar/${t2}/numune`, {});
++  const kotu = olc("METRAJ", (k) => Number(k.ustSinir) + 1);
++  const k1 = await istek(op, "POST", `/lotlar/${t2}/kesim`, { parcalar: [49], ...kotu });
++  esit("Tolerans disi: top karantinada", [k1.durum, (await birim(t2)).durum], [409, "KARANTINA"]);
++  await engel("Karari olmayan topta geri alma", "GERI_ALINAMAZ", kalite, "POST", `/kalite/karantina/${t2}/geri-al`, { gerekce: "deneme" });
++  await ok("Top 2: tekrar olc ve kes", kalite, "POST", `/kalite/karantina/${t2}/karar`, { karar: "OLUMLU" });
++  await ok("Top 2: karari geri al", kalite, "POST", `/kalite/karantina/${t2}/geri-al`, { gerekce: "Olcum aleti arizaliymis" });
++  esit("Top 2 tekrar karantinada, lot karantinada", [(await birim(t2)).durum, (await sql("SELECT durum FROM lot WHERE no = $1", [t2]))[0].durum], ["KARANTINA", "KARANTINA"]);
++  await ok("Top 2 hurda", kalite, "POST", `/kalite/karantina/${t2}/karar`, { karar: "HURDA", not: "Cap tutmuyor" });
++  await ok("Top 2 hurda geri al", kalite, "POST", `/kalite/karantina/${t2}/geri-al`, { gerekce: "Musteri sartli kabul edecek" });
++  esit("Top 2: 49 m geri geldi", await durumMiktar(t2), ["KARANTINA", 49]);
++  await ok("Top 2 sartli kabul", kalite, "POST", `/kalite/karantina/${t2}/karar`, { karar: "SARTLI_KABUL", not: "Musteri onayi" });
++  await ok("Top 2 kesim (sartli: olcum disi kesim durmaz)", op, "POST", `/lotlar/${t2}/kesim`, { parcalar: [49], ...kotu });
++  await engel("Kesilen topun karari geri alinir", "GERI_ALINAMAZ", kalite, "POST", `/kalite/karantina/${t2}/geri-al`, { gerekce: "deneme" });
++  const L2 = (await ok("Top 2 dengesi", sef, "GET", `/lotlar/${t2}`)).lot;
++  esit("Top 2: 50 = numune 1 + kalite bekleyen 49, hurda 0", [L2.toplam, L2.numune, L2.kaliteBekleyen, L2.hurdaToplam, L2.topHurda, L2.denge.tutuyor], [50, 1, 49, 0, 0, true]);
++
++  const dogrula = await ok("Degisiklik izi zinciri", kalite, "GET", "/panel/iz-dogrula");
++  esit("Zincir saglam", dogrula.saglam, true);
++
++  console.log(`\nSonuc: ${gecen} basarili, ${kalan} basarisiz`);
++  await db.end();
++  process.exit(kalan ? 1 : 0);
++}
++
++main().catch((e) => {
++  console.error(e);
++  process.exit(1);
++});
+diff --git a/backend/src/lib/sabitler.js b/backend/src/lib/sabitler.js
+index f896870..cf37975 100644
+--- a/backend/src/lib/sabitler.js
++++ b/backend/src/lib/sabitler.js
+@@ -64,6 +64,7 @@ const OLAY = {
+   URETIM: "URETIM",
+   KARANTINAYA_AYIRMA: "KARANTINAYA_AYIRMA",
+   KARANTINA_KARARI: "KARANTINA_KARARI",
++  KARAR_GERI_ALMA: "KARAR_GERI_ALMA", // karantina karari geri alindi (kayit silinmez, bu olay eklenir)
+   KESIM: "KESIM",
+   SON_KONTROL: "SON_KONTROL",
+   NUMUNE: "NUMUNE",
+diff --git a/backend/src/routes/gecmis.routes.js b/backend/src/routes/gecmis.routes.js
+index a31f338..59ec50b 100644
+--- a/backend/src/routes/gecmis.routes.js
++++ b/backend/src/routes/gecmis.routes.js
+@@ -57,7 +57,9 @@ router.get(
+         // Karantina kaydi: uretimde ayrilan parca (KR) ya da metrajda karantinaya alinan top (FG_LOT)
+         const b = await bir(pool, "SELECT id FROM birim WHERE firma_id = $1 AND barkod = $2 AND tip IN ('KR','FG_LOT')", [F, no]);
+         if (!b) throw hatalar.bulunamadi("Karantina kaydi bulunamadi");
+-        return res.json(await gecmisGetir(F, [], { birimIds: [b.id] }));
++        // Karardan cikan yeni parca (FG) ve parcalara ayrildiysa alt parcalar da (iptalleri dahil) bu kaydin gecmisidir
++        const ilgili = await pool.query("SELECT id FROM birim WHERE kaynak_birim_id = $1 AND tip IN ('FG','KR')", [b.id]);
++        return res.json(await gecmisGetir(F, [], { birimIds: [b.id, ...ilgili.rows.map((x) => x.id)] }));
+       }
+       case "SEVKIYAT": {
+         const s = await bir(pool, "SELECT id FROM sevkiyat WHERE firma_id = $1 AND no = $2", [F, no]);
+diff --git a/backend/src/routes/isemri.routes.js b/backend/src/routes/isemri.routes.js
+index 902cbb3..0d0059a 100644
+--- a/backend/src/routes/isemri.routes.js
++++ b/backend/src/routes/isemri.routes.js
+@@ -110,12 +110,15 @@ router.get(
+          LEFT JOIN kullanici kk ON kk.id = o.karar_veren
+          LEFT JOIN LATERAL (
+            SELECT sum(ilk_miktar) FILTER (WHERE tip = 'FG_LOT') AS uretilen,
+-                  sum(ilk_miktar) FILTER (WHERE tip = 'KR') AS karantina,
++                  sum(ilk_miktar) FILTER (WHERE tip = 'KR' AND kaynak_birim_id IS NULL) AS karantina,
+                   count(*) FILTER (WHERE tip = 'FG_LOT')::int AS top_sayisi,
+-                  count(*) FILTER (WHERE tip = 'KR')::int AS kr_sayisi,
+-                  -- Etiketi henuz basilmamis makara / karantina (el terminalinden gelenler)
+-                  count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM etiket_baskisi e WHERE e.birim_id = birim.id))::int AS bekleyen_etiket
+-             FROM birim WHERE is_emri_id = ie.id AND tip IN ('FG_LOT','KR') AND durum <> 'IPTAL') s ON true
++                  count(*) FILTER (WHERE tip = 'KR' AND kaynak_birim_id IS NULL)::int AS kr_sayisi,
++                  -- Etiketi henuz basilmamis: makara, karar bekleyen karantina parcasi (el terminalinden gelenler)
++                  -- ve karantina kararindan cikan yeni parca (FG)
++                  count(*) FILTER (WHERE (tip = 'FG_LOT' OR (tip = 'KR' AND durum IN ('KARAR_BEKLIYOR','YENIDEN_ISLEME'))
++                                          OR (tip = 'FG' AND EXISTS (SELECT 1 FROM birim k WHERE k.id = birim.kaynak_birim_id AND k.tip = 'KR')))
++                                     AND NOT EXISTS (SELECT 1 FROM etiket_baskisi e WHERE e.birim_id = birim.id))::int AS bekleyen_etiket
++             FROM birim WHERE is_emri_id = ie.id AND tip IN ('FG_LOT','KR','FG') AND durum <> 'IPTAL') s ON true
+         WHERE ie.firma_id = $1 AND ($2::text[] IS NULL OR ie.durum = ANY($2)) AND ($3::text IS NULL OR m.kod = $3)
+         ORDER BY ie.olusturma_zamani DESC
+         LIMIT 500`,
+@@ -125,21 +128,27 @@ router.get(
+   }),
+ );
+ 
+-// GET /api/is-emirleri/:no/ciktilar -> is emrinin makaralari ve karantina parcalari + etiket durumu
+-// (Uretim Emri listesinde satirin altinda acilir; kiosk'ta etiket buradan basilir)
++// GET /api/is-emirleri/:no/ciktilar -> is emrinin makaralari, karantina parcalari ve karantina kararindan cikan
++// yeni parcalar (FG) + etiket durumu. (Uretim Emri listesinde satirin altinda acilir; kiosk'ta etiket buradan basilir)
++// kaynak_barkod: alt parcanin / yeni parcanin geldigi karantina kaydi. Iptal edilen yeni parcalar da gelir
++// (karar geri alindi: etiketi parcadan sokulmeli), iptal edilen alt karantina parcalari gelmez.
+ router.get(
+   "/:no/ciktilar",
+   sar(async (req, res) => {
+     const ie = await isEmriBul(pool, req.ctx.firmaId, req.params.no, { kilit: false });
+     const r = await pool.query(
+       `SELECT b.barkod, b.tip, b.ilk_miktar, b.olcu_birimi, b.durum, b.olusturma_zamani, b.ek->>'hataKodu' AS hata_kodu,
+-              h.aciklama AS hata_aciklama, k.ad_soyad AS kaydeden_ad, et.etiket_kopya, et.etiket_zamani, et.etiket_kisi
++              h.aciklama AS hata_aciklama, k.ad_soyad AS kaydeden_ad, kb.barkod AS kaynak_barkod,
++              (b.ek->>'sartliKabul')::boolean AS sartli_kabul,
++              et.etiket_kopya, et.etiket_zamani, et.etiket_kisi
+          FROM birim b
++         LEFT JOIN birim kb ON kb.id = b.kaynak_birim_id
+          LEFT JOIN kullanici k ON k.id = b.olusturan
+          LEFT JOIN hata_kodu h ON h.firma_id = b.firma_id AND h.kod = b.ek->>'hataKodu'
+          ${etiketDurumuSql("b")}
+-        WHERE b.is_emri_id = $1 AND b.tip IN ('FG_LOT','KR') AND b.durum <> 'IPTAL'
+-        ORDER BY b.olusturma_zamani DESC`,
++        WHERE b.is_emri_id = $1
++          AND ((b.tip IN ('FG_LOT','KR') AND b.durum <> 'IPTAL') OR (b.tip = 'FG' AND kb.tip = 'KR'))
++        ORDER BY b.olusturma_zamani DESC, b.sira`,
+       [ie.id],
+     );
+     res.json(r.rows);
+@@ -162,7 +171,7 @@ router.get(
+       ),
+       pool.query(
+         `SELECT b.id, b.barkod, b.tip, b.ilk_miktar, b.miktar, b.olcu_birimi, b.durum, b.bloke, b.ek, b.olusturma_zamani,
+-                l.no AS lot_no, k.sicil_no AS operator_sicil
++                b.kaynak_birim_id, l.no AS lot_no, k.sicil_no AS operator_sicil
+            FROM birim b LEFT JOIN lot l ON l.id = b.lot_id LEFT JOIN kullanici k ON k.id = b.olusturan
+           WHERE b.is_emri_id = $1 AND b.tip IN ('FG_LOT','KR') ORDER BY b.olusturma_zamani`,
+         [ie.id],
+@@ -193,7 +202,8 @@ router.get(
+       sayaclar: sayac,
+       baglamalar: baglamalar.rows,
+       toplar: birimler.rows.filter((b) => b.tip === "FG_LOT"),
+-      karantinalar: birimler.rows.filter((b) => b.tip === "KR"),
++      // Makine basinda ayrilan ana kayitlar (parcalara bolunenlerin alt parcalari F-04'te)
++      karantinalar: birimler.rows.filter((b) => b.tip === "KR" && !b.kaynak_birim_id),
+       olcumler: olcumler.rows,
+       karakteristikler: karakteristikler.rows,
+       recete: recete.rows,
+diff --git a/backend/src/routes/izlenebilirlik.routes.js b/backend/src/routes/izlenebilirlik.routes.js
+index bced97f..396651a 100644
+--- a/backend/src/routes/izlenebilirlik.routes.js
++++ b/backend/src/routes/izlenebilirlik.routes.js
+@@ -58,6 +58,15 @@ router.get(
+   }),
+ );
+ 
++// Gecersiz etiket basilmasin: iptal edilen parca (karantina karari / bolme geri alindi) ve karari verilmis
++// karantina parcasi (olumlu: yeni FG etiketi gecerli; hurda; parcalara ayrildi: alt parcalarin etiketi gecerli)
++function baskiKontrol(b) {
++  if (b.durum === "IPTAL") throw hatalar.engel(`${b.barkod} iptal edildi; etiketi gecersiz, basilamaz.`, "ETIKET_GECERSIZ");
++  if (b.tip === "KR" && !["KARAR_BEKLIYOR", "YENIDEN_ISLEME"].includes(b.durum)) {
++    throw hatalar.engel(`${b.barkod} icin kalite karari verildi (${b.durum}); karantina etiketi artik basilmaz.`, "ETIKET_GECERSIZ");
++  }
++}
++
+ // POST /api/birimler/:barkod/etiket  { neden }  -> yeniden baski (Kopya 2, 3...)
+ router.post(
+   "/birimler/:barkod/etiket",
+@@ -67,6 +76,7 @@ router.post(
+     if (neden.length < 3) throw hatalar.gecersiz("Yeniden baski nedeni en az 3 karakter olmali");
+     const sonuc = await tx(async (c) => {
+       const b = await birimBul(c, req.ctx.firmaId, req.params.barkod);
++      baskiKontrol(b);
+       const etiket = await etiketBas(c, req.ctx, b.id, neden);
+       await olayYaz(c, req.ctx, { tip: OLAY.ETIKET_BASKISI, birimId: b.id, aciklama: `Kopya ${etiket.kopyaNo} - ${neden}` });
+       return etiket;
+@@ -83,6 +93,7 @@ router.post(
+   sar(async (req, res) => {
+     const sonuc = await tx(async (c) => {
+       const b = await birimBul(c, req.ctx.firmaId, req.params.barkod); // birim satiri kilitlenir: ayni anda iki ilk baski olmaz
++      baskiKontrol(b);
+       const onceki = await c.query("SELECT 1 FROM etiket_baskisi WHERE birim_id = $1 LIMIT 1", [b.id]);
+       if (onceki.rowCount) throw hatalar.engel("Bu etiket daha once basildi. Yeniden basmak icin neden girin.", "ZATEN_BASILDI");
+       const etiket = await etiketBas(c, req.ctx, b.id);
+diff --git a/backend/src/routes/kalite.routes.js b/backend/src/routes/kalite.routes.js
+index 3715cb6..2c4cff6 100644
+--- a/backend/src/routes/kalite.routes.js
++++ b/backend/src/routes/kalite.routes.js
+@@ -6,10 +6,10 @@ const d = require("../lib/dogrula");
+ const { barkodCoz } = require("../lib/barkod");
+ const { ROLLER, BIRIM_DURUM: D, OLAY } = require("../lib/sabitler");
+ const { rol } = require("../middleware/auth");
+-const { altNumara } = require("../services/numara");
+ const { olayYaz, birimDurumu, izYaz } = require("../services/iz");
+-const { etiketBas, etiketDurumuSql } = require("../services/etiket");
+-const { birimBul, birimOlustur, bagla, birimGuncelle, blokeKontrol } = require("../services/birim");
++const { etiketDurumuSql } = require("../services/etiket");
++const { birimBul, birimGuncelle, blokeKontrol } = require("../services/birim");
++const { krKarar, topKarar, krBol, geriAlmaKontrol, kararGeriAl } = require("../services/karantina");
+ const { yuvarla, sifirMi } = require("../lib/miktar");
+ 
+ const router = express.Router();
+@@ -81,10 +81,9 @@ router.get(
+ );
+ 
+ // POST /api/kalite/karantina/:barkod/karar  { karar: OLUMLU|YENIDEN_ISLEME|HURDA|SARTLI_KABUL, not? }
+-// Iki tur karantina vardir:
+-//  - KR: uretim sirasinda ayrilan parca. Olumlu/sartli -> ayni lot altinda yeni FG (serbest); hurda -> miktar sifir.
+-//  - FG_LOT: metraj olcumu tolerans disi cikan top. Olumlu -> tekrar olculup kesilir; sartli -> olcum kesimi
+-//    durdurmaz; hurda -> topun tamami hurda. Bu karar verilmeden top kesilemez, sevk edilemez.
++// KR: uretim sirasinda ayrilan parca. Olumlu/sartli -> ayni lot altinda yeni FG (serbest, etiketi "basilmadi"); hurda -> miktar sifir.
++// FG_LOT: metraj olcumu tolerans disi cikan top. Olumlu -> tekrar olculup kesilir; sartli -> olcum kesimi
++// durdurmaz; hurda -> topun tamami hurda. Kurallar services/karantina.js'de.
+ router.post(
+   "/karantina/:barkod/karar",
+   rol(ROLLER.KALITE),
+@@ -92,54 +91,52 @@ router.post(
+     const karar = d.secim(req.body.karar, "Karar", [D.OLUMLU, D.YENIDEN_ISLEME, D.HURDA, D.SARTLI_KABUL]);
+     const not = d.metin(req.body.not, "Not", { zorunlu: karar === D.SARTLI_KABUL || karar === D.HURDA, max: 1000 });
+     const sonuc = await tx(async (c) => {
+-      const F = req.ctx.firmaId;
+-      const kr = await birimBul(c, F, req.params.barkod, { tipler: ["KR", "FG_LOT"] });
++      const kr = await birimBul(c, req.ctx.firmaId, req.params.barkod, { tipler: ["KR", "FG_LOT"] });
++      if (kr.tip === "FG_LOT") return topKarar(c, req.ctx, kr, karar, not);
++      const r = await krKarar(c, req.ctx, kr, karar, not);
++      return { ...r, etiket: null };
++    });
++    res.json(sonuc);
++  }),
++);
+ 
+-      if (kr.tip === "FG_LOT") {
+-        if (kr.durum !== D.KARANTINA) throw hatalar.engel(`${kr.barkod} karantinada degil (durum: ${kr.durum})`, "YANLIS_DURUM");
+-        if (karar === D.YENIDEN_ISLEME) throw hatalar.engel("Top icin karar: olumlu (tekrar olc), sartli kabul ya da hurda", "GECERSIZ_KARAR");
+-        if (karar === D.HURDA) {
+-          const miktar = yuvarla(kr.miktar);
+-          await olayYaz(c, req.ctx, { tip: OLAY.HURDA, birimId: kr.id, miktar, olcuBirimi: kr.olcu_birimi, aciklama: not, veri: { neden: "TOP_HURDA" } });
+-          await birimGuncelle(c, req.ctx, kr.id, { miktar: 0 });
+-          await birimDurumu(c, req.ctx, kr, D.HURDA, { olayTipi: OLAY.KARANTINA_KARARI, aciklama: not, gerekce: not, veri: { karar } });
+-          await c.query("UPDATE lot SET durum = $1 WHERE id = $2", [D.HURDA, kr.lot_id]);
+-          return { barkod: kr.barkod, karar, hurda: miktar };
+-        }
+-        const ek = { ...kr.ek, karantinaKarari: { karar, not, zaman: new Date().toISOString() } };
+-        if (karar === D.SARTLI_KABUL) ek.sartliKabul = true;
+-        await birimGuncelle(c, req.ctx, kr.id, { ek });
+-        await birimDurumu(c, req.ctx, kr, D.KESIM_BEKLIYOR, { olayTipi: OLAY.KARANTINA_KARARI, aciklama: not || "Tekrar olcum ve kesime gonderildi", gerekce: not, veri: { karar } });
+-        await c.query("UPDATE lot SET durum = $1 WHERE id = $2", [D.KESIM_BEKLIYOR, kr.lot_id]);
+-        return { barkod: kr.barkod, karar, yeniDurum: D.KESIM_BEKLIYOR };
+-      }
++// POST /api/kalite/karantina/:barkod/bol  { parcalar: [{ miktar, karar?, not? }], not? }
++// Karantina parcasini (KR) parcalara ayirip her parcaya ayri karar: "5 m'nin 2 m'si olumlu, 3 m'si hurda".
++// Parcalarin toplami KR'nin miktarina esit olmali. Her parca KR-...-01, -02 alt numarasi alir.
++router.post(
++  "/karantina/:barkod/bol",
++  rol(ROLLER.KALITE),
++  sar(async (req, res) => {
++    const not = d.metin(req.body.not, "Not", { zorunlu: false, max: 1000 });
++    d.dizi(req.body.parcalar, "Parcalar", { min: 2, max: 20 });
++    const sonuc = await tx(async (c) => {
++      const kr = await birimBul(c, req.ctx.firmaId, req.params.barkod, { tipler: ["KR", "FG_LOT"] });
++      return krBol(c, req.ctx, kr, req.body.parcalar, not);
++    });
++    res.json(sonuc);
++  }),
++);
+ 
+-      if (![D.KARAR_BEKLIYOR, D.YENIDEN_ISLEME].includes(kr.durum)) throw hatalar.engel(`${kr.barkod} icin zaten karar verilmis (${kr.durum})`, "YANLIS_DURUM");
+-      if (karar === D.YENIDEN_ISLEME && kr.durum === D.YENIDEN_ISLEME) throw hatalar.engel("Parca zaten yeniden islemede", "YANLIS_DURUM");
+-      blokeKontrol(kr);
++// GET /api/kalite/karantina/:barkod/geri-alma -> karar geri alinabilir mi, neler etkilenir (hicbir sey degistirmez)
++router.get(
++  "/karantina/:barkod/geri-alma",
++  sar(async (req, res) => {
++    const b = await birimBul(pool, req.ctx.firmaId, req.params.barkod, { kilit: false, tipler: ["KR", "FG_LOT"] });
++    res.json(await geriAlmaKontrol(pool, b));
++  }),
++);
+ 
+-      let yeniBirim = null;
+-      let etiket = null;
+-      if (karar === D.OLUMLU || karar === D.SARTLI_KABUL) {
+-        if (!kr.lot_id) throw hatalar.engel("Bu karantina parcasinin topu henuz bitirilmemis. Once kioskta 'Topu Bitir' yapilmali.", "LOT_YOK");
+-        // Parca satilabilir hale gelir: ayni lot altinda yeni FG numarasi, KR ile baglanir (bolum 10.1 kural 5)
+-        const { barkod, sira } = await altNumara(c, F, kr.lot_no);
+-        yeniBirim = await birimOlustur(c, req.ctx, {
+-          barkod, sira, tip: "FG", lotId: kr.lot_id, urunId: kr.urun_id, isEmriId: kr.is_emri_id, makineId: kr.makine_id,
+-          miktar: kr.miktar, olcuBirimi: kr.olcu_birimi, durum: D.SERBEST, yer: "KARANTINA", kaynakBirimId: kr.id,
+-          ek: karar === D.SARTLI_KABUL ? { sartliKabul: true, not } : {},
+-        });
+-        await bagla(c, req.ctx, kr.id, yeniBirim.id, "YENIDEN_ETIKET", kr.miktar);
+-        await olayYaz(c, req.ctx, { tip: OLAY.YENIDEN_ETIKET, birimId: kr.id, karsiBirimId: yeniBirim.id, miktar: kr.miktar, olcuBirimi: kr.olcu_birimi });
+-        etiket = await etiketBas(c, req.ctx, yeniBirim.id);
+-        await birimGuncelle(c, req.ctx, kr.id, { miktar: 0 });
+-      }
+-      if (karar === D.HURDA) {
+-        await olayYaz(c, req.ctx, { tip: OLAY.HURDA, birimId: kr.id, miktar: kr.miktar, olcuBirimi: kr.olcu_birimi, aciklama: not, veri: { neden: "KARANTINA_HURDA" } });
+-        await birimGuncelle(c, req.ctx, kr.id, { miktar: 0 });
+-      }
+-      await birimDurumu(c, req.ctx, kr, karar, { olayTipi: OLAY.KARANTINA_KARARI, aciklama: not, gerekce: not, veri: { yeniBarkod: yeniBirim?.barkod } });
+-      return { barkod: kr.barkod, karar, yeniBirim, etiket };
++// POST /api/kalite/karantina/:barkod/geri-al  { gerekce }
++// Karari geri alir; parca tekrar "karar bekliyor" olur (top: karantina). Kayit silinmez, geri alma ayri olay olarak yazilir.
++router.post(
++  "/karantina/:barkod/geri-al",
++  rol(ROLLER.KALITE),
++  sar(async (req, res) => {
++    const gerekce = d.metin(req.body.gerekce, "Gerekce", { max: 1000 });
++    if (gerekce.length < 3) throw hatalar.gecersiz("Gerekce en az 3 karakter olmali");
++    const sonuc = await tx(async (c) => {
++      const b = await birimBul(c, req.ctx.firmaId, req.params.barkod, { tipler: ["KR", "FG_LOT"] });
++      return kararGeriAl(c, req.ctx, b, gerekce);
+     });
+     res.json(sonuc);
+   }),
+@@ -216,7 +213,7 @@ router.get(
+          LEFT JOIN sevkiyat_satiri ss ON ss.birim_id = x.id
+          LEFT JOIN sevkiyat s ON s.id = ss.sevkiyat_id
+          LEFT JOIN musteri mu ON mu.id = s.musteri_id
+-        WHERE x.lot_id IN (SELECT lot_id FROM toplar) AND x.tip IN ('FG_LOT','FG','KR','NM') AND x.durum <> 'BOLUNDU'
++        WHERE x.lot_id IN (SELECT lot_id FROM toplar) AND x.tip IN ('FG_LOT','FG','KR','NM') AND x.durum NOT IN ('BOLUNDU','IPTAL')
+         ORDER BY l.no, x.sira NULLS FIRST`,
+       [F, makine, baslangic, bitis],
+     );
+@@ -339,15 +336,26 @@ router.post(
+ );
+ 
+ // GET /api/kalite/karantinalar  -> F-04: tum karantina parcalari, kim ayirdi, kim karar verdi
++// Parcalara ayrilan KR'nin alt parcalari (KR-...-01) da listelenir: kaynak_barkod ana kaydi gosterir.
++// yeni_*: olumlu / sartli karardan cikan gecerli FG parcasi ve etiketinin basilip basilmadigi.
++// Son olay karar geri alma ise karar sutunlari bos gelir (parca yeniden karar bekliyor).
+ router.get(
+   "/karantinalar",
+   sar(async (req, res) => {
+     const r = await pool.query(
+-      `SELECT b.barkod, b.tip, b.ilk_miktar, b.miktar, b.olcu_birimi, b.durum, b.ek, b.olusturma_zamani,
++      `SELECT b.barkod, b.tip, b.ilk_miktar, b.miktar, b.olcu_birimi, b.durum, b.ek, b.olusturma_zamani, b.bloke,
+               u.kod AS urun_kod, l.no AS lot_no, ie.no AS is_emri_no, m.kod AS makine_kod,
+               ko.ad_soyad AS kaydeden_ad, ko.sicil_no AS kaydeden_sicil,
+-              kr.zaman AS karar_zamani, kr.aciklama AS karar_notu, kk.ad_soyad AS karar_veren_ad,
+-              kr.veri->>'yeniBarkod' AS yeni_barkod,
++              kb.barkod AS kaynak_barkod,
++              CASE WHEN kr.tip = 'KARANTINA_KARARI' THEN kr.zaman END AS karar_zamani,
++              CASE WHEN kr.tip = 'KARANTINA_KARARI' THEN kr.aciklama END AS karar_notu,
++              CASE WHEN kr.tip = 'KARANTINA_KARARI' THEN kk.ad_soyad END AS karar_veren_ad,
++              CASE WHEN kr.tip = 'KARAR_GERI_ALMA' THEN kr.zaman END AS geri_alma_zamani,
++              CASE WHEN kr.tip = 'KARAR_GERI_ALMA' THEN kr.aciklama END AS geri_alma_gerekcesi,
++              CASE WHEN kr.tip = 'KARAR_GERI_ALMA' THEN kk.ad_soyad END AS geri_alan_ad,
++              yb.barkod AS yeni_barkod, yb.durum AS yeni_durum, COALESCE(yb.etiket_kopya, 0) AS yeni_etiket_kopya,
++              (SELECT string_agg(x.barkod, ', ' ORDER BY x.sira) FROM birim x
++                WHERE x.kaynak_birim_id = b.id AND x.tip = 'KR' AND x.durum <> 'IPTAL') AS alt_parcalar,
+               et.etiket_kopya, et.etiket_zamani, et.etiket_kisi
+          FROM birim b
+          LEFT JOIN urun u ON u.id = b.urun_id
+@@ -355,14 +363,20 @@ router.get(
+          LEFT JOIN is_emri ie ON ie.id = b.is_emri_id
+          LEFT JOIN makine m ON m.id = b.makine_id
+          LEFT JOIN kullanici ko ON ko.id = b.olusturan
++         LEFT JOIN birim kb ON kb.id = b.kaynak_birim_id
+          LEFT JOIN LATERAL (
+-           SELECT o.* FROM olay o WHERE o.birim_id = b.id AND o.tip = 'KARANTINA_KARARI' ORDER BY o.zaman DESC LIMIT 1) kr ON true
++           SELECT o.* FROM olay o WHERE o.birim_id = b.id AND o.tip IN ('KARANTINA_KARARI','KARAR_GERI_ALMA')
++            ORDER BY o.zaman DESC, o.id DESC LIMIT 1) kr ON true
+          LEFT JOIN kullanici kk ON kk.id = kr.kullanici_id
++         LEFT JOIN LATERAL (
++           SELECT y.barkod, y.durum, (SELECT count(*)::int FROM etiket_baskisi e WHERE e.birim_id = y.id) AS etiket_kopya
++             FROM birim y WHERE y.kaynak_birim_id = b.id AND y.tip = 'FG' AND y.durum <> 'IPTAL'
++            ORDER BY y.olusturma_zamani DESC LIMIT 1) yb ON true
+          ${etiketDurumuSql("b")}
+         WHERE b.firma_id = $1
+           AND (b.tip = 'KR' OR (b.tip = 'FG_LOT' AND EXISTS (
+                 SELECT 1 FROM olay x WHERE x.birim_id = b.id AND x.tip = 'KARANTINAYA_AYIRMA')))
+-        ORDER BY b.olusturma_zamani DESC LIMIT 1000`,
++        ORDER BY COALESCE(kb.olusturma_zamani, b.olusturma_zamani) DESC, b.sira NULLS FIRST LIMIT 1000`,
+       [req.ctx.firmaId],
+     );
+     res.json(r.rows);
+diff --git a/backend/src/routes/panel.routes.js b/backend/src/routes/panel.routes.js
+index 1461c9b..258c743 100644
+--- a/backend/src/routes/panel.routes.js
++++ b/backend/src/routes/panel.routes.js
+@@ -20,7 +20,7 @@ router.get(
+          (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim
+            WHERE firma_id = $1 AND tip = 'FG_LOT' AND olusturma_zamani >= date_trunc('day', now() AT TIME ZONE f.saat_dilimi) AT TIME ZONE f.saat_dilimi) AS bugun_uretilen,
+          (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim
+-           WHERE firma_id = $1 AND tip = 'KR' AND olusturma_zamani >= date_trunc('day', now() AT TIME ZONE f.saat_dilimi) AT TIME ZONE f.saat_dilimi) AS bugun_karantina,
++           WHERE firma_id = $1 AND tip = 'KR' AND kaynak_birim_id IS NULL AND olusturma_zamani >= date_trunc('day', now() AT TIME ZONE f.saat_dilimi) AT TIME ZONE f.saat_dilimi) AS bugun_karantina,
+          (SELECT count(*) FROM birim WHERE firma_id = $1 AND tip = 'KR' AND durum IN ('KARAR_BEKLIYOR','YENIDEN_ISLEME')) AS karar_bekleyen,
+          (SELECT count(*) FROM birim WHERE firma_id = $1 AND bloke) AS bloke_birim,
+          (SELECT count(DISTINCT lot_id) FROM birim WHERE firma_id = $1 AND bloke) AS bloke_lot,
+@@ -46,7 +46,7 @@ router.get(
+               mu.kod AS makine_urun_kod, mu.ad AS makine_urun_ad, mc.olcum_uyari_dk AS uyari_dk,
+               ie.no AS is_emri_no, ie.durum AS is_emri_durumu, ie.hedef_miktar, u.kod AS urun_kod,
+               (SELECT COALESCE(sum(ilk_miktar),0) FROM birim WHERE is_emri_id = ie.id AND tip = 'FG_LOT' AND durum <> 'IPTAL') AS uretilen,
+-              (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim WHERE makine_id = m.id AND tip = 'KR'
++              (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim WHERE makine_id = m.id AND tip = 'KR' AND kaynak_birim_id IS NULL
+                  AND olusturma_zamani >= date_trunc('day', now() AT TIME ZONE f.saat_dilimi) AT TIME ZONE f.saat_dilimi) AS bugun_karantina,
+               (SELECT k.sicil_no FROM is_emri_baglama g JOIN kullanici k ON k.id = g.kullanici_id
+                 WHERE g.is_emri_id = ie.id ORDER BY g.baglama_zamani DESC LIMIT 1) AS son_operator,
+@@ -140,7 +140,7 @@ router.get(
+              FROM olcum o WHERE o.firma_id = $1 AND o.asama = 'ILK_PARCA' AND o.deneme_no = 1 AND ${ARALIK("o.zaman")}
+             GROUP BY o.is_emri_id) x`, P),
+       pool.query(
+-        `SELECT COALESCE(sum(ilk_miktar) FILTER (WHERE tip = 'FG_LOT'), 0) AS top, COALESCE(sum(ilk_miktar) FILTER (WHERE tip = 'KR'), 0) AS kr
++        `SELECT COALESCE(sum(ilk_miktar) FILTER (WHERE tip = 'FG_LOT'), 0) AS top, COALESCE(sum(ilk_miktar) FILTER (WHERE tip = 'KR' AND kaynak_birim_id IS NULL), 0) AS kr
+            FROM birim WHERE firma_id = $1 AND tip IN ('FG_LOT','KR') AND durum <> 'IPTAL' AND ${ARALIK("olusturma_zamani")}`, P),
+       pool.query(
+         `SELECT COALESCE(sum(o.miktar), 0) AS hurda FROM olay o JOIN birim b ON b.id = o.birim_id
+@@ -219,7 +219,7 @@ router.get(
+       pool.query(
+         `SELECT ie.no, ie.durum, ie.hedef_miktar, ie.baslangic, u.kod AS urun_kod, u.ad AS urun_ad,
+                 (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim WHERE is_emri_id = ie.id AND tip = 'FG_LOT' AND durum <> 'IPTAL') AS uretilen,
+-                (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim WHERE is_emri_id = ie.id AND tip = 'KR' AND durum <> 'IPTAL') AS karantina
++                (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim WHERE is_emri_id = ie.id AND tip = 'KR' AND kaynak_birim_id IS NULL AND durum <> 'IPTAL') AS karantina
+            FROM is_emri ie JOIN urun u ON u.id = ie.urun_id
+           WHERE ie.makine_id = $1 AND ie.durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR','OLCUM_BEKLIYOR','DURAKLATILDI') ORDER BY ie.baslangic DESC NULLS LAST LIMIT 1`,
+         [m.id]),
+@@ -275,7 +275,7 @@ router.get(
+             g AS (SELECT COALESCE($2::date, (now() AT TIME ZONE (SELECT saat_dilimi FROM f))::date) AS gun)
+        SELECT s.saat,
+               COALESCE(sum(b.ilk_miktar) FILTER (WHERE b.tip = 'FG_LOT'), 0) AS uretim,
+-              COALESCE(sum(b.ilk_miktar) FILTER (WHERE b.tip = 'KR'), 0) AS karantina
++              COALESCE(sum(b.ilk_miktar) FILTER (WHERE b.tip = 'KR' AND b.kaynak_birim_id IS NULL), 0) AS karantina
+          FROM generate_series(0, 23) s(saat)
+          LEFT JOIN birim b ON b.firma_id = $1 AND b.tip IN ('FG_LOT','KR')
+               AND (b.olusturma_zamani AT TIME ZONE (SELECT saat_dilimi FROM f))::date = (SELECT gun FROM g)
+diff --git a/backend/src/services/denge.js b/backend/src/services/denge.js
+index 91a348f..2d2d125 100644
+--- a/backend/src/services/denge.js
++++ b/backend/src/services/denge.js
+@@ -1,6 +1,7 @@
+ // Uretim lotu miktar dengesi (F-03, YP, hammadde bakiye karti ortak kullanir).
+ //
+ // Bir uretim lotu = bir top (FG_LOT) + bu top uretilirken ayrilan karantina parcalari (KR).
++// Karantina girisi ana KR kayitlarindan sayilir; parcalara bolunen KR'nin alt parcalari (KR-...-01) yalnizca dagilimda yer alir.
+ //
+ //   GIRIS   = top metraji + karantinaya ayrilan metre
+ //   DAGILIM = kesilmemis top + sahit numune
+@@ -48,15 +49,15 @@ const LOT_SECIM = `
+              sum(b.miktar) FILTER (WHERE b.durum = 'SEVK_EDILDI') AS sevk_edilen,
+              sum(b.miktar) FILTER (WHERE b.durum = 'KALITE_BEKLIYOR') AS kalite_bekleyen,
+              sum(b.miktar) FILTER (WHERE b.durum = 'KARANTINA') AS fg_karantina,
+-             count(*) FILTER (WHERE b.durum NOT IN ('BOLUNDU','RET','HURDA')) AS parca_sayisi,
+-             count(*) FILTER (WHERE b.bloke AND b.durum NOT IN ('BOLUNDU','RET','HURDA')) AS bloke_parca,
++             count(*) FILTER (WHERE b.durum NOT IN ('BOLUNDU','RET','HURDA','IPTAL')) AS parca_sayisi,
++             count(*) FILTER (WHERE b.bloke AND b.durum NOT IN ('BOLUNDU','RET','HURDA','IPTAL')) AS bloke_parca,
+              -- Depoda duran uygun parcalar: bloke olanlar ayri sayilir (sevk edilemezler)
+              sum(b.miktar) FILTER (WHERE b.bloke AND b.durum IN ('SERBEST','DEPODA','SIPARISE_AYRILDI')) AS bloke_miktar,
+              sum(b.miktar) FILTER (WHERE NOT b.bloke AND b.durum IN ('SERBEST','DEPODA')) AS stokta,
+              sum(b.miktar) FILTER (WHERE NOT b.bloke AND b.durum = 'SIPARISE_AYRILDI') AS sevke_ayrilan
+         FROM birim b WHERE b.lot_id = l.id AND b.tip = 'FG') f ON true
+     LEFT JOIN LATERAL (
+-      SELECT sum(b.ilk_miktar) AS karantina,
++      SELECT sum(b.ilk_miktar) FILTER (WHERE b.kaynak_birim_id IS NULL) AS karantina,
+              sum(b.miktar) FILTER (WHERE b.durum IN ('KARAR_BEKLIYOR','YENIDEN_ISLEME')) AS karantina_bekleyen,
+              sum(b.ilk_miktar) FILTER (WHERE b.durum IN ('OLUMLU','SARTLI_KABUL')) AS karantina_olumlu
+         FROM birim b WHERE b.lot_id = l.id AND b.tip = 'KR') k ON true
+diff --git a/backend/src/services/etiket.js b/backend/src/services/etiket.js
+index 56056b3..0594603 100644
+--- a/backend/src/services/etiket.js
++++ b/backend/src/services/etiket.js
+@@ -100,6 +100,8 @@ function zplUret(b, kopyaNo = 1) {
+           `Lot: ${b.lot_no}   Parca ${b.sira}${b.lot_parca_sayisi ? ` / ${b.lot_parca_sayisi}` : ""}`,
+           `Boy: ${b.ilk_miktar} ${b.olcu_birimi}`,
+           `Tarih: ${tarihSaat(b.olusturma_zamani)}`,
++          // Karantinadan sartli kabulle gelen parca: depo ve sevkiyat etiketten gorsun
++          b.ek?.sartliKabul ? `SARTLI KABUL${b.kaynak_barkod ? ` (${b.kaynak_barkod})` : ""}` : null,
+         ],
+       });
+     case "KR":
+@@ -113,6 +115,8 @@ function zplUret(b, kopyaNo = 1) {
+           `Miktar: ${b.ilk_miktar} ${b.olcu_birimi}`,
+           `Is emri: ${b.is_emri_no || "-"}   Makine: ${b.makine_kod || "-"}`,
+           `${tarihSaat(b.olusturma_zamani)}   Operator: ${b.operator_sicil || "-"}`,
++          // Parcalara ayrilan karantinanin alt parcasi: ana kayit
++          b.kaynak_barkod ? `Bolundugu kayit: ${b.kaynak_barkod}` : null,
+         ],
+       });
+     case "NM":
+@@ -135,7 +139,8 @@ async function etiketVerisi(client, firmaId, birimId) {
+             u.kod AS urun_kod, u.ad AS urun_ad,
+             t.unvan AS tedarikci, mk.kod AS makine_kod, ie.no AS is_emri_no,
+             k.sicil_no AS operator_sicil,
+-            (SELECT count(*) FROM birim x WHERE x.lot_id = b.lot_id AND x.tip = 'FG') AS lot_parca_sayisi,
++            (SELECT count(*) FROM birim x WHERE x.lot_id = b.lot_id AND x.tip = 'FG' AND x.durum <> 'IPTAL') AS lot_parca_sayisi,
++            (SELECT kb.barkod FROM birim kb WHERE kb.id = b.kaynak_birim_id) AS kaynak_barkod,
+             -- Makara (top) etiketinde bu makaranin son uygun olcumu (makaranin baslangici ile kapanisi arasi).
+             -- Ayni olcu (ornek: dis cap) ilk parcada ve proseste ayri karakteristiktir, ada gore en son deger alinir.
+             CASE WHEN b.tip = 'FG_LOT' THEN (
+diff --git a/backend/src/services/hikaye.js b/backend/src/services/hikaye.js
+index 7722845..85deca2 100644
+--- a/backend/src/services/hikaye.js
++++ b/backend/src/services/hikaye.js
+@@ -17,6 +17,9 @@ const tarih = (t) =>
+     : "";
+ const gun = (t) => (t ? new Date(t).toLocaleDateString("tr-TR", { timeZone: "Europe/Istanbul", day: "numeric", month: "long" }) : "");
+ 
++const KARAR_ADI = { OLUMLU: "olumlu", HURDA: "hurda", SARTLI_KABUL: "şartlı kabul", KESIM_BEKLIYOR: "tekrar ölç ve kes", YENIDEN_ISLEME: "yeniden işleme", BOLUNDU: "parçalara ayırma" };
++const KARAR_ADI_TOP = { OLUMLU: "tekrar ölç ve kes", SARTLI_KABUL: "şartlı kabul", HURDA: "hurda" };
++
+ // Bir birimin olaylarindan kisa adimlar uretir (en eskiden en yeniye)
+ function adimlar(olaylar) {
+   const sonuc = [];
+@@ -77,7 +80,18 @@ function adimlar(olaylar) {
+         ana = true;
+         break;
+       case "KARANTINA_KARARI":
+-        metin = `Kalite kararı: ${{ OLUMLU: "olumlu", HURDA: "hurda", SARTLI_KABUL: "şartlı kabul", KESIM_BEKLIYOR: "yeniden işleme", YENIDEN_ISLEME: "yeniden işleme" }[v.yeni] || v.yeni || ""}`;
++        if (v.yeni === "BOLUNDU") {
++          const p = Array.isArray(v.parcalar) ? v.parcalar : [];
++          metin = `Parçalara ayrıldı: ${p.map((x) => `${x.barkod} ${sayi(x.miktar)} ${o.olcu_birimi || "m"}${x.karar ? ` (${KARAR_ADI[x.karar] || x.karar})` : " (karar bekliyor)"}`).join(", ")}`;
++        } else {
++          metin = `Kalite kararı: ${(v.karar && v.yeni === "KESIM_BEKLIYOR" ? KARAR_ADI_TOP[v.karar] : KARAR_ADI[v.yeni]) || v.yeni || ""}`;
++        }
++        ana = true;
++        break;
++      case "KARAR_GERI_ALMA":
++        metin = `Kalite kararı geri alındı (${KARAR_ADI[v.eskiKarar] || KARAR_ADI_TOP[v.eskiKarar] || v.eskiKarar || "?"})${
++          Array.isArray(v.iptalEdilen) && v.iptalEdilen.length ? `: ${v.iptalEdilen.join(", ")} iptal edildi` : ""
++        }`;
+         ana = true;
+         break;
+       case "YERLESTIRME":
+@@ -95,7 +109,9 @@ function adimlar(olaylar) {
+         ana = true;
+         break;
+       case "HURDA":
+-        metin = v.neden === "KESIM_FIRESI" ? `Kesim firesi: ${sayi(o.miktar)} ${o.olcu_birimi || ""}` : `Hurdaya ayrıldı: ${sayi(o.miktar)} ${o.olcu_birimi || ""}`;
++        metin = v.geriAlma
++          ? `Hurda kaydı geri alındı: ${sayi(-Number(o.miktar))} ${o.olcu_birimi || ""}`
++          : v.neden === "KESIM_FIRESI" ? `Kesim firesi: ${sayi(o.miktar)} ${o.olcu_birimi || ""}` : `Hurdaya ayrıldı: ${sayi(o.miktar)} ${o.olcu_birimi || ""}`;
+         ana = true;
+         break;
+       case "BLOKE":
+@@ -114,7 +130,7 @@ function adimlar(olaylar) {
+         }
+         break;
+       case "IPTAL":
+-        metin = "İptal edildi";
++        metin = v.karantina ? `İptal edildi: ${v.karantina} için verilen karar geri alındı, bu etiket geçersiz` : "İptal edildi";
+         ana = true;
+         break;
+       default:
+@@ -133,6 +149,7 @@ function simdi(b, ek = {}) {
+   if (b.durum === "BOLUNDU") return ek.cocuklar?.length ? `Bölündü: ${ek.cocuklar.join(" + ")}` : "Bölündü";
+   if (b.durum === "TUKENDI") return "Tamamı kullanıldı";
+   if (b.durum === "KESILDI") return "Tamamı kesildi";
++  if (b.durum === "IPTAL" && b.tip === "FG" && b.ek?.karantinadan) return "İptal edildi: karantina kararı geri alındı, etiketi geçersiz";
+   if (b.durum === "IPTAL") return "İptal edildi";
+   if (b.bloke) return `Depoda, bloke: sevk edilemez${yer}`;
+   if (b.durum === "SIPARISE_AYRILDI") return `Sevkiyata ayrıldı, henüz gönderilmedi${yer}`;
+@@ -143,6 +160,7 @@ function simdi(b, ek = {}) {
+   if (b.durum === "KARANTINA" && b.tip === "RM") return `Depoda, karantinada: kullanılamaz${yer}`;
+   if (b.durum === "KARANTINA") return "Karantina alanında, kalite kararı bekliyor";
+   if (b.durum === "KARAR_BEKLIYOR") return "Karantinada, kalite kararı bekliyor";
++  if (b.durum === "YENIDEN_ISLEME") return "Karantinada, yeniden işlemede";
+   if (b.durum === "KESIM_BEKLIYOR") return "Kesim bekliyor";
+   if (b.durum === "KONTROL_BEKLIYOR") return "Giriş kontrolü bekliyor";
+   if (b.yer && b.yer.startsWith("HAT:")) return `Makine başında (${b.yer.slice(4)})`;
+@@ -181,7 +199,7 @@ async function yolculuklar(c, F, birimler) {
+     [idler],
+   );
+   const cocuk = await c.query(
+-    "SELECT kaynak_birim_id, barkod, ilk_miktar FROM birim WHERE kaynak_birim_id = ANY($1::uuid[]) ORDER BY sira NULLS LAST, barkod",
++    "SELECT kaynak_birim_id, barkod, ilk_miktar FROM birim WHERE kaynak_birim_id = ANY($1::uuid[]) AND durum <> 'IPTAL' ORDER BY sira NULLS LAST, barkod",
+     [idler],
+   );
+   const sonuc = {};
+@@ -236,9 +254,13 @@ async function uretimLotuOzeti(c, F, topId) {
+       karantinadanGelen: !!(x.ek && x.ek.karantinadan),
+       ...yol[x.id],
+     }));
++  // Karantina kayitlari; parcalara ayrilanlarin alt parcalari "kaynak" ile ana kayda baglanir (iptal edilen alt parcalar gelmez)
+   const karantina = birimler
+-    .filter((x) => x.tip === "KR")
+-    .map((x) => ({ barkod: x.barkod, metre: Number(x.ilk_miktar), durum: x.durum, neden: x.ek?.hataAciklama, hataKodu: x.ek?.hataKodu, ...yol[x.id] }));
++    .filter((x) => x.tip === "KR" && !(x.kaynak_birim_id && x.durum === "IPTAL"))
++    .map((x) => ({
++      barkod: x.barkod, metre: Number(x.ilk_miktar), durum: x.durum, neden: x.ek?.hataAciklama, hataKodu: x.ek?.hataKodu,
++      kaynak: birimler.find((y) => y.id === x.kaynak_birim_id)?.barkod || null, ...yol[x.id],
++    }));
+   const numune = birimler.filter((x) => x.tip === "NM").map((x) => ({ barkod: x.barkod, metre: Number(x.ilk_miktar), yer: x.ek?.arsivYeri }));
+ 
+   // Bu topu ureten is emri: hangi bobinden ne kadar kullanildi, is emrinden baska ne cikti
+@@ -276,7 +298,7 @@ async function uretimLotuOzeti(c, F, topId) {
+     const ciktilar = (
+       await c.query(
+         `SELECT b.barkod, b.tip, b.ilk_miktar, b.durum FROM birim b
+-          WHERE b.is_emri_id = $1 AND (b.tip = 'FG_LOT' OR (b.tip = 'KR')) ORDER BY b.olusturma_zamani`,
++          WHERE b.is_emri_id = $1 AND (b.tip = 'FG_LOT' OR (b.tip = 'KR' AND b.kaynak_birim_id IS NULL)) ORDER BY b.olusturma_zamani`,
+         [ie.id],
+       )
+     ).rows.map((x) => ({ barkod: x.barkod, tip: x.tip, metre: Number(x.ilk_miktar), durum: x.durum }));
+@@ -403,16 +425,21 @@ async function uretimLotuOzeti(c, F, topId) {
+       (bolumler.length > 1 ? ` Kontrol: ${sayi(topToplam)} ${b}${Number(satir.olcum_fazlasi) ? ` (kesimde ${sayi(satir.olcum_fazlasi)} ${b} ölçüm fazlası dahil)` : ""}.` : ""),
+   );
+   if (Number(satir.karantina)) {
+-    const krParcalar = birimler.filter((x) => x.tip === "KR");
+-    const krDurum = krParcalar.map((k) => {
++    const krParcalar = birimler.filter((x) => x.tip === "KR" && !x.kaynak_birim_id);
++    const krAnlat = (k) => {
+       const m = `${sayi(k.ilk_miktar)} ${b}`;
+-      const yeni = birimler.find((x) => x.kaynak_birim_id === k.id);
++      const yeni = birimler.find((x) => x.kaynak_birim_id === k.id && x.tip === "FG" && x.durum !== "IPTAL");
+       if (k.durum === "OLUMLU") return `${m} olumlu → ${yeni ? yeni.barkod : "yeni numara"}`;
+       if (k.durum === "SARTLI_KABUL") return `${m} şartlı kabul → ${yeni ? yeni.barkod : "yeni numara"}`;
+       if (k.durum === "HURDA") return `${m} hurda`;
+       if (k.durum === "YENIDEN_ISLEME") return `${m} yeniden işlemede`;
++      if (k.durum === "BOLUNDU") {
++        const altlar = birimler.filter((x) => x.kaynak_birim_id === k.id && x.tip === "KR" && x.durum !== "IPTAL");
++        return `${m} parçalara ayrıldı (${altlar.map((x) => `${x.barkod}: ${krAnlat(x)}`).join(", ")})`;
++      }
+       return `${m} kalite kararı bekliyor`;
+-    });
++    };
++    const krDurum = krParcalar.map(krAnlat);
+     cumleler.push(
+       `Ayrıca top bitmeden, makine başında ${sayi(satir.karantina)} ${b} karantinaya ayrıldı (topun ${sayi(satir.top_metraji)} ${b}'sine dahil değildir): ${krDurum.join("; ")}.`,
+     );
+@@ -543,7 +570,7 @@ async function ozet(c, F, ham) {
+   const sonuc = { cozum: { tur: r.tur, no: r.no }, odak: null, uretimLotlari: [], hammaddeLotlari: [] };
+   const lotIdleri = { fg: new Set(), rm: new Set() };
+   if (r.tur === "BIRIM") {
+-    const b = await bir(c, "SELECT id, tip, lot_id, barkod, durum, bloke, ilk_miktar, miktar, olcu_birimi, yer, kaynak_birim_id FROM birim WHERE id = $1", [r.birim.id]);
++    const b = await bir(c, "SELECT id, tip, lot_id, barkod, durum, bloke, ilk_miktar, miktar, olcu_birimi, yer, ek, kaynak_birim_id, olusturma_zamani FROM birim WHERE id = $1", [r.birim.id]);
+     const y = (await yolculuklar(c, F, [b]))[b.id];
+     sonuc.odak = { barkod: b.barkod, tip: b.tip, metre: Number(b.ilk_miktar), kalan: Number(b.miktar), birim: b.olcu_birimi, ...y };
+     if (["FG_LOT", "FG", "KR", "NM"].includes(b.tip)) {
+diff --git a/backend/src/services/isemri-islem.js b/backend/src/services/isemri-islem.js
+index b078279..c33cf3e 100644
+--- a/backend/src/services/isemri-islem.js
++++ b/backend/src/services/isemri-islem.js
+@@ -191,9 +191,10 @@ async function bobinBagla(c, ctx, no, barkod) {
+ async function sayaclar(c, ieId) {
+   const r = await bir(
+     c,
++    // Karantina: makine basinda ayrilan ilk kayitlar (parcalara bolunenlerin alt parcalari ikinci kez sayilmaz)
+     `SELECT COALESCE(sum(ilk_miktar) FILTER (WHERE tip = 'FG_LOT'), 0) AS uretilen,
+-            COALESCE(sum(ilk_miktar) FILTER (WHERE tip = 'KR'), 0) AS karantina,
+-            count(*) FILTER (WHERE tip = 'KR') AS karantina_sayisi,
++            COALESCE(sum(ilk_miktar) FILTER (WHERE tip = 'KR' AND kaynak_birim_id IS NULL), 0) AS karantina,
++            count(*) FILTER (WHERE tip = 'KR' AND kaynak_birim_id IS NULL) AS karantina_sayisi,
+             count(*) FILTER (WHERE tip = 'FG_LOT') AS top_sayisi
+        FROM birim WHERE is_emri_id = $1 AND durum <> 'IPTAL'`,
+     [ieId],
+@@ -350,10 +351,12 @@ async function makaraKapat(c, ctx, no, { metraj, agirlik, etiketKaydi = true })
+   for (const r of kullanilan.rows) await bagla(c, ctx, r.birim_id, top.id, "TUKETILDI");
+ 
+   // Bu topun uretimi sirasinda ayrilan karantina parcalari bu lota baglanir
+-  const kr = await c.query("SELECT id FROM birim WHERE is_emri_id = $1 AND tip = 'KR' AND lot_id IS NULL", [ie.id]);
++  // (parcalara bolunmus karantinanin alt parcalari da ayni lota girer; soy agacinda top -> ana karantina kaydi baglanir)
++  const kr = await c.query("SELECT id, kaynak_birim_id FROM birim WHERE is_emri_id = $1 AND tip = 'KR' AND lot_id IS NULL", [ie.id]);
++  const krKok = kr.rows.filter((r) => !r.kaynak_birim_id);
+   for (const r of kr.rows) {
+     await c.query("UPDATE birim SET lot_id = $1 WHERE id = $2", [lot.id, r.id]);
+-    await bagla(c, ctx, top.id, r.id, "AYRILDI");
++    if (!r.kaynak_birim_id) await bagla(c, ctx, top.id, r.id, "AYRILDI");
+   }
+ 
+   await olayYaz(c, ctx, { tip: OLAY.URETIM, birimId: top.id, isEmriId: ie.id, miktar: metraj, olcuBirimi: ie.urun_birimi, veri: { agirlik } });
+@@ -376,7 +379,7 @@ async function makaraKapat(c, ctx, no, { metraj, agirlik, etiketKaydi = true })
+     await durumDegistir(c, ctx, ie, S.OLCUM_BEKLIYOR, `${ie.cikti_adi} degisti (${lotNo}); yeni ${ie.cikti_adi} olcumu bekleniyor`);
+     durum = S.OLCUM_BEKLIYOR;
+   }
+-  return { lot, top, etiket, uyari, karantinaBaglanan: kr.rows.length, sayaclar: await sayaclar(c, ie.id), durum, olcumBekleniyor: durum === S.OLCUM_BEKLIYOR };
++  return { lot, top, etiket, uyari, karantinaBaglanan: krKok.length, sayaclar: await sayaclar(c, ie.id), durum, olcumBekleniyor: durum === S.OLCUM_BEKLIYOR };
+ }
+ 
+ // Isi bitirme (bolum 8.2): bagli bobinler kalan miktarla depoya iade edilir, miktar dengesi hesaplanir
+diff --git a/backend/src/services/izlenebilirlik.js b/backend/src/services/izlenebilirlik.js
+index 19fd205..8314d2c 100644
+--- a/backend/src/services/izlenebilirlik.js
++++ b/backend/src/services/izlenebilirlik.js
+@@ -30,6 +30,7 @@ const BIRIM_JOIN = `
+ 
+ // Soy agaci renkleri (sunum sayfa 8): yesil uygun, turuncu kontrol gerekli, kirmizi sorun
+ function renk(b) {
++  if (b.durum === "IPTAL") return "gri"; // iptal edilen numara (ornek: karantina karari geri alindi)
+   if (["RET", "HURDA", "KARANTINA"].includes(b.durum)) return "kirmizi";
+   if (b.bloke) return "turuncu";
+   if (["KONTROL_BEKLIYOR", "KALITE_BEKLIYOR", "KARAR_BEKLIYOR", "YENIDEN_ISLEME", "SARTLI_KABUL", "TAMAMLANDI_FARK"].includes(b.durum)) return "turuncu";
+@@ -311,7 +312,8 @@ async function hammaddeBakiye(c, F, lotNo) {
+          FROM birim b
+          LEFT JOIN LATERAL (SELECT * FROM olay WHERE birim_id = b.id AND tip = 'KARANTINA_KARARI' ORDER BY zaman DESC LIMIT 1) o ON true
+          LEFT JOIN kullanici k ON k.id = o.kullanici_id
+-        WHERE b.lot_id = (SELECT lot_id FROM birim WHERE id = $1) AND b.tip = 'KR' ORDER BY b.olusturma_zamani`,
++        WHERE b.lot_id = (SELECT lot_id FROM birim WHERE id = $1) AND b.tip = 'KR' AND b.durum NOT IN ('BOLUNDU','IPTAL')
++        ORDER BY b.olusturma_zamani, b.sira NULLS FIRST`,
+       [t.id],
+     );
+     kr.rows.forEach((x) => kararlar.push({ ...x, fgLotNo: t.barkod }));
+diff --git a/backend/src/services/karantina.js b/backend/src/services/karantina.js
+new file mode 100644
+index 0000000..49255c7
+--- /dev/null
++++ b/backend/src/services/karantina.js
+@@ -0,0 +1,295 @@
++// Karantina kararlari (F-04): karar verme, parcalara ayirarak karar, karari geri alma.
++//
++// Iki tur karantina vardir:
++//  - KR: uretim sirasinda makine basinda ayrilan parca.
++//      Olumlu / sartli kabul -> ayni lot altinda yeni FG numarasi (serbest); hurda -> miktar sifir, hurdaya yazilir.
++//      Parcalara ayirma: KR "BOLUNDU" olur, her parca alt numara alir (KR-2611-0007-01, -02...) ve kendi kararini alir.
++//  - FG_LOT: metraj olcumu tolerans disi cikan top. Olumlu -> tekrar olc ve kes; sartli -> kesim durmaz; hurda.
++//
++// Geri alma: hicbir kayit silinmez. Karar geri alininca:
++//  - Hurda: hurda olayinin yanina ayni miktarda EKSI hurda olayi yazilir (fire hesaplari kendiliginden duzelir).
++//  - Olumlu / sartli: yeni FG numarasi IPTAL olur (numara bir daha kullanilmaz), metre KR'ye geri doner.
++//    Yalnizca yeni parca henuz kullanilmadiysa (serbest / depoda, bolunmemis, sevkiyata okutulmamis, bloke degil).
++//  - Bolme: alt parcalarin hicbirine karar verilmediyse alt numaralar IPTAL olur, metre ana KR'ye doner.
++//  - Top (FG_LOT): kesilmediyse tekrar karantinaya doner.
++// Ilk karantina etiketi (KR) her durumda gecerli kalir; yeni etiketler "basilmadi" olarak gelir, ekrandan basilir.
++const { bir } = require("../config/db");
++const { hatalar } = require("../lib/hata");
++const { BIRIM_DURUM: D, OLAY } = require("../lib/sabitler");
++const { altNumara } = require("./numara");
++const { olayYaz, birimDurumu } = require("./iz");
++const { birimOlustur, bagla, birimGuncelle, blokeKontrol } = require("./birim");
++const { yuvarla, esit, topla } = require("../lib/miktar");
++
++const BEKLEYEN = [D.KARAR_BEKLIYOR, D.YENIDEN_ISLEME];
++const KR_KARARLARI = [D.OLUMLU, D.YENIDEN_ISLEME, D.HURDA, D.SARTLI_KABUL];
++const NOT_ZORUNLU = [D.SARTLI_KABUL, D.HURDA];
++
++async function lotNo(c, lotId) {
++  if (!lotId) return null;
++  const l = await bir(c, "SELECT no FROM lot WHERE id = $1", [lotId]);
++  return l ? l.no : null;
++}
++
++// Bir birimin net hurda miktari (hurda olaylari + geri alma eksileri)
++async function netHurda(c, birimId, neden) {
++  const r = await bir(
++    c,
++    `SELECT COALESCE(sum(miktar), 0) AS m FROM olay WHERE birim_id = $1 AND tip = 'HURDA' AND ($2::text IS NULL OR veri->>'neden' = $2)`,
++    [birimId, neden || null],
++  );
++  return yuvarla(r.m);
++}
++
++// Karantina parcasina (KR) karar. kr: birimBul satiri (FOR UPDATE ile kilitli)
++async function krKarar(c, ctx, kr, karar, not) {
++  if (!BEKLEYEN.includes(kr.durum)) throw hatalar.engel(`${kr.barkod} icin zaten karar verilmis (${kr.durum})`, "YANLIS_DURUM");
++  if (karar === D.YENIDEN_ISLEME && kr.durum === D.YENIDEN_ISLEME) throw hatalar.engel("Parca zaten yeniden islemede", "YANLIS_DURUM");
++  if (NOT_ZORUNLU.includes(karar) && !not) throw hatalar.gecersiz("Sartli kabul ve hurda icin gerekce zorunlu");
++  blokeKontrol(kr);
++
++  let yeniBirim = null;
++  if (karar === D.OLUMLU || karar === D.SARTLI_KABUL) {
++    if (!kr.lot_id) throw hatalar.engel("Bu karantina parcasinin topu henuz bitirilmemis. Olumlu / sartli kabul top bitince verilebilir.", "LOT_YOK");
++    // Parca kullanilabilir hale gelir: ayni lot altinda yeni FG numarasi, KR ile baglanir.
++    // Etiket burada basilmis sayilmaz: ekrandan (F-04 ya da Uretim Emri) basilinca kaydedilir.
++    const { barkod, sira } = await altNumara(c, ctx.firmaId, kr.lot_no || (await lotNo(c, kr.lot_id)));
++    yeniBirim = await birimOlustur(c, ctx, {
++      barkod, sira, tip: "FG", lotId: kr.lot_id, urunId: kr.urun_id, isEmriId: kr.is_emri_id, makineId: kr.makine_id,
++      miktar: kr.miktar, olcuBirimi: kr.olcu_birimi, durum: D.SERBEST, yer: "KARANTINA", kaynakBirimId: kr.id,
++      ek: karar === D.SARTLI_KABUL ? { sartliKabul: true, not, karantinadan: kr.barkod } : { karantinadan: kr.barkod },
++    });
++    await bagla(c, ctx, kr.id, yeniBirim.id, "YENIDEN_ETIKET", kr.miktar);
++    await olayYaz(c, ctx, { tip: OLAY.YENIDEN_ETIKET, birimId: kr.id, karsiBirimId: yeniBirim.id, miktar: kr.miktar, olcuBirimi: kr.olcu_birimi });
++    await birimGuncelle(c, ctx, kr.id, { miktar: 0 });
++  }
++  if (karar === D.HURDA) {
++    await olayYaz(c, ctx, { tip: OLAY.HURDA, birimId: kr.id, miktar: kr.miktar, olcuBirimi: kr.olcu_birimi, aciklama: not, veri: { neden: "KARANTINA_HURDA" } });
++    await birimGuncelle(c, ctx, kr.id, { miktar: 0 });
++  }
++  await birimDurumu(c, ctx, kr, karar, { olayTipi: OLAY.KARANTINA_KARARI, aciklama: not, gerekce: not, veri: { yeniBarkod: yeniBirim?.barkod, miktar: kr.miktar } });
++  return { barkod: kr.barkod, karar, miktar: yuvarla(kr.miktar), yeniBirim };
++}
++
++// Metraj karantinasindaki topa (FG_LOT) karar
++async function topKarar(c, ctx, top, karar, not) {
++  if (top.durum !== D.KARANTINA) throw hatalar.engel(`${top.barkod} karantinada degil (durum: ${top.durum})`, "YANLIS_DURUM");
++  if (karar === D.YENIDEN_ISLEME) throw hatalar.engel("Top icin karar: olumlu (tekrar olc), sartli kabul ya da hurda", "GECERSIZ_KARAR");
++  if (NOT_ZORUNLU.includes(karar) && !not) throw hatalar.gecersiz("Sartli kabul ve hurda icin gerekce zorunlu");
++  if (karar === D.HURDA) {
++    const miktar = yuvarla(top.miktar);
++    await olayYaz(c, ctx, { tip: OLAY.HURDA, birimId: top.id, miktar, olcuBirimi: top.olcu_birimi, aciklama: not, veri: { neden: "TOP_HURDA" } });
++    await birimGuncelle(c, ctx, top.id, { miktar: 0 });
++    await birimDurumu(c, ctx, top, D.HURDA, { olayTipi: OLAY.KARANTINA_KARARI, aciklama: not, gerekce: not, veri: { karar } });
++    await c.query("UPDATE lot SET durum = $1 WHERE id = $2", [D.HURDA, top.lot_id]);
++    return { barkod: top.barkod, karar, hurda: miktar };
++  }
++  const ek = { ...top.ek, karantinaKarari: { karar, not, zaman: new Date().toISOString() } };
++  if (karar === D.SARTLI_KABUL) ek.sartliKabul = true;
++  await birimGuncelle(c, ctx, top.id, { ek });
++  await birimDurumu(c, ctx, top, D.KESIM_BEKLIYOR, { olayTipi: OLAY.KARANTINA_KARARI, aciklama: not || "Tekrar olcum ve kesime gonderildi", gerekce: not, veri: { karar } });
++  await c.query("UPDATE lot SET durum = $1 WHERE id = $2", [D.KESIM_BEKLIYOR, top.lot_id]);
++  return { barkod: top.barkod, karar, yeniDurum: D.KESIM_BEKLIYOR };
++}
++
++// Parcalara ayirarak karar: parcalar = [{ miktar, karar?, not? }], toplam = KR'nin miktari.
++// Karari bos birakilan parca karantinada kalir (yeni KR alt numarasiyla, etiketi basilir).
++async function krBol(c, ctx, kr, parcalar, ortakNot) {
++  if (kr.tip !== "KR") throw hatalar.engel("Yalnizca makine basinda ayrilan karantina parcasi bolunebilir", "YANLIS_BIRIM");
++  if (!BEKLEYEN.includes(kr.durum)) throw hatalar.engel(`${kr.barkod} icin zaten karar verilmis (${kr.durum})`, "YANLIS_DURUM");
++  blokeKontrol(kr);
++  if (!Array.isArray(parcalar) || parcalar.length < 2) throw hatalar.gecersiz("Bolmek icin en az 2 parca girin");
++  if (parcalar.length > 20) throw hatalar.gecersiz("En fazla 20 parcaya bolunebilir");
++  const liste = parcalar.map((p, i) => {
++    const miktar = yuvarla(Number(String(p?.miktar ?? "").replace(",", ".")));
++    if (!(miktar > 0)) throw hatalar.gecersiz(`${i + 1}. parcanin miktari sifirdan buyuk olmali`);
++    const karar = p?.karar ? String(p.karar) : null;
++    if (karar && !KR_KARARLARI.includes(karar)) throw hatalar.gecersiz(`${i + 1}. parcanin karari gecersiz`);
++    const not = (p?.not && String(p.not).trim()) || ortakNot || null;
++    if (karar && NOT_ZORUNLU.includes(karar) && !not) throw hatalar.gecersiz(`${i + 1}. parca: sartli kabul ve hurda icin gerekce zorunlu`);
++    if (not && not.length > 1000) throw hatalar.gecersiz("Gerekce en fazla 1000 karakter olabilir");
++    return { miktar, karar, not };
++  });
++  const toplam = topla(liste.map((p) => p.miktar));
++  if (!esit(toplam, kr.miktar)) {
++    throw hatalar.engel(`Parcalarin toplami (${toplam} ${kr.olcu_birimi}) karantina miktarina (${yuvarla(kr.miktar)} ${kr.olcu_birimi}) esit olmali`, "TOPLAM_TUTMUYOR");
++  }
++  if (!kr.lot_id && liste.some((p) => p.karar === D.OLUMLU || p.karar === D.SARTLI_KABUL)) {
++    throw hatalar.engel("Bu karantina parcasinin topu henuz bitirilmemis. Olumlu / sartli kabul top bitince verilebilir.", "LOT_YOK");
++  }
++
++  const oncekiDurum = kr.durum;
++  const lot = kr.lot_no || (await lotNo(c, kr.lot_id));
++  await birimGuncelle(c, ctx, kr.id, { miktar: 0, ek: { ...kr.ek, bolmeOncesiDurum: oncekiDurum } });
++  const cocuklar = [];
++  for (const p of liste) {
++    const { barkod, sira } = await altNumara(c, ctx.firmaId, kr.barkod);
++    const alt = await birimOlustur(c, ctx, {
++      barkod, sira, tip: "KR", lotId: kr.lot_id, urunId: kr.urun_id, isEmriId: kr.is_emri_id, makineId: kr.makine_id,
++      miktar: p.miktar, olcuBirimi: kr.olcu_birimi, durum: D.KARAR_BEKLIYOR, yer: "KARANTINA", kaynakBirimId: kr.id,
++      ek: { hataKodu: kr.ek?.hataKodu, hataAciklama: kr.ek?.hataAciklama, not: kr.ek?.not || null, kaynak: kr.barkod },
++    });
++    await bagla(c, ctx, kr.id, alt.id, "BOLUNDU", p.miktar);
++    await olayYaz(c, ctx, { tip: OLAY.BOLME, birimId: kr.id, karsiBirimId: alt.id, miktar: p.miktar, olcuBirimi: kr.olcu_birimi });
++    cocuklar.push({ birim: { ...alt, lot_no: lot }, ...p });
++  }
++  await birimDurumu(c, ctx, kr, D.BOLUNDU, {
++    olayTipi: OLAY.KARANTINA_KARARI,
++    aciklama: ortakNot || `${liste.length} parçaya ayrıldı`,
++    gerekce: ortakNot,
++    veri: { parcalar: cocuklar.map((x) => ({ barkod: x.birim.barkod, miktar: x.miktar, karar: x.karar })) },
++  });
++
++  const sonuc = [];
++  for (const x of cocuklar) {
++    if (!x.karar) {
++      sonuc.push({ barkod: x.birim.barkod, miktar: x.miktar, karar: null, yeniBirim: null });
++      continue;
++    }
++    const r = await krKarar(c, ctx, x.birim, x.karar, x.not);
++    sonuc.push({ barkod: x.birim.barkod, miktar: x.miktar, karar: x.karar, yeniBirim: r.yeniBirim });
++  }
++  return { barkod: kr.barkod, karar: D.BOLUNDU, parcalar: sonuc };
++}
++
++// Geri alma yapilabilir mi? Hicbir sey degistirmez. { mumkun, neden?, eskiKarar, etkilenen: [...], yer? }
++// neden: kullaniciya gosterilecek kisa aciklama (ASCII; ekran Turkcelestirir)
++async function geriAlmaKontrol(c, b) {
++  const sonuc = (mumkun, ek = {}) => ({ mumkun, barkod: b.barkod, tip: b.tip, eskiKarar: b.durum, etkilenen: [], ...ek });
++  if (b.tip === "KR") {
++    if (b.durum === D.KARAR_BEKLIYOR) return sonuc(false, { neden: "Bu parcada geri alinacak bir karar yok." });
++    if (b.durum === D.IPTAL) return sonuc(false, { neden: "Bu alt parca iptal edilmis (bolme geri alinmis)." });
++    if (b.bloke) return sonuc(false, { neden: `${b.barkod} bloke. Once kalite blokeyi kaldirmali.` });
++    if (b.durum === D.YENIDEN_ISLEME) return sonuc(true);
++    if (b.durum === D.HURDA) {
++      const net = await netHurda(c, b.id);
++      if (!(net > 0)) return sonuc(false, { neden: "Hurda kaydi zaten geri alinmis." });
++      return sonuc(true, { miktar: net });
++    }
++    if (b.durum === D.OLUMLU || b.durum === D.SARTLI_KABUL) {
++      const fg = await bir(
++        c,
++        `SELECT b.*, (SELECT count(*)::int FROM birim x WHERE x.kaynak_birim_id = b.id) AS cocuk,
++                (SELECT count(*)::int FROM etiket_baskisi e WHERE e.birim_id = b.id) AS etiket_kopya,
++                (SELECT s.no FROM sevkiyat_satiri ss JOIN sevkiyat s ON s.id = ss.sevkiyat_id
++                  WHERE ss.birim_id = b.id AND s.durum <> 'IPTAL' ORDER BY ss.zaman DESC LIMIT 1) AS sevkiyat_no
++           FROM birim b WHERE b.kaynak_birim_id = $1 AND b.tip = 'FG' AND b.durum <> 'IPTAL'
++          ORDER BY b.olusturma_zamani DESC LIMIT 1`,
++        [b.id],
++      );
++      if (!fg) return sonuc(false, { neden: "Bu karardan cikan yeni parca bulunamadi." });
++      const bilgi = { yeniBarkod: fg.barkod, yeniDurum: fg.durum, miktar: yuvarla(fg.ilk_miktar) };
++      if (fg.durum === D.SEVK_EDILDI) return sonuc(false, { ...bilgi, neden: `${fg.barkod} musteriye gonderildi (${fg.sevkiyat_no || "sevkiyat"}). Karar geri alinamaz; musteri iadesi / geri cagirma kullanin.` });
++      if (fg.durum === D.SIPARISE_AYRILDI || fg.sevkiyat_no) return sonuc(false, { ...bilgi, neden: `${fg.barkod} sevkiyata okutulmus (${fg.sevkiyat_no || "-"}). Once sevkiyattan cikarin.` });
++      if (fg.cocuk > 0 || fg.durum === D.BOLUNDU) return sonuc(false, { ...bilgi, neden: `${fg.barkod} yeniden kesilmis / bolunmus. Karar geri alinamaz.` });
++      if (fg.bloke) return sonuc(false, { ...bilgi, neden: `${fg.barkod} bloke. Once kalite blokeyi kaldirmali.` });
++      if ([D.KARANTINA, D.RET, D.HURDA].includes(fg.durum)) return sonuc(false, { ...bilgi, neden: `${fg.barkod} son kontrolde karantinaya alinmis ya da reddedilmis. Karari F-04 altindaki mamul parcalar bolumunden verilir.` });
++      if (![D.SERBEST, D.DEPODA].includes(fg.durum)) return sonuc(false, { ...bilgi, neden: `${fg.barkod} su an geri alinamaz (durum: ${fg.durum}).` });
++      if (!esit(fg.miktar, fg.ilk_miktar)) return sonuc(false, { ...bilgi, neden: `${fg.barkod} parcasindan kullanim olmus. Karar geri alinamaz.` });
++      return sonuc(true, {
++        ...bilgi,
++        yer: fg.yer,
++        etkilenen: [{ barkod: fg.barkod, tip: "FG", miktar: yuvarla(fg.ilk_miktar), etiketBasildi: fg.etiket_kopya > 0, yer: fg.yer }],
++      });
++    }
++    if (b.durum === D.BOLUNDU) {
++      const r = await c.query(
++        `SELECT b.barkod, b.durum, b.bloke, b.ilk_miktar, b.miktar,
++                (SELECT count(*)::int FROM etiket_baskisi e WHERE e.birim_id = b.id) AS etiket_kopya
++           FROM birim b WHERE b.kaynak_birim_id = $1 AND b.tip = 'KR' AND b.durum <> 'IPTAL' ORDER BY b.sira`,
++        [b.id],
++      );
++      const kararli = r.rows.filter((x) => x.durum !== D.KARAR_BEKLIYOR);
++      if (kararli.length) {
++        return sonuc(false, {
++          neden: `Once alt parcalarin kararlarini geri alin: ${kararli.map((x) => `${x.barkod} (${x.durum})`).join(", ")}.`,
++          altParcalar: r.rows.map((x) => ({ barkod: x.barkod, durum: x.durum })),
++        });
++      }
++      if (r.rows.some((x) => x.bloke)) return sonuc(false, { neden: "Alt parcalardan biri bloke. Once kalite blokeyi kaldirmali." });
++      return sonuc(true, {
++        miktar: topla(r.rows.map((x) => x.miktar)),
++        etkilenen: r.rows.map((x) => ({ barkod: x.barkod, tip: "KR", miktar: yuvarla(x.ilk_miktar), etiketBasildi: x.etiket_kopya > 0 })),
++      });
++    }
++    return sonuc(false, { neden: `Bu durumda geri alma yapilamaz (${b.durum}).` });
++  }
++  if (b.tip === "FG_LOT") {
++    if (b.durum === D.KARANTINA) return sonuc(false, { neden: "Bu topta geri alinacak bir karar yok." });
++    if (b.bloke) return sonuc(false, { neden: `${b.barkod} bloke. Once kalite blokeyi kaldirmali.` });
++    if (b.durum === D.KESIM_BEKLIYOR && b.ek?.karantinaKarari) return sonuc(true, { eskiKarar: b.ek.karantinaKarari.karar });
++    if (b.durum === D.HURDA) {
++      const net = await netHurda(c, b.id, "TOP_HURDA");
++      if (!(net > 0)) return sonuc(false, { neden: "Hurda kaydi zaten geri alinmis." });
++      return sonuc(true, { miktar: net });
++    }
++    if (b.durum === D.KESILDI) return sonuc(false, { neden: "Top kesildi. Karar geri alinamaz; parcalar icin son kontrolu kullanin." });
++    return sonuc(false, { neden: `Bu durumda geri alma yapilamaz (${b.durum}).` });
++  }
++  return sonuc(false, { neden: "Bu kayit karantina kaydi degil." });
++}
++
++// Karari geri alir. b: birimBul satiri (kilitli). Sonuc: parca tekrar "karar bekliyor" (top: karantina) olur.
++async function kararGeriAl(c, ctx, b, gerekce) {
++  const k = await geriAlmaKontrol(c, b);
++  // Parca karantina alanina doner (karantina alaninda bir yere konmussa o yer kalir)
++  const karantinaYeri = String(b.yer || "").startsWith("KARANTINA") ? b.yer : "KARANTINA";
++  if (!k.mumkun) throw hatalar.engel(k.neden, "GERI_ALINAMAZ", k);
++  const iptalEdilen = [];
++  const veri = { eskiKarar: k.eskiKarar };
++
++  if (b.tip === "KR") {
++    if (b.durum === D.HURDA) {
++      await olayYaz(c, ctx, {
++        tip: OLAY.HURDA, birimId: b.id, miktar: -k.miktar, olcuBirimi: b.olcu_birimi,
++        aciklama: `Hurda kararı geri alındı: ${gerekce}`, veri: { neden: "KARANTINA_HURDA", geriAlma: true },
++      });
++      await birimGuncelle(c, ctx, b.id, { miktar: k.miktar, yer: karantinaYeri });
++    } else if (b.durum === D.OLUMLU || b.durum === D.SARTLI_KABUL) {
++      const fg = await bir(c, "SELECT * FROM birim WHERE barkod = $1 AND firma_id = $2 FOR UPDATE", [k.yeniBarkod, ctx.firmaId]);
++      await birimGuncelle(c, ctx, fg.id, { miktar: 0, yer: null });
++      await birimDurumu(c, ctx, fg, D.IPTAL, {
++        olayTipi: OLAY.IPTAL, aciklama: `Karantina kararı geri alındı (${b.barkod}): ${gerekce}`, gerekce, veri: { karantina: b.barkod },
++      });
++      await birimGuncelle(c, ctx, b.id, { miktar: yuvarla(fg.ilk_miktar), yer: karantinaYeri });
++      iptalEdilen.push(fg.barkod);
++    } else if (b.durum === D.BOLUNDU) {
++      const r = await c.query("SELECT * FROM birim WHERE kaynak_birim_id = $1 AND tip = 'KR' AND durum <> 'IPTAL' ORDER BY sira FOR UPDATE", [b.id]);
++      let geri = 0;
++      for (const x of r.rows) {
++        geri += Number(x.miktar);
++        await birimGuncelle(c, ctx, x.id, { miktar: 0 });
++        await birimDurumu(c, ctx, x, D.IPTAL, { olayTipi: OLAY.IPTAL, aciklama: `Bölme geri alındı (${b.barkod}): ${gerekce}`, gerekce, veri: { karantina: b.barkod } });
++        iptalEdilen.push(x.barkod);
++      }
++      const ek = { ...b.ek };
++      const onceki = ek.bolmeOncesiDurum;
++      delete ek.bolmeOncesiDurum;
++      await birimGuncelle(c, ctx, b.id, { miktar: yuvarla(geri), ek });
++      const yeni = onceki === D.YENIDEN_ISLEME ? D.YENIDEN_ISLEME : D.KARAR_BEKLIYOR;
++      await birimDurumu(c, ctx, b, yeni, { olayTipi: OLAY.KARAR_GERI_ALMA, aciklama: gerekce, gerekce, veri: { ...veri, iptalEdilen } });
++      return { barkod: b.barkod, eskiKarar: k.eskiKarar, yeniDurum: yeni, iptalEdilen, kontrol: k };
++    }
++    await birimDurumu(c, ctx, b, D.KARAR_BEKLIYOR, { olayTipi: OLAY.KARAR_GERI_ALMA, aciklama: gerekce, gerekce, veri: { ...veri, iptalEdilen } });
++    return { barkod: b.barkod, eskiKarar: k.eskiKarar, yeniDurum: D.KARAR_BEKLIYOR, iptalEdilen, kontrol: k };
++  }
++
++  // FG_LOT (metraj karantinasindaki top)
++  if (b.durum === D.HURDA) {
++    await olayYaz(c, ctx, {
++      tip: OLAY.HURDA, birimId: b.id, miktar: -k.miktar, olcuBirimi: b.olcu_birimi,
++      aciklama: `Hurda kararı geri alındı: ${gerekce}`, veri: { neden: "TOP_HURDA", geriAlma: true },
++    });
++    await birimGuncelle(c, ctx, b.id, { miktar: k.miktar });
++  } else {
++    const ek = { ...b.ek };
++    delete ek.karantinaKarari;
++    delete ek.sartliKabul;
++    await birimGuncelle(c, ctx, b.id, { ek });
++  }
++  await birimDurumu(c, ctx, b, D.KARANTINA, { olayTipi: OLAY.KARAR_GERI_ALMA, aciklama: gerekce, gerekce, veri });
++  await c.query("UPDATE lot SET durum = $1 WHERE id = $2", [D.KARANTINA, b.lot_id]);
++  return { barkod: b.barkod, eskiKarar: k.eskiKarar, yeniDurum: D.KARANTINA, iptalEdilen, kontrol: k };
++}
++
++module.exports = { BEKLEYEN, KR_KARARLARI, krKarar, topKarar, krBol, geriAlmaKontrol, kararGeriAl, netHurda };
+diff --git a/frontend/src/components/barkod/Etiket.tsx b/frontend/src/components/barkod/Etiket.tsx
+index a1217a8..a63b13b 100644
+--- a/frontend/src/components/barkod/Etiket.tsx
++++ b/frontend/src/components/barkod/Etiket.tsx
+@@ -89,6 +89,7 @@ function satirlar(v: Record<string, any>): { baslik: string; vurgulu?: boolean;
+           `Lot: ${v.lotNo}   Parça ${v.sira}${v.lotParcaSayisi ? ` / ${v.lotParcaSayisi}` : ""}`,
+           `Boy: ${v.ilkMiktar} ${v.olcuBirimi}`,
+           `Tarih: ${tarihSaat(v.olusturmaZamani)}`,
++          ...(v.ek?.sartliKabul ? [`ŞARTLI KABUL${v.kaynakBarkod ? ` (${v.kaynakBarkod})` : ""}`] : []),
+         ],
+       };
+     case "KR":
+@@ -100,6 +101,7 @@ function satirlar(v: Record<string, any>): { baslik: string; vurgulu?: boolean;
+           `Miktar: ${v.ilkMiktar} ${v.olcuBirimi}`,
+           `İş emri: ${v.isEmriNo || "-"}   Makine: ${v.makineKod || "-"}`,
+           `${tarihSaat(v.olusturmaZamani)}   Operatör: ${v.operatorSicil || "-"}`,
++          ...(v.kaynakBarkod ? [`Bölündüğü kayıt: ${v.kaynakBarkod}`] : []),
+         ],
+       };
+     case "NM":
+diff --git a/frontend/src/components/barkod/EtiketBasma.tsx b/frontend/src/components/barkod/EtiketBasma.tsx
+index 09364c5..a410ab8 100644
+--- a/frontend/src/components/barkod/EtiketBasma.tsx
++++ b/frontend/src/components/barkod/EtiketBasma.tsx
+@@ -36,13 +36,14 @@ export function EtiketRozeti({ d }: { d: EtiketDurumu }) {
+   );
+ }
+ 
+-export function EtiketBasDugmesi({ barkod, d }: { barkod: string; d: EtiketDurumu }) {
++// yazi: dugmede "Etiket bas" yerine baska yazi (ornek: karantina kararindan cikan parca icin "Yeni etiketi bas")
++export function EtiketBasDugmesi({ barkod, d, yazi }: { barkod: string; d: EtiketDurumu; yazi?: string }) {
+   const [acik, setAcik] = useState(false);
+   const basilmadi = !(d.etiketKopya ?? 0);
+   return (
+     <>
+-      <SatirDugmesi vurgu={basilmadi} onClick={() => setAcik(true)} title={basilmadi ? "Etiketi bas" : "Etiket basıldı; yeniden basmak için neden sorulur"}>
+-        {basilmadi ? <Printer className="h-3.5 w-3.5" /> : <RotateCcw className="h-3.5 w-3.5" />} {basilmadi ? "Etiket bas" : "Yeniden bas"}
++      <SatirDugmesi vurgu={basilmadi} onClick={() => setAcik(true)} title={basilmadi ? `${barkod} etiketini bas` : "Etiket basıldı; yeniden basmak için neden sorulur"}>
++        {basilmadi ? <Printer className="h-3.5 w-3.5" /> : <RotateCcw className="h-3.5 w-3.5" />} {basilmadi ? yazi || "Etiket bas" : "Yeniden bas"}
+       </SatirDugmesi>
+       {acik && <EtiketBasPenceresi barkod={barkod} ilkBaski={basilmadi} kapat={() => setAcik(false)} />}
+     </>
+@@ -126,3 +127,20 @@ function EtiketBasPenceresi({ barkod, ilkBaski, kapat }: { barkod: string; ilkBa
+     </Dialog>
+   );
+ }
++
++// Etiketi hic basilmamis birimlerin ilk baskisini kaydeder (karar penceresinde "yazdir" acilinca).
++// Baska ekrandan basilmissa (ZATEN_BASILDI) sessizce gecer.
++export function useIlkBaski() {
++  const qc = useQueryClient();
++  return useMutation({
++    mutationFn: (barkod: string) => api(`/birimler/${encodeURIComponent(barkod)}/ilk-etiket`, { govde: {} }),
++    onSuccess: (_v, barkod) => {
++      toast.success(`${barkod} etiketi basıldı olarak kaydedildi.`);
++      qc.invalidateQueries();
++    },
++    onError: (e) => {
++      if (e instanceof ApiHatasi && e.kod === "ZATEN_BASILDI") return;
++      toast.error(hataMesaji(e, "Baskı kaydedilemedi."));
++    },
++  });
++}
+diff --git a/frontend/src/components/iso/KayitTablosu.tsx b/frontend/src/components/iso/KayitTablosu.tsx
+index 2f67a53..35ee430 100644
+--- a/frontend/src/components/iso/KayitTablosu.tsx
++++ b/frontend/src/components/iso/KayitTablosu.tsx
+@@ -25,6 +25,7 @@ export type KayitSatiri = {
+   kaydeden?: { ad?: string | null; zaman?: string | null };
+   onay?: OnayOzet | null;
+   iptal?: { ad?: string | null; zaman?: string | null; gerekce?: string | null } | null;
++  toplamaDahilDegil?: boolean; // genel toplamda sayilmaz (ornek: parcalara ayrilan karantinanin alt parcalari)
+ };
+ 
+ type Filtre = "hepsi" | "bende" | "iptal";
+@@ -146,7 +147,8 @@ export function KayitTablosu({
+     </button>
+   );
+ 
+-  const toplanacak = filtreli.filter((s) => !s.iptal);
++  const toplanacak = filtreli.filter((s) => !s.iptal && !s.toplamaDahilDegil);
++  const altSayisi = filtreli.filter((s) => !s.iptal && s.toplamaDahilDegil).length;
+ 
+   return (
+     <div className="overflow-hidden rounded-xl border border-tas-200 bg-white">
+@@ -363,6 +365,7 @@ export function KayitTablosu({
+                 })}
+                 <td colSpan={onaySutunlariYok ? 1 : 3} className="whitespace-nowrap px-4 py-3.5 text-xs font-normal text-tas-400">
+                   {toplanacak.length} kayıt{iptalSayisi ? ` · ${iptalSayisi} iptal toplama dahil değil` : ""}
++                  {altSayisi ? ` · ${altSayisi} alt parça toplama dahil değil` : ""}
+                 </td>
+                 <td className="sticky right-0 bg-tas-50 shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.25)]" />
+               </tr>
+diff --git a/frontend/src/components/izle/AkisDiyagrami.tsx b/frontend/src/components/izle/AkisDiyagrami.tsx
+index 0b28998..bd980c1 100644
+--- a/frontend/src/components/izle/AkisDiyagrami.tsx
++++ b/frontend/src/components/izle/AkisDiyagrami.tsx
+@@ -46,16 +46,25 @@ function sutunSatirlari(sutun: string, dugumler: Dugum[], baglar: Bag[], idx: Re
+   const sirala = (a: Dugum, b: Dugum) => a.baslik.localeCompare(b.baslik, "tr", { numeric: true });
+ 
+   const satirlar: Satir[] = [];
+-  const ekle = (d: Dugum, bolum?: string) => {
+-    satirlar.push({ dugum: d, bolum });
++  // Cocuklar girintili yazilir; karantina parcalara ayrilip alt parcadan yeni barkod cikarsa torun da gosterilir
++  const altlariEkle = (d: Dugum, derinlik: number) => {
++    if (derinlik > 4) return;
+     for (const c of cocuklar(d.id).sort(sirala)) {
+       const bag = ebeveyn[c.id];
+       satirlar.push({
+         dugum: c,
+-        girinti: bag.tip === "BOLUNDU" ? `${d.baslik} ambalajından bölündü` : `Karantina sonrası yeni barkod`,
++        girinti:
++          bag.tip === "BOLUNDU"
++            ? d.tur === "KR" ? `${d.baslik} parçalara ayrıldı` : `${d.baslik} ambalajından bölündü`
++            : `${d.baslik} karantina kararı sonrası yeni barkod`,
+       });
++      altlariEkle(c, derinlik + 1);
+     }
+   };
++  const ekle = (d: Dugum, bolum?: string) => {
++    satirlar.push({ dugum: d, bolum });
++    altlariEkle(d, 1);
++  };
+   const kokler = dugumler.filter((d) => !ebeveyn[d.id]).sort(sirala);
+   if (sutun !== "parca") {
+     kokler.forEach((d) => ekle(d));
+diff --git a/frontend/src/components/izle/MiktarDengesi.tsx b/frontend/src/components/izle/MiktarDengesi.tsx
+index 83bc63b..316a862 100644
+--- a/frontend/src/components/izle/MiktarDengesi.tsx
++++ b/frontend/src/components/izle/MiktarDengesi.tsx
+@@ -103,6 +103,9 @@ export function UretimLotuOzeti({ u, onBarkod }: { u: any; onBarkod?: (b: string
+   const krBarkodlari = new Set((u.karantina as any[]).map((k) => k.barkod));
+   const kok = yapraklar.filter((p) => !p.kaynak || (!krBarkodlari.has(p.kaynak) && !yapraklar.some((y) => y.barkod === p.kaynak)));
+   const cocuklari = (x: string) => yapraklar.filter((p) => p.kaynak === x);
++  // Karantina: makine basinda ayrilan ana kayitlar; parcalara ayrilanlarin alt parcalari (KR-...-01) altinda girintili
++  const krKok = (u.karantina as any[]).filter((k) => !k.kaynak);
++  const krAltlari = (x: string) => (u.karantina as any[]).filter((k) => k.kaynak === x);
+ 
+   return (
+     <div className="space-y-5">
+@@ -122,7 +125,7 @@ export function UretimLotuOzeti({ u, onBarkod }: { u: any; onBarkod?: (b: string
+         />
+       </Kart>
+ 
+-      <Kart ust="Parça parça · her makaranın başına gelenler" baslik={`${kok.length + u.karantina.length + u.numune.length} kayıt`}>
++      <Kart ust="Parça parça · her makaranın başına gelenler" baslik={`${kok.length + krKok.length + u.numune.length} kayıt`}>
+         <div className="overflow-x-auto">
+           <table className="w-full min-w-[720px] text-sm">
+             <thead>
+@@ -137,12 +140,8 @@ export function UretimLotuOzeti({ u, onBarkod }: { u: any; onBarkod?: (b: string
+               {kok.map((p) => (
+                 <ParcaSatirlari key={p.barkod} p={p} cocuklari={cocuklari} b={b} onBarkod={onBarkod} />
+               ))}
+-              {u.karantina.map((k: any) => (
+-                <KarantinaSatiri key={k.barkod} k={k} b={b} onBarkod={onBarkod}>
+-                  {cocuklari(k.barkod).map((c) => (
+-                    <ParcaSatirlari key={c.barkod} p={c} cocuklari={cocuklari} b={b} onBarkod={onBarkod} girinti={1} />
+-                  ))}
+-                </KarantinaSatiri>
++              {krKok.map((k: any) => (
++                <KarantinaAgaci key={k.barkod} k={k} b={b} onBarkod={onBarkod} cocuklari={cocuklari} krAltlari={krAltlari} girinti={0} />
+               ))}
+               {u.numune.map((n: any) => (
+                 <tr key={n.barkod} className="border-b border-tas-100 last:border-0">
+@@ -226,14 +225,33 @@ export function UretimLotuOzeti({ u, onBarkod }: { u: any; onBarkod?: (b: string
+   );
+ }
+ 
+-function KarantinaSatiri({ k, b, onBarkod, children }: { k: any; b: string; onBarkod?: (b: string) => void; children?: React.ReactNode }) {
++// Karantina kaydi + (parcalara ayrildiysa) alt parcalari + karardan cikan yeni parcalar
++function KarantinaAgaci({ k, b, onBarkod, cocuklari, krAltlari, girinti }: {
++  k: any; b: string; onBarkod?: (b: string) => void; cocuklari: (x: string) => any[]; krAltlari: (x: string) => any[]; girinti: number;
++}) {
++  return (
++    <KarantinaSatiri k={k} b={b} onBarkod={onBarkod} girinti={girinti}>
++      {krAltlari(k.barkod).map((a) => (
++        <KarantinaAgaci key={a.barkod} k={a} b={b} onBarkod={onBarkod} cocuklari={cocuklari} krAltlari={krAltlari} girinti={girinti + 1} />
++      ))}
++      {cocuklari(k.barkod).map((c) => (
++        <ParcaSatirlari key={c.barkod} p={c} cocuklari={cocuklari} b={b} onBarkod={onBarkod} girinti={girinti + 1} />
++      ))}
++    </KarantinaSatiri>
++  );
++}
++
++function KarantinaSatiri({ k, b, onBarkod, children, girinti = 0 }: { k: any; b: string; onBarkod?: (b: string) => void; children?: React.ReactNode; girinti?: number }) {
+   return (
+     <>
+-      <tr className="border-b border-tas-100 bg-amber-50/40 last:border-0">
+-        <td className="py-2.5 pr-3">
+-          <Barkod b={k.barkod} onBarkod={onBarkod} />
++      <tr className={cn("border-b border-tas-100 bg-amber-50/40 last:border-0", ["BOLUNDU", "IPTAL"].includes(k.durum) && "text-tas-400")}>
++        <td className="py-2.5 pr-3" style={{ paddingLeft: girinti * 18 }}>
++          <span className="flex items-center gap-1">
++            {girinti > 0 && <CornerDownRight className="h-3 w-3 text-tas-400" />}
++            <Barkod b={k.barkod} onBarkod={onBarkod} />
++          </span>
+           <div className="text-[11px] text-tas-400">
+-            makine başında ayrıldı · {k.hataKodu} {tr(k.neden)}
++            {k.kaynak ? `${k.kaynak} parçalara ayrılınca` : "makine başında ayrıldı"} · {k.hataKodu} {tr(k.neden)}
+           </div>
+         </td>
+         <td className="sayi py-2.5 pr-3 text-right">
+diff --git a/frontend/src/lib/sozluk.ts b/frontend/src/lib/sozluk.ts
+index 313e9ff..2e5c003 100644
+--- a/frontend/src/lib/sozluk.ts
++++ b/frontend/src/lib/sozluk.ts
+@@ -85,7 +85,7 @@ export const OLAY: Record<string, { ad: string; kategori: OlayKategori }> = {
+   KONTROL_KARARI: { ad: "Giriş kontrolü", kategori: "kalite" },
+   YERLESTIRME: { ad: "Rafa yerleştirildi", kategori: "depo" },
+   CEKIS: { ad: "Depodan hatta çekildi", kategori: "depo" },
+-  BOLME: { ad: "Ambalaj bölündü", kategori: "depo" },
++  BOLME: { ad: "Bölündü", kategori: "depo" },
+   YUKLEME: { ad: "Makineye yüklendi", kategori: "uretim" },
+   TUKETIM: { ad: "Üretimde tüketildi", kategori: "uretim" },
+   IADE: { ad: "Artan depoya iade edildi", kategori: "depo" },
+@@ -97,6 +97,7 @@ export const OLAY: Record<string, { ad: string; kategori: OlayKategori }> = {
+   URETIM: { ad: "Üretildi", kategori: "uretim" },
+   KARANTINAYA_AYIRMA: { ad: "Karantinaya ayrıldı", kategori: "karantina" },
+   KARANTINA_KARARI: { ad: "Karantina kararı", kategori: "karantina" },
++  KARAR_GERI_ALMA: { ad: "Karantina kararı geri alındı", kategori: "karantina" },
+   KESIM: { ad: "Metraj / kesim", kategori: "uretim" },
+   SON_KONTROL: { ad: "Son kontrol", kategori: "kalite" },
+   NUMUNE: { ad: "Numune alındı", kategori: "kalite" },
+diff --git a/frontend/src/routes/_panel.karantina-red.tsx b/frontend/src/routes/_panel.karantina-red.tsx
+index 9abcde9..deccb9a 100644
+--- a/frontend/src/routes/_panel.karantina-red.tsx
++++ b/frontend/src/routes/_panel.karantina-red.tsx
+@@ -1,12 +1,15 @@
+ // F-04 Karantina / Red: uretimde ayrilan parcalar (karantina etiketi basilir) ve kalitenin kararlari.
+ // Karar: Olumlu / Sartli kabul -> parca yeni FG numarasiyla kullanilabilir olur; Yeniden isleme; Hurda.
++// Parcalara ayir: "5 m'nin 2 m'si olumlu, 3 m'si hurda" -> her parca KR-...-01, -02 alt numarasi alir, kendi kararini alir.
++// Karari degistir: verilen karar geri alinir (kayit silinmez), parca tekrar "karar bekliyor" olur, yeni karar verilir.
++// Yeni etiketler karar aninda "basildi" sayilmaz: bu ekrandan ya da Uretim Emri'nden basilinca kaydedilir.
+ // Sorumlu/Onay sutunlari formun kendi kararini gosterir: karar kalitenindir.
+ // Metraj olcumu tolerans disi cikan TOP da burada listelenir; karar: tekrar olc ve kes / sartli kabul / hurda.
+ import { createFileRoute } from "@tanstack/react-router";
+ import { useEffect, useMemo, useState } from "react";
+ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+-import { EtiketBasDugmesi } from "@/components/barkod/EtiketBasma";
+-import { Gavel, Loader2, Plus, ShieldAlert } from "lucide-react";
++import { EtiketBasDugmesi, useIlkBaski } from "@/components/barkod/EtiketBasma";
++import { CornerDownRight, Gavel, Loader2, Plus, RotateCcw, ShieldAlert, Split, Trash2, TriangleAlert } from "lucide-react";
+ import { toast } from "sonner";
+ import { PageHeader } from "@/components/iso/PageHeader";
+ import { KayitTablosu, type KayitSatiri } from "@/components/iso/KayitTablosu";
+@@ -24,17 +27,26 @@ import { cn } from "@/lib/utils";
+ export const Route = createFileRoute("/_panel/karantina-red")({ component: KarantinaRed });
+ 
+ type KR = {
+-  barkod: string; tip: "KR" | "FG_LOT"; ilkMiktar: number; miktar: number; olcuBirimi: string; durum: string;
+-  ek: { hataKodu?: string; hataAciklama?: string; not?: string; karantina?: { neden?: string } };
++  barkod: string; tip: "KR" | "FG_LOT"; ilkMiktar: number; miktar: number; olcuBirimi: string; durum: string; bloke?: boolean;
++  ek: { hataKodu?: string; hataAciklama?: string; not?: string; karantina?: { neden?: string }; karantinaKarari?: { karar?: string } };
+   olusturmaZamani: string; urunKod: string | null; lotNo: string | null; isEmriNo: string | null; makineKod: string | null;
+   kaydedenAd: string | null; kaydedenSicil: string | null;
+-  kararZamani: string | null; kararNotu: string | null; kararVerenAd: string | null; yeniBarkod: string | null;
++  kararZamani: string | null; kararNotu: string | null; kararVerenAd: string | null;
++  geriAlmaZamani?: string | null; geriAlmaGerekcesi?: string | null; geriAlanAd?: string | null;
++  yeniBarkod: string | null; yeniDurum?: string | null; yeniEtiketKopya?: number;
++  kaynakBarkod?: string | null; altParcalar?: string | null;
+   etiketKopya?: number; etiketZamani?: string | null; etiketKisi?: string | null;
+ };
+ 
+ const BEKLEYEN = ["KARAR_BEKLIYOR", "YENIDEN_ISLEME"];
+ // Karar bekliyor mu? Parca icin KARAR_BEKLIYOR/YENIDEN_ISLEME, top icin KARANTINA
+ const bekliyorMu = (k?: KR) => !!k && (k.tip === "FG_LOT" ? k.durum === "KARANTINA" : BEKLEYEN.includes(k.durum));
++// Karar verilmis mi (geri alinabilecek bir karar var mi)? Kesin cevabi sunucu verir (geri-alma kontrolu).
++const kararVerildiMi = (k?: KR) =>
++  !!k &&
++  (k.tip === "FG_LOT"
++    ? (k.durum === "KESIM_BEKLIYOR" && !!k.ek?.karantinaKarari) || k.durum === "HURDA"
++    : ["OLUMLU", "SARTLI_KABUL", "HURDA", "YENIDEN_ISLEME", "BOLUNDU"].includes(k.durum));
+ const miktarOf = (k: KR) => (k.tip === "FG_LOT" && k.durum === "KARANTINA" ? k.miktar : k.ilkMiktar);
+ const ONAY_GIBI: Record<string, ["yesil" | "turuncu" | "kirmizi" | "gri", string]> = {
+   KARAR_BEKLIYOR: ["gri", "Bekliyor"],
+@@ -45,7 +57,10 @@ const ONAY_GIBI: Record<string, ["yesil" | "turuncu" | "kirmizi" | "gri", string
+   OLUMLU: ["yesil", "Onaylandı · olumlu"],
+   SARTLI_KABUL: ["yesil", "Onaylandı · şartlı"],
+   HURDA: ["kirmizi", "Reddedildi · hurda"],
++  BOLUNDU: ["yesil", "Parçalara ayrıldı"],
++  IPTAL: ["gri", "İptal · bölme geri alındı"],
+ };
++const kararAdi = (k: KR) => (k.tip === "KR" && k.durum === "BOLUNDU" ? "Parçalara ayrıldı" : durumAdi(k.durum));
+ 
+ function KarantinaRed() {
+   const table = getTable("karantina-red")!;
+@@ -53,7 +68,7 @@ function KarantinaRed() {
+   const kalite = rolVar(oturum, "KALITE");
+   const ayirabilir = rolVar(oturum, "OPERATOR", "SEF", "KALITE");
+   const arama = Route.useSearch() as { ac?: string };
+-  const [secili, setSecili] = useState<{ no: string; karar?: boolean } | null>(arama.ac ? { no: arama.ac } : null);
++  const [secili, setSecili] = useState<{ no: string; karar?: boolean; degistir?: boolean } | null>(arama.ac ? { no: arama.ac } : null);
+   const [yeni, setYeni] = useState(false);
+   useEffect(() => {
+     if (arama.ac) setSecili({ no: arama.ac });
+@@ -71,21 +86,24 @@ function KarantinaRed() {
+           "Ürün Kodu": k.urunKod,
+           "Lot No": k.lotNo || "Top bitmedi",
+           Makine: k.makineKod,
+-          "Sepet/Ayrım": k.tip === "FG_LOT" ? "Top (metraj)" : tr(k.ek?.not) || "Karantina alanı",
++          "Sepet/Ayrım": k.tip === "FG_LOT" ? "Top (metraj)" : k.kaynakBarkod ? `↳ ${k.kaynakBarkod} parçası` : tr(k.ek?.not) || "Karantina alanı",
+           "Hata Kodu": k.tip === "FG_LOT" ? "METRAJ" : k.ek?.hataKodu,
+           "Hata Açıklaması": k.tip === "FG_LOT" ? tr(k.ek?.karantina?.neden) || "Metraj ölçümü tolerans dışı" : tr(k.ek?.hataAciklama),
+           Miktar: miktarOf(k),
+           Birim: k.olcuBirimi,
+-          Karar: durumAdi(k.durum),
++          Karar: kararAdi(k),
+           "Karar Veren": tr(k.kararVerenAd),
+           "Karar Tarihi": k.kararZamani,
+           "Etiket No": k.barkod,
+-          "Yeni Etiket No": k.yeniBarkod,
++          "Yeni Etiket No": k.yeniBarkod || k.altParcalar,
+         },
+         baglantilar: { "Etiket No": k.barkod, ...(k.yeniBarkod ? { "Yeni Etiket No": k.yeniBarkod } : {}), ...(k.lotNo ? { "Lot No": k.lotNo } : {}) },
+         akis: k.barkod,
+-        barkodlar: k.yeniBarkod ? [k.yeniBarkod] : [],
++        barkodlar: [k.yeniBarkod, ...(k.altParcalar ? k.altParcalar.split(", ") : [])].filter(Boolean) as string[],
+         kaydeden: { ad: k.kaydedenAd, zaman: k.olusturmaZamani },
++        // Alt parcalar ana kaydin metresinden gelir: genel toplamda ikinci kez sayilmaz
++        toplamaDahilDegil: !!k.kaynakBarkod,
++        iptal: k.durum === "IPTAL" ? { ad: k.geriAlanAd, zaman: k.geriAlmaZamani, gerekce: "Bölme geri alındı" } : null,
+       })),
+     [liste.data],
+   );
+@@ -105,20 +123,32 @@ function KarantinaRed() {
+           onayHucre={(s) => {
+             const k = bul(s.anahtar)!;
+             const [renk, yazi] = ONAY_GIBI[k.durum] || ["gri", durumAdi(k.durum)];
+-            return <DurumRozeti renk={renk} alt={k.kararVerenAd ? `${tr(k.kararVerenAd)} · ${tarihSaat(k.kararZamani)}` : undefined}>{yazi}</DurumRozeti>;
++            const alt = k.kararVerenAd
++              ? `${tr(k.kararVerenAd)} · ${tarihSaat(k.kararZamani)}`
++              : k.geriAlanAd
++                ? `Karar geri alındı · ${tr(k.geriAlanAd)} · ${tarihSaat(k.geriAlmaZamani)}`
++                : undefined;
++            return <DurumRozeti renk={renk} alt={alt}>{yazi}</DurumRozeti>;
+           }}
+           bendeMi={(s) => kalite && bekliyorMu(bul(s.anahtar))}
+           ekIslem={(s) => {
+             const k = bul(s.anahtar)!;
+             return (
+               <>
+-                {/* Karantina etiketi: el terminalinden gelenler "basilmadi" olarak baslar (Uretim Emri ile ayni durum) */}
+-                {k.tip === "KR" && !k.etiketKopya && <EtiketBasDugmesi barkod={k.barkod} d={k} />}
++                {/* Karantina etiketi: yalnizca karar bekleyen parcaya (el terminalinden gelenler "basilmadi" baslar) */}
++                {k.tip === "KR" && bekliyorMu(k) && !k.etiketKopya && <EtiketBasDugmesi barkod={k.barkod} d={k} />}
++                {/* Olumlu / sartli karardan cikan yeni parcanin etiketi henuz basilmadi */}
++                {k.yeniBarkod && !k.yeniEtiketKopya && <EtiketBasDugmesi barkod={k.yeniBarkod} d={{ etiketKopya: 0 }} yazi="Yeni etiketi bas" />}
+                 {kalite && bekliyorMu(k) && (
+                   <SatirDugmesi vurgu onClick={() => setSecili({ no: s.anahtar, karar: true })}>
+                     <Gavel className="h-3.5 w-3.5" /> Karar ver
+                   </SatirDugmesi>
+                 )}
++                {kalite && kararVerildiMi(k) && (
++                  <SatirDugmesi onClick={() => setSecili({ no: s.anahtar, degistir: true })} title="Verilen kararı geri alıp yeniden karar ver">
++                    <RotateCcw className="h-3.5 w-3.5" /> Kararı değiştir
++                  </SatirDugmesi>
++                )}
+               </>
+             );
+           }}
+@@ -133,7 +163,17 @@ function KarantinaRed() {
+         <ParcaKarantinasi kalite={kalite} />
+       </div>
+       {yeni && <YeniKarantina kapat={() => setYeni(false)} />}
+-      {secili && <KarantinaAyrinti kr={bul(secili.no)} no={secili.no} kararAcik={!!secili.karar} kapat={() => setSecili(null)} />}
++      {secili && (
++        <KarantinaAyrinti
++          key={secili.no}
++          kr={bul(secili.no)}
++          no={secili.no}
++          kararAcik={!!secili.karar}
++          degistirAcik={!!secili.degistir}
++          ac={(no) => setSecili({ no })}
++          kapat={() => setSecili(null)}
++        />
++      )}
+     </div>
+   );
+ }
+@@ -219,88 +259,357 @@ function YeniKarantina({ kapat }: { kapat: () => void }) {
+   );
+ }
+ 
+-function KarantinaAyrinti({ kr, no, kararAcik, kapat }: { kr?: KR; no: string; kararAcik: boolean; kapat: () => void }) {
++type ParcaSatiri = { miktar: string; karar: string; not: string };
++type GeriAlmaKontrol = {
++  mumkun: boolean; neden?: string; barkod: string; tip: "KR" | "FG_LOT"; eskiKarar: string; miktar?: number;
++  yeniBarkod?: string; yer?: string | null; etkilenen: { barkod: string; tip: string; miktar: number; etiketBasildi: boolean; yer?: string | null }[];
++};
++const KARAR_SECENEK: [string, string][] = [
++  ["", "Karar sonra (karantinada kalsın)"],
++  ["OLUMLU", "Olumlu"],
++  ["SARTLI_KABUL", "Şartlı kabul"],
++  ["YENIDEN_ISLEME", "Yeniden işleme"],
++  ["HURDA", "Hurda"],
++];
++const sayiOku = (x: string) => Number(String(x).replace(",", "."));
++const yerAdi = (y?: string | null) => (y ? y.replace(/^DEPO:/, "").replace(/^KARANTINA:?/, "karantina alanı ").trim() : "");
++
++function KarantinaAyrinti({ kr, no, kararAcik, degistirAcik, ac, kapat }: {
++  kr?: KR; no: string; kararAcik: boolean; degistirAcik: boolean; ac: (no: string) => void; kapat: () => void;
++}) {
+   const oturum = useOturum();
+   const qc = useQueryClient();
++  const [mod, setMod] = useState<"tek" | "bol">("tek");
+   const [karar, setKarar] = useState<string>("");
+   const [not, setNot] = useState("");
+-  const [yeniEtiket, setYeniEtiket] = useState<string | null>(null);
++  const [parcalar, setParcalar] = useState<ParcaSatiri[]>([{ miktar: "", karar: "", not: "" }, { miktar: "", karar: "", not: "" }]);
++  const [basilacak, setBasilacak] = useState<string[]>([]);
++  const [geriAl, setGeriAl] = useState(degistirAcik);
++  const [gerekce, setGerekce] = useState("");
++  const [sokulecek, setSokulecek] = useState<string[]>([]);
++  const ilkBaski = useIlkBaski();
+   const bekliyor = bekliyorMu(kr);
+   const top = kr?.tip === "FG_LOT";
+   const kalite = rolVar(oturum, "KALITE");
+-  const m = useMutation({
++  const topBitmedi = !!kr && kr.tip === "KR" && !kr.lotNo; // olumlu / sartli kabul top bitince verilir
++  const toplam = Math.round(parcalar.reduce((a, p) => a + (sayiOku(p.miktar) || 0), 0) * 1000) / 1000;
++  const hedef = kr ? Number(kr.miktar) : 0;
++
++  const bitti = (yeniler: string[], mesaj: string) => {
++    toast.success(mesaj);
++    setBasilacak(yeniler);
++    setKarar("");
++    setNot("");
++    setParcalar([{ miktar: "", karar: "", not: "" }, { miktar: "", karar: "", not: "" }]);
++    setMod("tek");
++    qc.invalidateQueries();
++  };
++  const tek = useMutation({
+     mutationFn: () => api<any>(`/kalite/karantina/${no}/karar`, { govde: { karar, not: not || undefined } }),
++    onSuccess: (c) => bitti(c.yeniBirim ? [c.yeniBirim.barkod] : [], `${no}: ${durumAdi(c.karar)}${c.yeniBirim ? ` → yeni etiket ${c.yeniBirim.barkod}` : ""}`),
++    onError: (e) => toast.error(hataMesaji(e, "Karar kaydedilemedi.")),
++  });
++  const bol = useMutation({
++    mutationFn: () =>
++      api<any>(`/kalite/karantina/${no}/bol`, {
++        govde: { not: not || undefined, parcalar: parcalar.map((p) => ({ miktar: sayiOku(p.miktar), karar: p.karar || undefined, not: p.not || undefined })) },
++      }),
+     onSuccess: (c) => {
+-      toast.success(`${no}: ${durumAdi(c.karar)}${c.yeniBirim ? ` → yeni etiket ${c.yeniBirim.barkod}` : ""}`);
+-      if (c.yeniBirim) setYeniEtiket(c.yeniBirim.barkod);
+-      setKarar("");
+-      setNot("");
++      // Basilacak etiketler: olumlu / sartli parcanin yeni FG etiketi, karantinada kalan parcanin yeni KR etiketi. Hurdaya etiket gerekmez.
++      const yeniler = c.parcalar.flatMap((p: any) => (p.yeniBirim ? [p.yeniBirim.barkod] : !p.karar || p.karar === "YENIDEN_ISLEME" ? [p.barkod] : []));
++      bitti(yeniler, `${no} ${c.parcalar.length} parçaya ayrıldı: ${c.parcalar.map((p: any) => p.barkod).join(", ")}`);
++    },
++    onError: (e) => toast.error(hataMesaji(e, "Parçalara ayrılamadı.")),
++  });
++  const kontrol = useQuery({
++    queryKey: ["karantina-geri-alma", no, kr?.durum],
++    queryFn: () => api<GeriAlmaKontrol>(`/kalite/karantina/${no}/geri-alma`),
++    enabled: geriAl && kalite && kararVerildiMi(kr),
++  });
++  const geri = useMutation({
++    mutationFn: () => api<any>(`/kalite/karantina/${no}/geri-al`, { govde: { gerekce: gerekce.trim() } }),
++    onSuccess: (c) => {
++      toast.success(`${no}: karar geri alındı. Şimdi yeni kararı verin.`);
++      setSokulecek(c.iptalEdilen || []);
++      setGeriAl(false);
++      setGerekce("");
++      setBasilacak([]);
+       qc.invalidateQueries();
+     },
+-    onError: (e) => toast.error(hataMesaji(e, "Karar kaydedilemedi.")),
++    onError: (e) => toast.error(hataMesaji(e, "Karar geri alınamadı.")),
+   });
++
+   const secenekler: [string, string, string, string][] = top ? [
+     ["OLUMLU", "Tekrar ölç ve kes", "Ölçüm hatası; top kesime döner, metraj yeniden ölçülür", "border-uygun bg-uygun-acik text-uygun"],
+     ["SARTLI_KABUL", "Şartlı kabul", "Ölçü dışı ama kabul; kesimde ölçüm kaydedilir, kesim durmaz", "border-uygun bg-uygun-acik text-uygun"],
+     ["HURDA", "Hurda", "Topun kalan metrajının tamamı hurdaya düşer", "border-unity bg-sorun-acik text-unity-koyu"],
+   ] : [
+     ["OLUMLU", "Olumlu", "Parça kullanılabilir; yeni barkodla etiketlenir", "border-uygun bg-uygun-acik text-uygun"],
+-    ["SARTLI_KABUL", "Şartlı kabul", "Kullanılabilir, şartı not edilir", "border-uygun bg-uygun-acik text-uygun"],
++    ["SARTLI_KABUL", "Şartlı kabul", "Kullanılabilir, şartı not edilir ve etikete yazılır", "border-uygun bg-uygun-acik text-uygun"],
+     ...(kr?.durum === "KARAR_BEKLIYOR" ? ([["YENIDEN_ISLEME", "Yeniden işleme", "Düzeltilip tekrar değerlendirilir", "border-dikkat bg-dikkat-acik text-dikkat"]] as [string, string, string, string][]) : []),
+     ["HURDA", "Hurda", "Kullanılamaz; fire olarak düşer", "border-unity bg-sorun-acik text-unity-koyu"],
+   ];
++  const kilitli = (k: string) => topBitmedi && (k === "OLUMLU" || k === "SARTLI_KABUL");
+   const notZorunlu = karar === "SARTLI_KABUL" || karar === "HURDA";
++  const parcaHatasi = (() => {
++    if (parcalar.length < 2) return "En az 2 parça girin.";
++    if (parcalar.some((p) => !(sayiOku(p.miktar) > 0))) return "Her parçanın miktarı sıfırdan büyük olmalı.";
++    if (Math.abs(toplam - hedef) > 0.0005) return `Parçaların toplamı ${sayi(toplam)} ${kr?.olcuBirimi}; ${sayi(hedef)} ${kr?.olcuBirimi} olmalı.`;
++    if (parcalar.some((p) => kilitli(p.karar))) return "Top bitmeden olumlu / şartlı kabul verilemez.";
++    if (parcalar.some((p) => (p.karar === "HURDA" || p.karar === "SARTLI_KABUL") && !p.not.trim() && !not.trim())) return "Hurda ve şartlı kabul için gerekçe yazın.";
++    return null;
++  })();
++  const parcaDegistir = (i: number, alan: keyof ParcaSatiri, deger: string) => setParcalar(parcalar.map((p, j) => (j === i ? { ...p, [alan]: deger } : p)));
++
++  // Geri almanin parcaya / etikete etkisi, sade cumlelerle
++  const etkiCumleleri = (g: GeriAlmaKontrol): string[] => {
++    const b = kr?.olcuBirimi || "m";
++    if (g.tip === "FG_LOT") {
++      return g.eskiKarar === "HURDA"
++        ? [`Hurdaya yazılan ${sayi(g.miktar)} ${b} geri alınır; hurda kaydı silinmez, yanına eksi kayıt eklenir.`, "Top tekrar karantinaya döner; karar verilmeden kesilemez."]
++        : ["Top tekrar karantinaya döner; yeni karar verilmeden kesilemez."];
++    }
++    if (g.eskiKarar === "HURDA") return [`Hurdaya yazılan ${sayi(g.miktar)} ${b} geri alınır; hurda kaydı silinmez, yanına eksi kayıt eklenir.`, "Parça fiziksel olarak duruyorsa karantina alanına geri getirin."];
++    if (g.eskiKarar === "YENIDEN_ISLEME") return ["Parça yeniden \"karar bekliyor\" olur."];
++    if (g.eskiKarar === "BOLUNDU") {
++      const basilan = g.etkilenen.filter((x) => x.etiketBasildi).map((x) => x.barkod);
++      return [
++        `Alt parçalar iptal edilir: ${g.etkilenen.map((x) => `${x.barkod} (${sayi(x.miktar)} ${b})`).join(", ")}. Numaraları bir daha kullanılmaz.`,
++        `${sayi(g.miktar)} ${b} ana kayda (${no}) döner.`,
++        ...(basilan.length ? [`Basılmış alt parça etiketlerini sökün: ${basilan.join(", ")}.`] : []),
++      ];
++    }
++    const e = g.etkilenen[0];
++    return [
++      `Yeni parça ${e.barkod} (${sayi(e.miktar)} ${b}) iptal edilir; numara bir daha kullanılmaz.`,
++      e.etiketBasildi ? `${e.barkod} etiketini parçadan sökün. Parçanın üzerindeki ${no} karantina etiketi yeniden geçerli olur.` : `${e.barkod} etiketi henüz basılmamış.`,
++      ...(e.yer && e.yer.startsWith("DEPO") ? [`Parça rafta (${yerAdi(e.yer)}): karantina alanına geri getirin.`] : []),
++      `${sayi(e.miktar)} ${b} tekrar ${no} üzerinde karar bekler.`,
++    ];
++  };
+ 
+   return (
+     <Dialog open onOpenChange={(o) => !o && kapat()}>
+       <DialogContent className="max-h-[94vh] max-w-5xl overflow-y-auto p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
+         <PencereBasligi
+-          ust={top ? "F-04 · Karantinadaki top" : "F-04 · Karantina parçası"}
++          ust={top ? "F-04 · Karantinadaki top" : kr?.kaynakBarkod ? "F-04 · Karantina alt parçası" : "F-04 · Karantina parçası"}
+           baslik={no}
+           mono
++          ustuCizili={kr?.durum === "IPTAL"}
+           aciklama={kr ? `${top ? tr(kr.ek?.karantina?.neden) || "Metraj ölçümü tolerans dışı" : `${kr.ek?.hataKodu} ${tr(kr.ek?.hataAciklama)}`} · iş emri ${kr.isEmriNo} · ${kr.makineKod}` : ""}
+         >
+-          {kr && <DurumRozeti renk={(ONAY_GIBI[kr.durum] || ["gri"])[0]}>{durumAdi(kr.durum)}</DurumRozeti>}
++          {kr && <DurumRozeti renk={(ONAY_GIBI[kr.durum] || ["gri"])[0]}>{kararAdi(kr)}</DurumRozeti>}
+           <AkisDugmesi barkod={no} />
+         </PencereBasligi>
+         {kr && (
+           <div className="grid gap-6 px-6 pb-6 lg:grid-cols-[1.3fr_1fr]">
+             <div className="space-y-5">
++              {sokulecek.length > 0 && (
++                <div className="flex gap-2 rounded-xl border-2 border-dikkat bg-dikkat-acik/60 p-4 text-sm text-murekkep">
++                  <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-dikkat" />
++                  <div className="space-y-2">
++                    <div>
++                      <b>İptal edilen etiket{sokulecek.length > 1 ? "ler" : ""}: {sokulecek.join(", ")}.</b> Basıldıysa parçadan sökün; bu barkodlar artık geçersiz.
++                      {!top && ` Parçanın geçerli etiketi ${no}.`}
++                    </div>
++                    {!top && (
++                      <div className="flex items-center gap-2">
++                        <span className="text-xs text-tas-600">Karantina etiketi kayıp ya da üstü kapanmışsa:</span>
++                        <EtiketBasDugmesi barkod={no} d={{ etiketKopya: kr.etiketKopya }} />
++                      </div>
++                    )}
++                  </div>
++                </div>
++              )}
++
+               {bekliyor && kalite && (
+-                <div className={cn("space-y-4 rounded-xl border-2 bg-white p-4", kararAcik ? "border-murekkep/80" : "border-tas-200")}>
+-                  <div className="font-display text-lg font-bold text-murekkep">Kalite kararı</div>
+-                  <div className="grid gap-2 sm:grid-cols-2">
+-                    {secenekler.map(([k, e, a, s]) => (
+-                      <button key={k} type="button" onClick={() => setKarar(k)} className={cn("rounded-lg border-2 px-3 py-2.5 text-left transition", karar === k ? s : "border-tas-200 text-tas-600 hover:border-tas-300")}>
+-                        <div className="text-sm font-semibold">{e}</div>
+-                        <div className="text-[11px] opacity-80">{a}</div>
+-                      </button>
+-                    ))}
++                <div className={cn("space-y-4 rounded-xl border-2 bg-white p-4", kararAcik || sokulecek.length ? "border-murekkep/80" : "border-tas-200")}>
++                  <div className="flex flex-wrap items-center justify-between gap-2">
++                    <div className="font-display text-lg font-bold text-murekkep">Kalite kararı</div>
++                    {!top && (
++                      <div className="flex rounded-lg bg-tas-100 p-0.5 text-xs font-semibold">
++                        {([["tek", "Tamamına tek karar"], ["bol", "Parçalara ayır"]] as const).map(([m, e]) => (
++                          <button key={m} type="button" onClick={() => setMod(m)} className={cn("rounded-md px-3 py-1.5 transition", mod === m ? "bg-white text-murekkep shadow-sm" : "text-tas-500 hover:text-murekkep")}>
++                            {m === "bol" && <Split className="mr-1 inline h-3.5 w-3.5" />}
++                            {e}
++                          </button>
++                        ))}
++                      </div>
++                    )}
+                   </div>
+-                  <Alan etiket={notZorunlu ? "Gerekçe (zorunlu)" : "Not (isteğe bağlı)"}>
+-                    <input className={girdi} value={not} onChange={(e) => setNot(e.target.value)} />
+-                  </Alan>
+-                  <Button onClick={() => m.mutate()} disabled={!karar || (notZorunlu && !not.trim()) || m.isPending} className="bg-unity font-semibold hover:bg-unity-koyu">
+-                    {m.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Gavel className="h-4 w-4" />} Kararı kaydet
+-                  </Button>
++                  {topBitmedi && (
++                    <p className="rounded-lg bg-tas-100 px-3 py-2 text-xs text-tas-600">
++                      Bu parçanın topu henüz bitmedi. <b>Olumlu</b> ve <b>şartlı kabul</b> top bitince açılır (parça topun lot numarasını alır). Hurda ve yeniden işleme şimdi verilebilir.
++                    </p>
++                  )}
++
++                  {mod === "tek" ? (
++                    <>
++                      <div className="grid gap-2 sm:grid-cols-2">
++                        {secenekler.map(([k, e, a, s]) => (
++                          <button
++                            key={k}
++                            type="button"
++                            disabled={kilitli(k)}
++                            onClick={() => setKarar(k)}
++                            title={kilitli(k) ? "Top bitince açılır" : undefined}
++                            className={cn("rounded-lg border-2 px-3 py-2.5 text-left transition disabled:cursor-not-allowed disabled:opacity-40", karar === k ? s : "border-tas-200 text-tas-600 hover:border-tas-300")}
++                          >
++                            <div className="text-sm font-semibold">{e}</div>
++                            <div className="text-[11px] opacity-80">{kilitli(k) ? "Top bitince açılır" : a}</div>
++                          </button>
++                        ))}
++                      </div>
++                      <Alan etiket={notZorunlu ? "Gerekçe (zorunlu)" : "Not (isteğe bağlı)"}>
++                        <input className={girdi} value={not} onChange={(e) => setNot(e.target.value)} />
++                      </Alan>
++                      <Button onClick={() => tek.mutate()} disabled={!karar || kilitli(karar) || (notZorunlu && !not.trim()) || tek.isPending} className="bg-unity font-semibold hover:bg-unity-koyu">
++                        {tek.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Gavel className="h-4 w-4" />} Kararı kaydet
++                      </Button>
++                    </>
++                  ) : (
++                    <>
++                      <p className="text-xs text-tas-500">
++                        {sayi(hedef)} {kr.olcuBirimi} parçayı fiziksel olarak ayırın, her parçanın miktarını ve kararını yazın. Her parça {no}-01, -02… alt numarasını alır.
++                        Karantinada kalan parçaya yeni karantina etiketi, olumlu parçaya yeni ürün etiketi basılır; hurdaya etiket gerekmez.
++                      </p>
++                      <div className="space-y-2">
++                        {parcalar.map((p, i) => (
++                          <div key={i} className="grid grid-cols-[2.2rem_6rem_1fr_1fr_2rem] items-center gap-2">
++                            <span className="text-xs font-semibold text-tas-400">-{String(i + 1).padStart(2, "0")}</span>
++                            <input className={girdi} inputMode="decimal" placeholder={kr.olcuBirimi} value={p.miktar} onChange={(e) => parcaDegistir(i, "miktar", e.target.value)} aria-label={`${i + 1}. parça miktarı`} />
++                            <select className={girdi} value={p.karar} onChange={(e) => parcaDegistir(i, "karar", e.target.value)} aria-label={`${i + 1}. parça kararı`}>
++                              {KARAR_SECENEK.map(([k, e]) => (
++                                <option key={k} value={k} disabled={kilitli(k)}>
++                                  {e}{kilitli(k) ? " (top bitince)" : ""}
++                                </option>
++                              ))}
++                            </select>
++                            <input className={girdi} placeholder={p.karar === "HURDA" || p.karar === "SARTLI_KABUL" ? "Gerekçe" : "Not"} value={p.not} onChange={(e) => parcaDegistir(i, "not", e.target.value)} />
++                            <button type="button" disabled={parcalar.length <= 2} onClick={() => setParcalar(parcalar.filter((_, j) => j !== i))} className="flex h-8 w-8 items-center justify-center rounded-md text-tas-400 hover:bg-unity-acik hover:text-unity disabled:opacity-30" aria-label="Parçayı sil">
++                              <Trash2 className="h-4 w-4" />
++                            </button>
++                          </div>
++                        ))}
++                      </div>
++                      <div className="flex flex-wrap items-center justify-between gap-2">
++                        <button type="button" disabled={parcalar.length >= 20} onClick={() => setParcalar([...parcalar, { miktar: "", karar: "", not: "" }])} className="text-sm font-semibold text-unity hover:underline disabled:opacity-40">
++                          + Parça ekle
++                        </button>
++                        <span className={cn("sayi text-sm font-semibold", Math.abs(toplam - hedef) <= 0.0005 ? "text-uygun" : "text-unity")}>
++                          Toplam {sayi(toplam)} / {sayi(hedef)} {kr.olcuBirimi}
++                        </span>
++                      </div>
++                      <Alan etiket="Ortak gerekçe (satırda yazılmadıysa kullanılır)">
++                        <input className={girdi} value={not} onChange={(e) => setNot(e.target.value)} />
++                      </Alan>
++                      {parcaHatasi && <p className="text-xs text-unity">{parcaHatasi}</p>}
++                      <Button onClick={() => bol.mutate()} disabled={!!parcaHatasi || bol.isPending} className="bg-unity font-semibold hover:bg-unity-koyu">
++                        {bol.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Split className="h-4 w-4" />} Parçalara ayır ve kaydet
++                      </Button>
++                    </>
++                  )}
+                 </div>
+               )}
+-              {yeniEtiket && <EtiketListesi barkodlar={[yeniEtiket]} baslik="Parçanın yeni etiketi: eski karantina etiketinin üstüne yapıştırın" />}
++
++              {basilacak.length > 0 && (
++                <BasilacakEtiketler barkodlar={basilacak} basildi={(b) => ilkBaski.mutate(b)} />
++              )}
++
++              {kalite && kararVerildiMi(kr) && !geriAl && (
++                <Button variant="outline" onClick={() => setGeriAl(true)} className="gap-2">
++                  <RotateCcw className="h-4 w-4" /> Kararı değiştir
++                </Button>
++              )}
++              {kalite && kararVerildiMi(kr) && geriAl && (
++                <div className="space-y-3 rounded-xl border-2 border-dikkat bg-white p-4">
++                  <div className="font-display text-lg font-bold text-murekkep">Kararı geri al</div>
++                  {kontrol.isLoading && <Loader2 className="h-5 w-5 animate-spin text-tas-400" />}
++                  {kontrol.isError && <p className="text-sm text-unity">{hataMesaji(kontrol.error, "Kontrol edilemedi.")}</p>}
++                  {kontrol.data && !kontrol.data.mumkun && (
++                    <p className="rounded-lg bg-sorun-acik px-3 py-2 text-sm text-unity-koyu">
++                      <b>Geri alınamaz.</b> {tr(kontrol.data.neden)}
++                    </p>
++                  )}
++                  {kontrol.data?.mumkun && (
++                    <>
++                      <p className="text-sm text-tas-600">
++                        Şu anki karar: <b className="text-murekkep">{kontrol.data.eskiKarar === "BOLUNDU" ? "Parçalara ayrıldı" : durumAdi(kontrol.data.eskiKarar)}</b>. Geri alınınca:
++                      </p>
++                      <ul className="list-disc space-y-1 pl-5 text-sm text-tas-700">
++                        {etkiCumleleri(kontrol.data).map((c) => (
++                          <li key={c}>{c}</li>
++                        ))}
++                      </ul>
++                      <p className="text-xs text-tas-500">Hiçbir kayıt silinmez; geri alma, kimin yaptığı ve gerekçesiyle geçmişe yazılır. Sonra yeni kararı verirsiniz.</p>
++                      <Alan etiket="Gerekçe (zorunlu)">
++                        <input className={girdi} value={gerekce} onChange={(e) => setGerekce(e.target.value)} placeholder="Yanlış karar verildi, tekrar ölçüldü…" autoFocus />
++                      </Alan>
++                    </>
++                  )}
++                  <div className="flex gap-2">
++                    <Button variant="outline" onClick={() => setGeriAl(false)}>
++                      Vazgeç
++                    </Button>
++                    {kontrol.data?.mumkun && (
++                      <Button onClick={() => geri.mutate()} disabled={gerekce.trim().length < 3 || geri.isPending} className="bg-dikkat font-semibold text-white hover:bg-dikkat/90">
++                        {geri.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />} Kararı geri al
++                      </Button>
++                    )}
++                  </div>
++                </div>
++              )}
++
+               <BilgiKutulari
+                 kutular={[
+                   ["Miktar", `${sayi(miktarOf(kr))} ${kr.olcuBirimi}`],
+                   ["Ayıran", tr(kr.kaydedenAd) || "—"],
+                   ["Lot", kr.lotNo || "—"],
+-                  ["Karar", durumAdi(kr.durum)],
++                  ["Karar", kararAdi(kr)],
+                 ]}
+               />
++              {(kr.kaynakBarkod || kr.altParcalar || kr.yeniBarkod) && (
++                <div className="space-y-2 rounded-lg border border-tas-200 px-4 py-3 text-sm">
++                  {kr.kaynakBarkod && (
++                    <div className="flex items-center gap-2 text-tas-600">
++                      <CornerDownRight className="h-4 w-4 text-tas-400" /> Bölündüğü kayıt:
++                      <button type="button" onClick={() => ac(kr.kaynakBarkod!)} className="font-mono font-semibold text-murekkep hover:text-unity">
++                        {kr.kaynakBarkod}
++                      </button>
++                    </div>
++                  )}
++                  {kr.altParcalar && (
++                    <div className="flex flex-wrap items-center gap-2 text-tas-600">
++                      Alt parçalar:
++                      {kr.altParcalar.split(", ").map((b) => (
++                        <button key={b} type="button" onClick={() => ac(b)} className="rounded-md border border-tas-200 px-2 py-0.5 font-mono text-xs font-semibold text-murekkep hover:border-unity hover:text-unity">
++                          {b}
++                        </button>
++                      ))}
++                    </div>
++                  )}
++                  {kr.yeniBarkod && (
++                    <div className="flex flex-wrap items-center gap-2 text-tas-600">
++                      Yeni parça: <span className="font-mono font-semibold text-murekkep">{kr.yeniBarkod}</span>
++                      <span className="text-xs">· {durumAdi(kr.yeniDurum)} · etiket {kr.yeniEtiketKopya ? "basıldı" : "basılmadı"}</span>
++                      <EtiketBasDugmesi barkod={kr.yeniBarkod} d={{ etiketKopya: kr.yeniEtiketKopya }} yazi="Yeni etiketi bas" />
++                    </div>
++                  )}
++                </div>
++              )}
+               {kr.kararVerenAd && (
+                 <div className="rounded-lg bg-tas-50 px-4 py-3 text-sm text-tas-600">
+-                  <b className="text-murekkep">{tr(kr.kararVerenAd)}</b> · {tarihSaat(kr.kararZamani)} · {durumAdi(kr.durum)}
++                  <b className="text-murekkep">{tr(kr.kararVerenAd)}</b> · {tarihSaat(kr.kararZamani)} · {kararAdi(kr)}
+                   {kr.kararNotu && <div>“{tr(kr.kararNotu)}”</div>}
+                 </div>
+               )}
+-              <Bolum baslik="Karantina etiketi">
++              {!kr.kararVerenAd && kr.geriAlanAd && (
++                <div className="rounded-lg bg-dikkat-acik/50 px-4 py-3 text-sm text-tas-600">
++                  Önceki karar geri alındı: <b className="text-murekkep">{tr(kr.geriAlanAd)}</b> · {tarihSaat(kr.geriAlmaZamani)}
++                  {kr.geriAlmaGerekcesi && <div>“{tr(kr.geriAlmaGerekcesi)}”</div>}
++                </div>
++              )}
++              <Bolum baslik={top ? "Top etiketi" : "Karantina etiketi"}>
+                 <EtiketOnizleme barkod={no} />
+               </Bolum>
+             </div>
+@@ -314,6 +623,34 @@ function KarantinaAyrinti({ kr, no, kararAcik, kapat }: { kr?: KR; no: string; k
+   );
+ }
+ 
++// Karar sonrasi basilacak yeni etiketler. Yazdir penceresi acilinca ilk baski kaydedilir (karar aninda "basildi" sayilmaz).
++function BasilacakEtiketler({ barkodlar, basildi }: { barkodlar: string[]; basildi: (barkod: string) => void }) {
++  const [secili, setSecili] = useState(barkodlar[0]);
++  const gosterilen = barkodlar.includes(secili) ? secili : barkodlar[0];
++  return (
++    <div className="space-y-3 rounded-xl border border-uygun/30 bg-uygun-acik/50 p-4">
++      <div className="text-sm font-semibold text-uygun">
++        Yeni etiket{barkodlar.length > 1 ? "ler" : ""}: basıp parçalara yapıştırın (eski karantina etiketinin üstüne). Basılmayan etiket listede "Etiket basılmadı" olarak kalır.
++      </div>
++      {barkodlar.length > 1 && (
++        <div className="flex flex-wrap gap-1.5">
++          {barkodlar.map((b) => (
++            <button
++              key={b}
++              type="button"
++              onClick={() => setSecili(b)}
++              className={cn("rounded-md border px-2.5 py-1 font-mono text-xs font-semibold transition", gosterilen === b ? "border-murekkep bg-murekkep text-white" : "border-tas-200 bg-white text-tas-600 hover:border-unity hover:text-unity")}
++            >
++              {b}
++            </button>
++          ))}
++        </div>
++      )}
++      <EtiketOnizleme key={gosterilen} barkod={gosterilen} basildi={() => basildi(gosterilen)} />
++    </div>
++  );
++}
++
+ // Son kontrolde karantinaya alinan ya da musteriden iade gelen mamul parcalar. Karar son kontrolde: serbest ya da ret (hurda).
+ type ParcaKr = {
+   barkod: string; miktar: number; olcuBirimi: string; bloke: boolean; lotNo: string; urunKod: string;
+diff --git a/frontend/src/routes/_panel.uretim-emri.tsx b/frontend/src/routes/_panel.uretim-emri.tsx
+index dc0b416..5bf8790 100644
+--- a/frontend/src/routes/_panel.uretim-emri.tsx
++++ b/frontend/src/routes/_panel.uretim-emri.tsx
+@@ -8,7 +8,7 @@
+ import { createFileRoute } from "@tanstack/react-router";
+ import { useEffect, useMemo, useRef, useState } from "react";
+ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+-import { Activity, AlertTriangle, Ban, CheckCircle2, ChevronDown, Flag, Pause, Play, Plus, Loader2, ScanBarcode, ShieldAlert, Ruler, XCircle } from "lucide-react";
++import { Activity, AlertTriangle, Ban, CheckCircle2, ChevronDown, CornerDownRight, Flag, Pause, Play, Plus, Loader2, ScanBarcode, ShieldAlert, Ruler, XCircle } from "lucide-react";
+ import { toast } from "sonner";
+ import { PageHeader } from "@/components/iso/PageHeader";
+ import { KayitTablosu, type KayitSatiri } from "@/components/iso/KayitTablosu";
+@@ -172,17 +172,39 @@ function CiktiDugmesi({ r, acik, ac }: { r: IsEmriSatiri; acik: boolean; ac: ()
+ }
+ 
+ type Cikti = EtiketDurumu & {
+-  barkod: string; tip: "FG_LOT" | "KR"; ilkMiktar: number; olcuBirimi: string; durum: string; olusturmaZamani: string;
++  barkod: string; tip: "FG_LOT" | "KR" | "FG"; ilkMiktar: number; olcuBirimi: string; durum: string; olusturmaZamani: string;
+   hataKodu: string | null; hataAciklama: string | null; kaydedenAd: string | null;
++  kaynakBarkod?: string | null; sartliKabul?: boolean | null;
+ };
+ 
+-// Satirin altinda: is emrinin makaralari ve karantina parcalari, etiket durumu ve "Etiket bas"
++const KR_BEKLEYEN = ["KARAR_BEKLIYOR", "YENIDEN_ISLEME"];
++const KR_KARAR: Record<string, string> = {
++  KARAR_BEKLIYOR: "karar bekliyor",
++  YENIDEN_ISLEME: "yeniden işlemede",
++  OLUMLU: "olumlu",
++  SARTLI_KABUL: "şartlı kabul",
++  HURDA: "hurda",
++  BOLUNDU: "parçalara ayrıldı",
++};
++
++// Satirin altinda: is emrinin makaralari, karantina parcalari ve karantina kararindan cikan yeni parcalar;
++// etiket durumu ve "Etiket bas". Karantinanin alt parcalari ve yeni parcasi kendi karantina satirinin altinda girintili durur.
++// Kural: karantina etiketi yalnizca karar bekleyen parcaya basilir; karar verilince gecerli etiket yeni parcanindir.
+ function IsEmriCiktilari({ no, ciktiAdi }: { no: string; ciktiAdi?: string | null }) {
+   const q = useQuery({ queryKey: ["is-emirleri", no, "ciktilar"], queryFn: () => api<Cikti[]>(`/is-emirleri/${encodeURIComponent(no)}/ciktilar`), refetchInterval: 10_000 });
+   if (q.isLoading) return <Loader2 className="my-2 h-4 w-4 animate-spin text-tas-400" />;
+   if (q.isError) return <p className="text-sm text-unity">{hataMesaji(q.error, "Liste yüklenemedi.")}</p>;
+   const liste = q.data || [];
+   if (!liste.length) return <p className="text-sm text-tas-400">Bu iş emrinde henüz {(ciktiAdi || "makara").toLocaleLowerCase("tr")} ya da karantina yok.</p>;
++  const barkodlar = new Set(liste.map((c) => c.barkod));
++  const kok = liste.filter((c) => !c.kaynakBarkod || !barkodlar.has(c.kaynakBarkod));
++  const altlari = (b: string) => liste.filter((c) => c.kaynakBarkod === b).sort((x, y) => (x.tip === y.tip ? x.barkod.localeCompare(y.barkod) : x.tip === "KR" ? -1 : 1));
++  const satirlar: { c: Cikti; girinti: number }[] = [];
++  const ekle = (c: Cikti, girinti: number) => {
++    satirlar.push({ c, girinti });
++    if (girinti < 5) altlari(c.barkod).forEach((x) => ekle(x, girinti + 1));
++  };
++  kok.forEach((c) => ekle(c, 0));
+   return (
+     <div className="overflow-hidden rounded-lg border border-tas-200 bg-white" onClick={(e) => e.stopPropagation()}>
+       <table className="w-full text-sm">
+@@ -197,31 +219,45 @@ function IsEmriCiktilari({ no, ciktiAdi }: { no: string; ciktiAdi?: string | nul
+           </tr>
+         </thead>
+         <tbody className="divide-y divide-tas-100">
+-          {liste.map((c) => (
+-            <tr key={c.barkod}>
+-              <td className="whitespace-nowrap px-3 py-2">
+-                <BarkodLink barkod={c.barkod} />
+-              </td>
+-              <td className="whitespace-nowrap px-3 py-2 text-xs text-tas-600">
+-                {c.tip === "FG_LOT" ? ciktiAdi || "Makara" : "Karantina"}
+-                {c.hataKodu && <span className="ml-1 text-tas-400">· {c.hataKodu}{c.hataAciklama ? ` ${tr(c.hataAciklama)}` : ""}</span>}
+-              </td>
+-              <td className="sayi whitespace-nowrap px-3 py-2 text-right">
+-                {sayi(c.ilkMiktar)} {c.olcuBirimi}
+-              </td>
+-              <td className="whitespace-nowrap px-3 py-2 text-xs text-tas-500">
+-                {tr(c.kaydedenAd) || "—"} · {tarihSaat(c.olusturmaZamani)}
+-              </td>
+-              <td className="px-3 py-2">
+-                <EtiketRozeti d={c} />
+-              </td>
+-              <td className="px-3 py-1.5">
+-                <div className="flex justify-end">
+-                  <EtiketBasDugmesi barkod={c.barkod} d={c} />
+-                </div>
+-              </td>
+-            </tr>
+-          ))}
++          {satirlar.map(({ c, girinti }) => {
++            const iptal = c.durum === "IPTAL";
++            const krKararli = c.tip === "KR" && !KR_BEKLEYEN.includes(c.durum);
++            return (
++              <tr key={c.barkod} className={cn(iptal && "text-tas-400")}>
++                <td className="whitespace-nowrap px-3 py-2" style={{ paddingLeft: 12 + girinti * 18 }}>
++                  <span className={cn("inline-flex items-center gap-1", iptal && "line-through")}>
++                    {girinti > 0 && <CornerDownRight className="h-3 w-3 text-tas-400" />}
++                    <BarkodLink barkod={c.barkod} />
++                  </span>
++                </td>
++                <td className="whitespace-nowrap px-3 py-2 text-xs text-tas-600">
++                  {c.tip === "FG_LOT" ? ciktiAdi || "Makara" : c.tip === "KR" ? (c.kaynakBarkod ? "Karantina alt parçası" : "Karantina") : "Yeni parça (karantinadan)"}
++                  {c.hataKodu && c.tip === "KR" && !c.kaynakBarkod && <span className="ml-1 text-tas-400">· {c.hataKodu}{c.hataAciklama ? ` ${tr(c.hataAciklama)}` : ""}</span>}
++                  {c.tip === "KR" && <span className={cn("ml-1 font-semibold", KR_BEKLEYEN.includes(c.durum) ? "text-dikkat" : "text-tas-500")}>· {KR_KARAR[c.durum] || durumAdi(c.durum)}</span>}
++                  {c.tip === "FG" && c.sartliKabul && !iptal && <span className="ml-1 font-semibold text-dikkat">· şartlı</span>}
++                  {iptal && <span className="ml-1 font-semibold text-unity">· iptal (karar geri alındı)</span>}
++                </td>
++                <td className="sayi whitespace-nowrap px-3 py-2 text-right">
++                  {sayi(c.ilkMiktar)} {c.olcuBirimi}
++                </td>
++                <td className="whitespace-nowrap px-3 py-2 text-xs text-tas-500">
++                  {tr(c.kaydedenAd) || "—"} · {tarihSaat(c.olusturmaZamani)}
++                </td>
++                <td className="px-3 py-2">
++                  {iptal ? (
++                    <span className="text-[11px] font-semibold text-unity">Geçersiz: basıldıysa parçadan sökün</span>
++                  ) : krKararli ? (
++                    <span className="text-[11px] text-tas-400">Karar verildi: karantina etiketi basılmaz</span>
++                  ) : (
++                    <EtiketRozeti d={c} />
++                  )}
++                </td>
++                <td className="px-3 py-1.5">
++                  <div className="flex justify-end">{!iptal && !krKararli && <EtiketBasDugmesi barkod={c.barkod} d={c} />}</div>
++                </td>
++              </tr>
++            );
++          })}
+         </tbody>
+       </table>
+     </div>
+diff --git a/sunucu/KARANTINA_KARAR_KURULUM.md b/sunucu/KARANTINA_KARAR_KURULUM.md
+new file mode 100644
+index 0000000..12d4e67
+--- /dev/null
++++ b/sunucu/KARANTINA_KARAR_KURULUM.md
+@@ -0,0 +1,131 @@
++# Karantina kararları: geri alma, parçalara ayırma, etiketler (17 Aralık 2026)
++
++Patch: `iso-kys-karantina-karar.patch` (GitHub `f0ba42cc` = sunucu kodu üzerine). Veritabanı yapısı DEĞİŞMEZ (yeni tablo / kolon / migrasyon yok).
++
++## Ne değişiyor?
++
++**F-04 Karantina / Red**
++1. **Kararı değiştir:** Karar verilmiş satırda (ve karar penceresinde) "Kararı değiştir". Gerekçe zorunlu, yalnız kalite. Önce neyin etkileneceğini gösterir, sonra karar geri alınır ve parça yeniden "Karar bekliyor" olur. Hiçbir kayıt silinmez.
++   - Hurda: hurda kaydı kalır, yanına eksi kayıt eklenir (fire / KPI kendiliğinden düzelir).
++   - Olumlu / şartlı: yeni FG numarası **iptal** olur, bir daha kullanılmaz. Etiketi basıldıysa parçadan sökülür, parçadaki KR etiketi yeniden geçerli olur. Yalnızca yeni parça kullanılmadıysa (serbest / depoda, sevkiyata okutulmamış, kesilmemiş, bloke değil) yapılabilir; değilse nedeni yazılır.
++   - Parçalara ayırma: alt parçaların hiçbirinde karar yoksa alt numaralar iptal olur, metre ana kayda döner.
++   - Top (metraj karantinası): kesilmediyse top tekrar karantinaya döner.
++2. **Parçalara ayır:** "5 m'nin 2 m'si olumlu, 3 m'si hurda". Toplam, karantina miktarına eşit olmalı. Her parça `KR-…-01`, `-02` alt numarasını alır ve kendi kararını alır. Karar boş bırakılan parça karantinada kalır (yeni KR etiketi basılır).
++3. Top bitmemişse Olumlu / Şartlı kabul pasif görünür ("Top bitince açılır").
++
++**Etiketler**
++4. Karardan çıkan yeni etiket karar anında "basıldı" sayılmaz; gerçekten basılınca kaydedilir. Basılmadıysa F-04'te "Yeni etiketi bas", Üretim Emri satırında "Etiket bas" çıkar.
++5. Üretim Emri → satırın altı: karantina satırının altında alt parçalar ve yeni parça girintili görünür. Karar verilmiş karantinada "Yeniden bas" kapalı (yanlışlıkla KARANTİNA etiketi basılmasın). İptal numara "Geçersiz: sökün" yazar ve basılamaz.
++6. Şartlı kabul parçanın etiketinde `ŞARTLI KABUL (KR-…)` satırı. Alt karantina parçasının etiketinde `Bölündüğü kayıt: KR-…`.
++
++**Sayılar:** "Karantinaya ayrılan metre" her yerde ana kayıttan sayılır (alt parçalar ikinci kez sayılmaz): Üretim Emri sayaçları, iş emri dengesi, lot dengesi, Genel Bakış, KPI, Makineler, F-04 genel toplamı. Ürün Hikâyesi ve akış diyagramı bölmeyi ve geri almayı gösterir.
++
++**Test:** `backend/scripts/karantina-testi.js` (142 kontrol). Eski testler aynen geçer: akış 452, terminal işlem 118, terminal yazılım 64, terminal sözleşme 87, demo 15/15.
++
++## Kurulum, test, canlıya alma, geri alma
++
++Tümü sırayla. Her adımın beklenen çıktısı yazılı; beklenmeyen bir şey çıkarsa durun.
++
++### 1. Patch'i gönder (MAC'TE)
++```
++scp ~/Downloads/iso-kys-karantina-karar.patch root@178.105.208.113:/opt/iso-kys/
++```
++Beklenen: `100%` ile biten satır.
++
++### 2. Yedekler (SUNUCUDA)
++```
++cd /opt/iso-kys/sunucu
++ZAMAN=$(date +%Y%m%d_%H%M); echo $ZAMAN
++docker compose exec -T yedek sh -c "pg_dump -Fc -f /yedekler/karantina_oncesi_$ZAMAN.dump && pg_restore --list /yedekler/karantina_oncesi_$ZAMAN.dump >/dev/null" && echo "VERITABANI YEDEGI TAMAM"
++cd /opt/iso-kys && git status --short > sunucu/yedekler/kod_durumu_karantina_$ZAMAN.txt && git log -1 --format=%h && echo "KOD DURUMU KAYDEDILDI"
++docker tag iso-kys-api:latest iso-kys-api:karantina-oncesi && docker tag iso-kys-web:latest iso-kys-web:karantina-oncesi && echo "IMAJ YEDEGI TAMAM"
++```
++Beklenen: tarih, `VERITABANI YEDEGI TAMAM`, `f0ba42cc`, `KOD DURUMU KAYDEDILDI`, `IMAJ YEDEGI TAMAM`.
++
++### 3. Patch'i uygula (SUNUCUDA)
++```
++cd /opt/iso-kys
++git apply --check iso-kys-karantina-karar.patch && echo "PATCH UYGULANABILIR"
++```
++Beklenen: `PATCH UYGULANABILIR`. Hata çıkarsa durun, çıktıyı gönderin. Çıktıysa:
++```
++git apply iso-kys-karantina-karar.patch && echo "PATCH UYGULANDI"
++```
++
++### 4. Derle (SUNUCUDA, birkaç dakika). Canlı sistem bu adımda DEĞİŞMEZ.
++```
++cd /opt/iso-kys/sunucu
++docker compose build api web
++```
++Beklenen: sonda `iso-kys-api Built` ve `iso-kys-web Built`, kırmızı `ERROR` yok.
++
++### 5. Test: canlıdan ayrı, geçici veritabanında (SUNUCUDA)
++Geçici iki konteyner açılır (`iso-kys-test-db`, `iso-kys-test-api`), kendi ağlarında; dışarıya port açılmaz, canlı veritabanına dokunmaz.
++```
++cd /opt/iso-kys/sunucu
++docker network create iso-kys-test-ag
++docker run -d --name iso-kys-test-db --network iso-kys-test-ag -e POSTGRES_USER=iso -e POSTGRES_PASSWORD=test1234 -e POSTGRES_DB=iso_db -e TZ=Europe/Istanbul postgres:16-alpine -c timezone=Europe/Istanbul
++docker run -d --name iso-kys-test-api --network iso-kys-test-ag -e NODE_ENV=test -e TZ=Europe/Istanbul -e DATABASE_URL=postgres://iso:test1234@iso-kys-test-db:5432/iso_db -e JWT_SECRET=gecici-test-anahtari-yalnizca-deneme-0123456789 iso-kys-api:latest sh -c "until node src/db/migrate.js --sifirla; do sleep 3; done && node src/db/seed.js && exec node src/server.js"
++sleep 30; docker logs --tail 3 iso-kys-test-api
++```
++Beklenen: son satırda `API calisiyor: ...`. (Görmezseniz 20 sn bekleyip son komutu tekrar çalıştırın.)
++
++Testler (her biri boş veritabanıyla başlar):
++```
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/karantina-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/akis-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/terminal-islem-testi.js" | grep SONUC
++docker exec iso-kys-test-api sh -c "node scripts/demo-sifirla.js --evet" | grep Matematik
++```
++Beklenen: `Sonuc: 142 basarili, 0 basarisiz` · `Sonuc: 452 basarili, 0 basarisiz` · `SONUC: 118 gecti, 0 kaldi` · `Matematik kontrolleri: 15 / 15 dogru`.
++
++Geçici konteynerleri sil (yalnızca bu üç isim):
++```
++docker rm -f -v iso-kys-test-api iso-kys-test-db && docker network rm iso-kys-test-ag && echo "TEST ORTAMI SILINDI"
++```
++Test geçmediyse canlıya almayın: "Kodu geri al" adımını çalıştırıp çıktıyı gönderin.
++
++### 6. Canlıya al (SUNUCUDA)
++```
++cd /opt/iso-kys/sunucu
++docker compose up -d --no-deps api web
++sleep 25; docker compose ps --format 'table {{.Service}}\t{{.Status}}'
++docker compose logs --tail 20 api | grep -E "API calisiyor|HATA"
++```
++Beklenen: `api` ve `web` `Up ...` (api birazdan `healthy`); `db` ve `yedek` eski süreleriyle. Logda `API calisiyor`, `HATA` yok.
++
++### 7. Ekranda (TARAYICIDA, Cmd + Shift + R)
++- F-04: karar verilmiş satırlarda "Kararı değiştir", karar bekleyende "Karar ver" → "Parçalara ayır".
++- Üretim Emri → bir iş emrinin "Top · KR" düğmesi: karantinanın altında yeni parça / alt parçalar.
++- Ürün Hikâyesi → topun "Kısaca ne oldu?" ve akış diyagramı.
++
++### 8. GitHub'ı eşitle (SUNUCUDA, beğendiyseniz)
++```
++cd /opt/iso-kys && git add -A && git commit -m "Karantina: karar geri alma, parcalara ayirma, etiketler" && git push
++```
++
++## Geri alma (beğenmezseniz)
++
++**a) Eski ekranlara dön (hızlı):**
++```
++cd /opt/iso-kys/sunucu
++docker tag iso-kys-api:karantina-oncesi iso-kys-api:latest
++docker tag iso-kys-web:karantina-oncesi iso-kys-web:latest
++docker compose up -d --no-deps --force-recreate api web
++```
++**b) Kodu geri al** (GitHub'a gönderilmediyse):
++```
++cd /opt/iso-kys && git apply -R iso-kys-karantina-karar.patch && echo "KOD GERI ALINDI"
++```
++**c) Veri** (yalnızca yeni sürümde "Parçalara ayır" kullanıldıysa gerekir; eski sürüm alt parçaları iki kez sayar). Ya demo verisini yenileyin (kullanıcılar korunur):
++```
++bash /opt/iso-kys/sunucu/demo-sifirla.sh --evet
++```
++ya da veritabanını kurulum öncesine döndürün (kurulumdan sonra girilen HER kayıt gider):
++```
++cd /opt/iso-kys/sunucu
++YEDEK=$(ls -t yedekler/karantina_oncesi_*.dump | head -1); echo $YEDEK
++docker compose stop api
++docker compose exec -T yedek pg_restore --clean --if-exists --no-owner -d iso_db /$YEDEK
++docker compose up -d --no-deps api
++```

@@ -89,6 +89,7 @@ function satirlar(v: Record<string, any>): { baslik: string; vurgulu?: boolean; 
           `Lot: ${v.lotNo}   Parça ${v.sira}${v.lotParcaSayisi ? ` / ${v.lotParcaSayisi}` : ""}`,
           `Boy: ${v.ilkMiktar} ${v.olcuBirimi}`,
           `Tarih: ${tarihSaat(v.olusturmaZamani)}`,
+          ...(v.ek?.sartliKabul ? [`ŞARTLI KABUL${v.kaynakBarkod ? ` (${v.kaynakBarkod})` : ""}`] : []),
         ],
       };
     case "KR":
@@ -100,6 +101,7 @@ function satirlar(v: Record<string, any>): { baslik: string; vurgulu?: boolean; 
           `Miktar: ${v.ilkMiktar} ${v.olcuBirimi}`,
           `İş emri: ${v.isEmriNo || "-"}   Makine: ${v.makineKod || "-"}`,
           `${tarihSaat(v.olusturmaZamani)}   Operatör: ${v.operatorSicil || "-"}`,
+          ...(v.kaynakBarkod ? [`Bölündüğü kayıt: ${v.kaynakBarkod}`] : []),
         ],
       };
     case "NM":

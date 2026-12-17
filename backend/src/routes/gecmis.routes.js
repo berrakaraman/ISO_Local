@@ -57,7 +57,9 @@ router.get(
         // Karantina kaydi: uretimde ayrilan parca (KR) ya da metrajda karantinaya alinan top (FG_LOT)
         const b = await bir(pool, "SELECT id FROM birim WHERE firma_id = $1 AND barkod = $2 AND tip IN ('KR','FG_LOT')", [F, no]);
         if (!b) throw hatalar.bulunamadi("Karantina kaydi bulunamadi");
-        return res.json(await gecmisGetir(F, [], { birimIds: [b.id] }));
+        // Karardan cikan yeni parca (FG) ve parcalara ayrildiysa alt parcalar da (iptalleri dahil) bu kaydin gecmisidir
+        const ilgili = await pool.query("SELECT id FROM birim WHERE kaynak_birim_id = $1 AND tip IN ('FG','KR')", [b.id]);
+        return res.json(await gecmisGetir(F, [], { birimIds: [b.id, ...ilgili.rows.map((x) => x.id)] }));
       }
       case "SEVKIYAT": {
         const s = await bir(pool, "SELECT id FROM sevkiyat WHERE firma_id = $1 AND no = $2", [F, no]);

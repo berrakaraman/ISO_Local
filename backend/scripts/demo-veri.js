@@ -375,9 +375,12 @@ async function main() {
   const bit4 = await yap(`İşi bitirdi (OR04): ${b(L5, 1)} bobininde kalan 18 kg depoya döndü`, ahmet, "POST", `/is-emirleri/${S4.no}/bitir`, { iadeler: [{ barkod: b(L5, 1), kalanMiktar: 18 }] });
   kontrol("Hikâye 4: 25 + 7 = 32 kg → beklenen 400 m; üretilen 380 top + 20 karantina = 400 m", [400, 400, "TAMAMLANDI"], [bit4.denge.beklenenMetraj, bit4.denge.uretilenToplam, bit4.durum]);
   await an(4, "15:40");
-  await yap("Karantina kararı 6 m: olumlu (tekrar ölçüldü)", berra, "POST", `/kalite/karantina/${kr1.karantina.barkod}/karar`, { karar: "OLUMLU", not: "Tekrar ölçüldü: 12,0 tur/cm, uygun. Parça yeni numarayla stoğa girdi." });
+  const kk1 = await yap("Karantina kararı 6 m: olumlu (tekrar ölçüldü)", berra, "POST", `/kalite/karantina/${kr1.karantina.barkod}/karar`, { karar: "OLUMLU", not: "Tekrar ölçüldü: 12,0 tur/cm, uygun. Parça yeni numarayla stoğa girdi." });
+  // Yeni etiket karar aninda "basildi" sayilmaz; ekrandan basilir
+  await yap(`Yeni etiketi bastı: ${kk1.yeniBirim.barkod}`, berra, "POST", `/birimler/${kk1.yeniBirim.barkod}/ilk-etiket`, {});
   await an(4, "15:43");
-  await yap("Karantina kararı 4 m: şartlı kabul", berra, "POST", `/kalite/karantina/${kr3.karantina.barkod}/karar`, { karar: "SARTLI_KABUL", not: "Sapma 0,05 mm. Arçelik kalite biriminin yazılı onayıyla kabul edildi." });
+  const kk3 = await yap("Karantina kararı 4 m: şartlı kabul", berra, "POST", `/kalite/karantina/${kr3.karantina.barkod}/karar`, { karar: "SARTLI_KABUL", not: "Sapma 0,05 mm. Arçelik kalite biriminin yazılı onayıyla kabul edildi." });
+  await yap(`Yeni etiketi bastı: ${kk3.yeniBirim.barkod}`, berra, "POST", `/birimler/${kk3.yeniBirim.barkod}/ilk-etiket`, {});
   await an(4, "15:46");
   await yap("Karantina kararı 5 m: hurda", berra, "POST", `/kalite/karantina/${kr2.karantina.barkod}/karar`, { karar: "HURDA", not: "Kopuk teller onarılamaz." });
   console.log(`      5 m renk farkı (${kr4.karantina.barkod}) karar bekliyor`);
