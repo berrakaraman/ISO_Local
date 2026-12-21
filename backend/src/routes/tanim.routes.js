@@ -51,7 +51,7 @@ const TURLER = {
   urunler: {
     tablo: "urun",
     sirala: "kod",
-    alanlar: { kod: "kod", ad: "metin", olcuBirimi: "metin?", kesimBoyu: "sayi?", numuneBoyu: "sayi?" },
+    alanlar: { kod: "kod", ad: "metin", olcuBirimi: "metin?", kesimBoyu: "sayi?" },
   },
   // Receteler burada degil: surumlu (Rev 1, 2...) ve cok hammaddeli; asagidaki /receteler uclari (services/recete.js).
   karakteristikler: {
@@ -368,7 +368,6 @@ async function tanimKontrol(c, tabloAdi, F, k, eski = null) {
   }
   if (tabloAdi === "urun") {
     if (k.kesim_boyu !== null && k.kesim_boyu !== undefined && !(num(k.kesim_boyu) > 0)) throw hatalar.gecersiz("Kesim boyu sifirdan buyuk olmali");
-    if (k.numune_boyu !== null && k.numune_boyu !== undefined && !(num(k.numune_boyu) > 0)) throw hatalar.gecersiz("Numune boyu sifirdan buyuk olmali");
   }
 }
 

@@ -136,11 +136,11 @@ async function main() {
     }
 
     const kts = await ekle(
-      "INSERT INTO urun (firma_id, kod, ad, kesim_boyu, numune_boyu) VALUES ($1,'KTS-PET-010','Kablo toplama çorabı 10 mm PET',100,1) RETURNING id",
+      "INSERT INTO urun (firma_id, kod, ad, kesim_boyu) VALUES ($1,'KTS-PET-010','Kablo toplama çorabı 10 mm PET',100) RETURNING id",
       [F],
     );
     const ps = await ekle(
-      "INSERT INTO urun (firma_id, kod, ad, kesim_boyu, numune_boyu) VALUES ($1,'PS-PA6-012','Polyamid spiral 12 mm',50,1) RETURNING id",
+      "INSERT INTO urun (firma_id, kod, ad, kesim_boyu) VALUES ($1,'PS-PA6-012','Polyamid spiral 12 mm',50) RETURNING id",
       [F],
     );
 

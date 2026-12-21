@@ -539,10 +539,23 @@ function KesimPaneli({ lot, kars, bitti }: { lot: LotSatiri; kars: Kar[]; bitti:
 function NumunePaneli({ lot, bitti }: { lot: LotSatiri; bitti: (e?: string[]) => void }) {
   const t = useTanimlar();
   const [yer, setYer] = useState("");
+  // Kesilen boyu kisi kendisi yazar; kutu bos gelir (hazir deger yok)
+  const [boy, setBoy] = useState("");
+  const b = lot.olcuBirimi;
+  const top = Number(lot.kesilmemis);
+  const yazilan = boy.trim() === "" ? null : Number(boy.trim().replace(",", "."));
+  const kalan = yazilan !== null && Number.isFinite(yazilan) ? Math.round((top - yazilan) * 1000) / 1000 : null;
+  const hata =
+    yazilan === null ? null
+    : !Number.isFinite(yazilan) ? "Sayı yazın (ör. 0,8)."
+    : !(Math.round(yazilan * 1000) > 0) ? "Numune boyu sıfırdan büyük olmalı."
+    : kalan !== null && !(kalan > 0) ? `Numune topun tamamı ya da daha uzun olamaz: kesime metre kalmalı (top ${sayi(top)} ${b}).`
+    : null;
+  const gecerli = yazilan !== null && !hata;
   const m = useMutation({
-    mutationFn: () => api<any>(`/lotlar/${lot.no}/numune`, { govde: { arsivYeri: yer || undefined } }),
+    mutationFn: () => api<any>(`/lotlar/${lot.no}/numune`, { govde: { boy: yazilan, arsivYeri: yer || undefined } }),
     onSuccess: (c) => {
-      toast.success(`Şahit numune ${c.numune.barkod} alındı. Topta kalan: ${sayi(c.topKalan)} m. İmha tarihi: ${c.numune.ek?.imhaTarihi}`);
+      toast.success(`Şahit numune ${c.numune.barkod} alındı (${sayi(c.numune.miktar)} ${b}). Topta kalan: ${sayi(c.topKalan)} ${b}. İmha tarihi: ${c.numune.ek?.imhaTarihi}`);
       bitti([c.numune.barkod]);
     },
     onError: (e) => toast.error(hataMesaji(e, "Numune alınamadı.")),
@@ -552,6 +565,23 @@ function NumunePaneli({ lot, bitti }: { lot: LotSatiri; bitti: (e?: string[]) =>
       baslik="Şahit numune"
       aciklama="Kesimden önce bu toptan bir numune kesilir, topun metrajından düşülür ve saklama süresi boyunca arşivlenir. Küçük numune etiketi basılır."
     >
+      <Alan etiket={`Kesilen numune boyu (${b})`} ipucu="Toptan gerçekte kestiğiniz boyu yazın. Ör. 0,8">
+        <input
+          className={girdi}
+          inputMode="decimal"
+          value={boy}
+          onChange={(e) => setBoy(e.target.value)}
+          placeholder="Ölçüp yazın"
+          autoFocus
+        />
+      </Alan>
+      <div className={cn("rounded-lg px-3 py-2 text-sm", hata ? "bg-dikkat-acik text-dikkat" : "bg-tas-50 text-tas-600")}>
+        {hata
+          ? hata
+          : gecerli
+            ? <>Top {sayi(top)} {b} − numune {sayi(yazilan!)} {b} = kesime kalan <b>{sayi(kalan!)}</b> {b}</>
+            : <>Top şu an {sayi(top)} {b}. Numune boyunu yazınca kesime kalan metre burada görünür.</>}
+      </div>
       <Alan etiket="Arşiv yeri">
         <select className={girdi} value={yer} onChange={(e) => setYer(e.target.value)}>
           <option value="">Belirtilmedi</option>
@@ -564,7 +594,7 @@ function NumunePaneli({ lot, bitti }: { lot: LotSatiri; bitti: (e?: string[]) =>
             ))}
         </select>
       </Alan>
-      <Button onClick={() => m.mutate()} disabled={m.isPending} className="bg-unity font-semibold hover:bg-unity-koyu">
+      <Button onClick={() => m.mutate()} disabled={!gecerli || m.isPending} className="bg-unity font-semibold hover:bg-unity-koyu">
         {m.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Archive className="h-4 w-4" />} Numuneyi kaydet ve etiket bas
       </Button>
     </PanelKutusu>

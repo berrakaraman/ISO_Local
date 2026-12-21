@@ -139,12 +139,17 @@ router.post(
   }),
 );
 
-// POST /api/lotlar/:barkod/numune  { arsivYeri? }  -> sahit numune (bolum 9.2)
+// POST /api/lotlar/:barkod/numune  { boy, arsivYeri? }  -> sahit numune (bolum 9.2)
 // Numune kesimden once topun kendisinden kesilir: topun metraji numune boyu kadar azalir.
+// boy: operatorun / kalitenin gercekte kestigi boy (topun biriminde, 0,001 hassasiyetle). Ekran her zaman gonderir.
+// boy gonderilmezse 1 kabul edilir (yalnizca demo verisi ve eski testler icin; eski davranisla ayni).
 router.post(
   "/:barkod/numune",
   rol(ROLLER.KALITE, ROLLER.OPERATOR),
   sar(async (req, res) => {
+    const girilen = d.sayi(req.body.boy, "Numune boyu", { zorunlu: false, pozitif: true });
+    const boy = yuvarla(girilen ?? 1);
+    if (!(boy > 0)) throw hatalar.gecersiz("Numune boyu sifirdan buyuk olmali");
     const sonuc = await tx(async (c) => {
       const F = req.ctx.firmaId;
       const top = await birimBul(c, F, req.params.barkod, { tipler: ["FG_LOT"] });
@@ -155,9 +160,9 @@ router.post(
       if (top.durum !== D.KESIM_BEKLIYOR) {
         throw hatalar.engel(`Numune kesimden once, kesim bekleyen toptan alinir (top durumu: ${top.durum})`, "YANLIS_DURUM");
       }
-      const urun = await bir(c, "SELECT numune_boyu FROM urun WHERE id = $1", [top.urun_id]);
-      const boy = yuvarla(Number(urun.numune_boyu) || 1);
-      if (boy >= Number(top.miktar)) throw hatalar.engel(`Numune boyu (${boy} m) topun kalan metrajindan (${top.miktar} m) kucuk olmali`, "YETERSIZ_MIKTAR");
+      if (boy >= Number(top.miktar)) {
+        throw hatalar.engel(`Numune boyu (${boy} ${top.olcu_birimi}) topun kalan metrajindan (${Number(top.miktar)} ${top.olcu_birimi}) kucuk olmali; kesime metre kalmali`, "YETERSIZ_MIKTAR");
+      }
       const ayar = await firmaAyarlari(c, F);
       const imha = new Date();
       imha.setFullYear(imha.getFullYear() + (ayar.numuneSaklamaYil ?? 3));
@@ -173,7 +178,8 @@ router.post(
       await bagla(c, req.ctx, top.id, nm.id, "NUMUNE", boy);
       await olayYaz(c, req.ctx, {
         tip: OLAY.NUMUNE, birimId: nm.id, karsiBirimId: top.id, miktar: boy, olcuBirimi: nm.olcu_birimi,
-        aciklama: arsivYeri || "", veri: { topKalan: kalan },
+        // boyGirildi: boyu kisi yazdi mi (true) yoksa istek boy gondermedi de 1 mi kabul edildi (false)
+        aciklama: arsivYeri || "", veri: { topKalan: kalan, boyGirildi: girilen !== null },
       });
       return { numune: nm, topKalan: kalan, etiket: await etiketBas(c, req.ctx, nm.id) };
     });

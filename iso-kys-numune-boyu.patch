@@ -1,0 +1,633 @@
+diff --git a/backend/KURULUM.md b/backend/KURULUM.md
+index 53243e40..d042e0d3 100644
+--- a/backend/KURULUM.md
++++ b/backend/KURULUM.md
+@@ -150,7 +150,7 @@ Tüm istekler `Authorization: Bearer <token>` başlığı ister (giriş ve sağl
+ | `GET /api/hammadde/lotlar` · `/lotlar/:no` · `/lotlar/:no/bakiye` | Lot listesi, detay, bakiye kartı | |
+ | `POST /api/is-emirleri` · `GET /api/is-emirleri?makine=&durum=` · `GET /:no` | İş emri aç, listele, kiosk detayı | SEF |
+ | `POST /api/is-emirleri/:no/baslat` · `bagla` · `cikar` · `ilk-parca` · `karantina` · `top-bitir` · `duraklat` · `bitir` · `fark-aciklamasi` · `iptal` · `PATCH /:no` | Kiosk akışı | OPERATOR, SEF, KALITE |
+-| `POST /api/lotlar/:barkod/kesim` · `/numune` · `/birim/:barkod/bol` | Kesim, şahit numune, yeniden kesim | |
++| `POST /api/lotlar/:barkod/kesim` · `/numune` · `/birim/:barkod/bol` | Kesim, şahit numune (`{ boy, arsivYeri? }`: kesilen boyu kişi yazar), yeniden kesim | |
+ | `GET /api/kalite/bekleyenler` | İlk parça, karantina, son kontrol, hammadde kontrol bekleyenler | |
+ | `POST /api/kalite/karantina/:barkod/karar` | OLUMLU / YENIDEN_ISLEME / HURDA / SARTLI_KABUL | KALITE |
+ | `POST /api/kalite/son-kontrol` | Parça ya da lot: SERBEST / KARANTINA / RET | KALITE |
+diff --git a/backend/scripts/numune-testi.js b/backend/scripts/numune-testi.js
+new file mode 100644
+index 00000000..2bb35d1f
+--- /dev/null
++++ b/backend/scripts/numune-testi.js
+@@ -0,0 +1,199 @@
++// Sahit numune boyu testi (21 Aralik 2026): numunenin boyunu kesen kisi yazar.
++// Kayit YAZAR: yalnizca BOS bir test veritabaninda calistirin (gercek sunucuda CALISTIRMAYIN).
++//   npm run db:reset   (sonra API'yi baslatin)
++//   node scripts/numune-testi.js
++//
++// Senaryo (ekrandaki FG-2612-0002'ye benzer): OR03'te makine basinda 5 m karantina + 5 m top = 10 m.
++//   Top 5 m: 5 / 6 / 0 / -1 / "abc" / 0,0001 m numune reddedilir; "0,8" kabul edilir -> top 4,2 m.
++//   Kesim 4,2 m -> son kontrol serbest. Denge: giris 5 + 5 = 10 = numune 0,8 + uygun 4,2 + karar bekleyen 5.
++//   Ikinci top 20 m: boy gonderilmez -> eski davranis 1 m (demo ve eski testler icin).
++//   Ucuncu top 12 m: operator 1,2345 m yazar -> 1,235 m (1 mm hassasiyet).
++//   Urun tanimi: numune_boyu kolonu yok; Tanimlar listesinde numuneBoyu yok; gonderilirse yok sayilir.
++const API = process.env.API || "http://localhost:5001/api";
++const { pool: db } = require("../src/config/db");
++const sql = async (q, p) => (await db.query(q, p)).rows;
++
++let gecen = 0;
++let kalan = 0;
++const tamam = (ad) => {
++  gecen++;
++  console.log(`  ✔ ${ad}`);
++};
++const hata = (ad, detay) => {
++  kalan++;
++  console.log(`  ✘ ${ad}\n      ${detay}`);
++};
++async function istek(token, yontem, yol, govde) {
++  const r = await fetch(`${API}${yol}`, {
++    method: yontem,
++    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
++    body: govde ? JSON.stringify(govde) : undefined,
++  });
++  return { durum: r.status, veri: await r.json().catch(() => ({})) };
++}
++async function ok(ad, token, yontem, yol, govde) {
++  const r = await istek(token, yontem, yol, govde);
++  if (r.durum >= 200 && r.durum < 300) tamam(ad);
++  else hata(ad, `${r.durum} ${JSON.stringify(r.veri)}`);
++  return r.veri;
++}
++async function engel(ad, beklenenKod, token, yontem, yol, govde) {
++  const r = await istek(token, yontem, yol, govde);
++  if (r.durum >= 400 && r.veri?.hata?.kod === beklenenKod) tamam(`${ad} -> engellendi (${beklenenKod})`);
++  else hata(ad, `Beklenen ${beklenenKod}, gelen ${r.durum} ${JSON.stringify(r.veri)}`);
++  return r.veri;
++}
++function esit(ad, gercek, beklenen) {
++  if (JSON.stringify(gercek) === JSON.stringify(beklenen)) tamam(`${ad} = ${JSON.stringify(gercek)}`);
++  else hata(ad, `beklenen ${JSON.stringify(beklenen)}, gelen ${JSON.stringify(gercek)}`);
++}
++const birim = async (barkod) => (await sql("SELECT * FROM birim WHERE barkod = $1", [barkod]))[0];
++const durumMiktar = async (barkod) => {
++  const b = await birim(barkod);
++  return b ? [b.durum, Number(b.miktar)] : null;
++};
++const numuneOlayi = async (nm) =>
++  (await sql("SELECT o.miktar, o.veri FROM olay o JOIN birim b ON b.id = o.birim_id WHERE b.barkod = $1 AND o.tip = 'NUMUNE'", [nm]))[0];
++
++async function main() {
++  console.log(`\nAPI: ${API}\n`);
++  if ((await istek(null, "GET", "/saglik")).durum !== 200) {
++    console.log("API'ye ulasilamadi. Once API'yi baslatin.");
++    process.exit(1);
++  }
++
++  console.log("1) Urun tanimi: numune boyu alani kalkti");
++  const giris = async (k, s) => (await ok(`${k} giris`, null, "POST", "/auth/giris", { kullaniciAdi: k, sifre: s })).token;
++  const depo = await giris("ayse", "Ayse.1234");
++  const kalite = await giris("berra", "Berra.1234");
++  const sef = await giris("mehmet", "Mehmet.1234");
++  const op = await giris("ahmet", "Ahmet.1234");
++  const kolon = await sql("SELECT 1 FROM information_schema.columns WHERE table_name = 'urun' AND column_name = 'numune_boyu'");
++  esit("Veritabaninda urun.numune_boyu kolonu yok", kolon.length, 0);
++  const goc = await sql("SELECT 1 FROM _migration WHERE ad = '015_numune_boyu_kaldir.sql'");
++  esit("Migrasyon 015 kayitli", goc.length, 1);
++  const t = await ok("Tanimlar", depo, "GET", "/tanimlar");
++  const urun = t.urunler.find((x) => x.kod === "KTS-PET-010");
++  esit("Tanimlar listesinde numuneBoyu yok", Object.keys(urun).includes("numuneBoyu"), false);
++  esit("Kesim boyu yerinde (100)", Number(urun.kesimBoyu), 100);
++  // Eski bir sekme numuneBoyu gonderse bile urun kaydi bozulmaz (alan yok sayilir). berra yonetici.
++  const yeni = await istek(kalite, "POST", "/tanimlar/urunler", { kod: "TST-NM-01", ad: "Numune test urunu", olcuBirimi: "m", kesimBoyu: 10, numuneBoyu: 2 });
++  esit("numuneBoyu gonderilen urun yine de kaydedildi", yeni.durum, 201);
++  const kayit = (await sql("SELECT kod, kesim_boyu FROM urun WHERE kod = 'TST-NM-01'"))[0];
++  esit("Kayit: kod / kesim boyu", kayit ? [kayit.kod, Number(kayit.kesim_boyu)] : null, ["TST-NM-01", 10]);
++
++  console.log("\n2) Hazirlik: mal kabul, is emri, ilk parca, 5 m karantina, 5 m top");
++  const pet = t.malzemeler.find((x) => x.kod === "PET-025");
++  const or3 = t.makineler.find((x) => x.kod === "OR03");
++  const kar = (asama) => t.karakteristikler.filter((x) => x.urunId === urun.id && x.asama === asama);
++  const olc = (asama, f = (k) => k.nominal) => ({ olcumler: kar(asama).map((k) => ({ karakteristikId: k.id, deger: f(k) })) });
++  const kaliteKisi = (await ok("Kalite kisileri", depo, "GET", "/onaylar/kisiler?rol=KALITE")).find((x) => x.roller.includes("KALITE"));
++  const kabul = await ok("Mal kabul 2 x 25 kg", depo, "POST", "/hammadde/kabul", {
++    malzemeId: pet.id, tedarikciId: t.tedarikciler[0].id, tedarikciLot: "TF-NM-01", ambalajlar: [25, 25], atananId: kaliteKisi.id,
++  });
++  await ok("Giris kontrolu kabul", kalite, "POST", `/hammadde/lotlar/${kabul.lot.no}/kontrol`, { karar: "KABUL" });
++  const ie1 = await ok("Is emri OR03 100 m", sef, "POST", "/is-emirleri", { urunId: urun.id, makineId: or3.id, hedefMiktar: 100, atananId: kaliteKisi.id });
++  const ie = ie1.isEmri.no;
++  await ok("Is emri onayi", kalite, "POST", `/onaylar/${ie1.onay.id}/karar`, { durum: "ONAYLANDI" });
++  await ok("Baslat", op, "POST", `/is-emirleri/${ie}/baslat`);
++  for (const b of kabul.birimler) await ok(`${b.barkod} makineye`, op, "POST", `/is-emirleri/${ie}/bagla`, { barkod: b.barkod });
++  await ok("Ilk parca uygun", kalite, "POST", `/is-emirleri/${ie}/ilk-parca`, olc("ILK_PARCA"));
++  const KR = (await ok("Makine basinda karantina 5 m", op, "POST", `/is-emirleri/${ie}/karantina`, { hataKodu: "H-03", miktar: 5 })).karantina.barkod;
++  const top1 = await ok("Topu bitir 5 m", op, "POST", `/is-emirleri/${ie}/top-bitir`, { metraj: 5 });
++  const L1 = top1.lot.no;
++
++  console.log("\n3) Yanlis boylar reddedilir, top degismez");
++  const yol = `/lotlar/${L1}/numune`;
++  await engel("Topun tamami (5 m)", "YETERSIZ_MIKTAR", op, "POST", yol, { boy: 5 });
++  await engel("Toptan uzun (6 m)", "YETERSIZ_MIKTAR", op, "POST", yol, { boy: 6 });
++  await engel("Sifir", "GECERSIZ_ISTEK", op, "POST", yol, { boy: 0 });
++  await engel("Eksi (-1)", "GECERSIZ_ISTEK", op, "POST", yol, { boy: -1 });
++  await engel("Yazi (abc)", "GECERSIZ_ISTEK", op, "POST", yol, { boy: "abc" });
++  await engel("1 mm'den kisa (0,0001)", "GECERSIZ_ISTEK", op, "POST", yol, { boy: "0,0001" });
++  esit("Top hala 5 m, kesim bekliyor", await durumMiktar(L1), ["KESIM_BEKLIYOR", 5]);
++  esit("Numune kaydi olusmadi", await birim(`NM-${L1}`), undefined);
++  await engel("Numunesiz kesim", "NUMUNE_YOK", op, "POST", `/lotlar/${L1}/kesim`, { parcalar: [4], ...olc("METRAJ") });
++  const depoYetki = await istek(depo, "POST", yol, { boy: 1 });
++  esit("Depo numune alamaz (yetki)", depoYetki.durum, 403);
++
++  console.log("\n4) Operator 0,8 m yazar");
++  const nm = await ok("Numune 0,8 m (virgullu yazi)", op, "POST", yol, { boy: "0,8", arsivYeri: "YR-NUM-01" });
++  const NM = nm.numune?.barkod;
++  esit("Numune barkodu", NM, `NM-${L1}`);
++  esit("Cevap: numune miktari / topta kalan", [Number(nm.numune?.miktar), Number(nm.topKalan)], [0.8, 4.2]);
++  esit("Numune kaydi: arsivde 0,8 m", await durumMiktar(NM), ["ARSIVDE", 0.8]);
++  esit("Numune ilk miktari 0,8", Number((await birim(NM)).ilk_miktar), 0.8);
++  esit("Top: 5 - 0,8 = 4,2 m", await durumMiktar(L1), ["KESIM_BEKLIYOR", 4.2]);
++  const ol1 = await numuneOlayi(NM);
++  esit("Olay gunlugu: miktar / topKalan / boyu kisi yazdi", [Number(ol1.miktar), ol1.veri.topKalan, ol1.veri.boyGirildi], [0.8, 4.2, true]);
++  const bag = await sql("SELECT bb.miktar FROM birim_bagi bb JOIN birim n ON n.id = bb.hedef_id WHERE n.barkod = $1 AND bb.tip = 'NUMUNE'", [NM]);
++  esit("Soy agaci bagi: top -> numune 0,8", bag.map((x) => Number(x.miktar)), [0.8]);
++  await engel("Ayni toptan ikinci numune", "ZATEN_VAR", kalite, "POST", yol, { boy: 0.5 });
++
++  console.log("\n5) Bagli ekranlar ayni sayiyi gosterir");
++  const lot1 = (await ok("Lot ayrintisi", sef, "GET", `/lotlar/${L1}`)).lot;
++  esit("Lot: numune / kesilmemis / top metraji", [Number(lot1.numune), Number(lot1.kesilmemis), Number(lot1.topMetraji)], [0.8, 4.2, 5]);
++  esit("Denge: giris 10 = dagilim 10, tutuyor", [lot1.denge.toplam, lot1.denge.dagilimToplam, lot1.denge.tutuyor], [10, 10, true]);
++  const liste = (await ok("Lot listesi", sef, "GET", "/lotlar")).find((x) => x.no === L1);
++  esit("Listede numune 0,8", Number(liste.numune), 0.8);
++  const arsiv = (await ok("Numune arsivi", kalite, "GET", "/kalite/numuneler")).find((x) => x.barkod === NM);
++  esit("Numune arsivinde 0,8 m", arsiv ? Number(arsiv.miktar ?? arsiv.ilkMiktar) : null, 0.8);
++  const oz = await ok("Urun hikayesi (top)", kalite, "GET", `/izlenebilirlik/${L1}/ozet`);
++  esit("Hikayede 'Sahit numune alindi: 0,8 m'", /Şahit numune alındı: 0,8 m/.test(JSON.stringify(oz)), true);
++  const ozNm = await ok("Urun hikayesi (numune)", kalite, "GET", `/izlenebilirlik/${NM}/ozet`);
++  esit("Numunenin hikayesinde 0,8", /0,8/.test(JSON.stringify(ozNm)), true);
++  const agac = await ok("Soy agaci (numune)", kalite, "GET", `/izlenebilirlik/${NM}`);
++  esit("Soy agacinda top ve numune", [agac.dugumler.some((x) => x.barkod === L1), agac.dugumler.some((x) => x.barkod === NM)], [true, true]);
++  const et = await ok("Numune etiketi", op, "GET", `/birimler/${NM}/etiket`);
++  esit("Etiket barkodu numune", et.barkod, NM);
++
++  console.log("\n6) Kesim ve son kontrol: hesap 4,2 m uzerinden");
++  const kes = await ok("Kesim 4,2 m", op, "POST", `/lotlar/${L1}/kesim`, { parcalar: [4.2], ...olc("METRAJ") });
++  esit("Kesim hesabi: top / parca / fire", [kes.hesap?.topMetre, kes.hesap?.parcaToplam, kes.hesap?.fire], [4.2, 4.2, 0]);
++  await ok("Son kontrol serbest", kalite, "POST", "/kalite/son-kontrol", { lotNo: L1, karar: "SERBEST" });
++  const lot1b = (await ok("Lot ayrintisi (kesimden sonra)", sef, "GET", `/lotlar/${L1}`)).lot;
++  const dg = lot1b.denge.dagilim;
++  esit("Dagilim: numune / uygun / karar bekleyen / kesilmemis", [dg.numune, dg.uygun, dg.karantinaBekleyen, dg.kesilmemis], [0.8, 4.2, 5, 0]);
++  esit("0,8 + 4,2 + 5 = 10 = giris, tutuyor", [lot1b.denge.dagilimToplam, lot1b.denge.toplam, lot1b.denge.tutuyor], [10, 10, true]);
++  esit("Karantina parcasina dokunulmadi", await durumMiktar(KR), ["KARAR_BEKLIYOR", 5]);
++
++  console.log("\n7) Boy gonderilmezse eski davranis: 1 m");
++  await ok("Yeni topun olcumu (kalite)", kalite, "POST", `/is-emirleri/${ie}/proses-olcum`, olc("PROSES"));
++  const top2 = await ok("Ikinci top 20 m", op, "POST", `/is-emirleri/${ie}/top-bitir`, { metraj: 20 });
++  const L2 = top2.lot.no;
++  const nm2 = await ok("Numune, boy yok", kalite, "POST", `/lotlar/${L2}/numune`, {});
++  esit("1 m alindi, top 19 m", [Number(nm2.numune?.miktar), Number(nm2.topKalan)], [1, 19]);
++  const ol2 = await numuneOlayi(`NM-${L2}`);
++  esit("Olay gunlugu: boyu kisi yazmadi", ol2.veri.boyGirildi, false);
++
++  console.log("\n8) Hassasiyet: 1 mm");
++  await ok("Yeni topun olcumu (kalite)", kalite, "POST", `/is-emirleri/${ie}/proses-olcum`, olc("PROSES"));
++  const top3 = await ok("Ucuncu top 12 m", op, "POST", `/is-emirleri/${ie}/top-bitir`, { metraj: 12 });
++  const L3 = top3.lot.no;
++  const nm3 = await ok("Numune 1,2345 m", op, "POST", `/lotlar/${L3}/numune`, { boy: "1,2345" });
++  esit("1,235 m alindi, top 10,765 m", [Number(nm3.numune?.miktar), Number(nm3.topKalan)], [1.235, 10.765]);
++  const lot3 = (await ok("Lot 3", sef, "GET", `/lotlar/${L3}`)).lot;
++  esit("Lot 3 dengesi: 12 = 1,235 + 10,765", [lot3.denge.toplam, lot3.denge.dagilimToplam, lot3.denge.tutuyor], [12, 12, true]);
++
++  console.log("\n9) Hammadde bakiye karti ve Bugun");
++  const bk = await ok("Hammadde bakiye karti", kalite, "GET", `/hammadde/lotlar/${kabul.lot.no}/bakiye`);
++  const ur = JSON.stringify(bk);
++  const satirlar = [L1, L2, L3].map((no) => {
++    const m = ur.match(new RegExp(`"lotNo":"${no}"[^}]*?"numuneMetre":([0-9.]+)`));
++    return m ? Number(m[1]) : null;
++  });
++  esit("Bakiye kartinda toplarin numune metresi", satirlar, [0.8, 1, 1.235]);
++  esit("Bakiye kartinda butun toplarin dengesi tutuyor", (ur.match(/"dengeTutuyor":false/g) || []).length, 0);
++  await ok("Bugun sayfasi ozeti aciliyor", sef, "GET", "/panel/ozet");
++  await ok("Is emri ayrintisi aciliyor", sef, "GET", `/is-emirleri/${ie}`);
++
++  console.log(`\nSonuc: ${gecen} basarili, ${kalan} basarisiz`);
++  await db.end();
++  process.exit(kalan ? 1 : 0);
++}
++
++main().catch(async (e) => {
++  console.error(e);
++  await db.end().catch(() => {});
++  process.exit(1);
++});
+diff --git a/backend/src/db/migrations/015_numune_boyu_kaldir.sql b/backend/src/db/migrations/015_numune_boyu_kaldir.sql
+new file mode 100644
+index 00000000..40ac13d1
+--- /dev/null
++++ b/backend/src/db/migrations/015_numune_boyu_kaldir.sql
+@@ -0,0 +1,9 @@
++-- =====================================================================
++-- 015 - Sahit numune boyu artik urun tanimindan gelmez
++--
++-- Numune alinirken kesilen boyu operator / kalite kendisi yazar (Uretim -> Toplar ve kesim
++-- -> Sahit numune). Urundeki sabit "numune boyu" alani kaldirilir.
++-- Alinmis numunelerin boyu numune kaydinda (birim) ve olay gunlugunde durur; bunlara dokunulmaz.
++-- Geri alma: sunucu/geri-al-015.sql
++-- =====================================================================
++ALTER TABLE urun DROP COLUMN IF EXISTS numune_boyu;
+diff --git a/backend/src/db/seed.js b/backend/src/db/seed.js
+index 28859a89..ff2530e0 100644
+--- a/backend/src/db/seed.js
++++ b/backend/src/db/seed.js
+@@ -136,11 +136,11 @@ async function main() {
+     }
+ 
+     const kts = await ekle(
+-      "INSERT INTO urun (firma_id, kod, ad, kesim_boyu, numune_boyu) VALUES ($1,'KTS-PET-010','Kablo toplama çorabı 10 mm PET',100,1) RETURNING id",
++      "INSERT INTO urun (firma_id, kod, ad, kesim_boyu) VALUES ($1,'KTS-PET-010','Kablo toplama çorabı 10 mm PET',100) RETURNING id",
+       [F],
+     );
+     const ps = await ekle(
+-      "INSERT INTO urun (firma_id, kod, ad, kesim_boyu, numune_boyu) VALUES ($1,'PS-PA6-012','Polyamid spiral 12 mm',50,1) RETURNING id",
++      "INSERT INTO urun (firma_id, kod, ad, kesim_boyu) VALUES ($1,'PS-PA6-012','Polyamid spiral 12 mm',50) RETURNING id",
+       [F],
+     );
+ 
+diff --git a/backend/src/routes/lot.routes.js b/backend/src/routes/lot.routes.js
+index a3bbd450..c9994309 100644
+--- a/backend/src/routes/lot.routes.js
++++ b/backend/src/routes/lot.routes.js
+@@ -139,12 +139,17 @@ router.post(
+   }),
+ );
+ 
+-// POST /api/lotlar/:barkod/numune  { arsivYeri? }  -> sahit numune (bolum 9.2)
++// POST /api/lotlar/:barkod/numune  { boy, arsivYeri? }  -> sahit numune (bolum 9.2)
+ // Numune kesimden once topun kendisinden kesilir: topun metraji numune boyu kadar azalir.
++// boy: operatorun / kalitenin gercekte kestigi boy (topun biriminde, 0,001 hassasiyetle). Ekran her zaman gonderir.
++// boy gonderilmezse 1 kabul edilir (yalnizca demo verisi ve eski testler icin; eski davranisla ayni).
+ router.post(
+   "/:barkod/numune",
+   rol(ROLLER.KALITE, ROLLER.OPERATOR),
+   sar(async (req, res) => {
++    const girilen = d.sayi(req.body.boy, "Numune boyu", { zorunlu: false, pozitif: true });
++    const boy = yuvarla(girilen ?? 1);
++    if (!(boy > 0)) throw hatalar.gecersiz("Numune boyu sifirdan buyuk olmali");
+     const sonuc = await tx(async (c) => {
+       const F = req.ctx.firmaId;
+       const top = await birimBul(c, F, req.params.barkod, { tipler: ["FG_LOT"] });
+@@ -155,9 +160,9 @@ router.post(
+       if (top.durum !== D.KESIM_BEKLIYOR) {
+         throw hatalar.engel(`Numune kesimden once, kesim bekleyen toptan alinir (top durumu: ${top.durum})`, "YANLIS_DURUM");
+       }
+-      const urun = await bir(c, "SELECT numune_boyu FROM urun WHERE id = $1", [top.urun_id]);
+-      const boy = yuvarla(Number(urun.numune_boyu) || 1);
+-      if (boy >= Number(top.miktar)) throw hatalar.engel(`Numune boyu (${boy} m) topun kalan metrajindan (${top.miktar} m) kucuk olmali`, "YETERSIZ_MIKTAR");
++      if (boy >= Number(top.miktar)) {
++        throw hatalar.engel(`Numune boyu (${boy} ${top.olcu_birimi}) topun kalan metrajindan (${Number(top.miktar)} ${top.olcu_birimi}) kucuk olmali; kesime metre kalmali`, "YETERSIZ_MIKTAR");
++      }
+       const ayar = await firmaAyarlari(c, F);
+       const imha = new Date();
+       imha.setFullYear(imha.getFullYear() + (ayar.numuneSaklamaYil ?? 3));
+@@ -173,7 +178,8 @@ router.post(
+       await bagla(c, req.ctx, top.id, nm.id, "NUMUNE", boy);
+       await olayYaz(c, req.ctx, {
+         tip: OLAY.NUMUNE, birimId: nm.id, karsiBirimId: top.id, miktar: boy, olcuBirimi: nm.olcu_birimi,
+-        aciklama: arsivYeri || "", veri: { topKalan: kalan },
++        // boyGirildi: boyu kisi yazdi mi (true) yoksa istek boy gondermedi de 1 mi kabul edildi (false)
++        aciklama: arsivYeri || "", veri: { topKalan: kalan, boyGirildi: girilen !== null },
+       });
+       return { numune: nm, topKalan: kalan, etiket: await etiketBas(c, req.ctx, nm.id) };
+     });
+diff --git a/backend/src/routes/tanim.routes.js b/backend/src/routes/tanim.routes.js
+index e30dfcf6..e0fd75dc 100644
+--- a/backend/src/routes/tanim.routes.js
++++ b/backend/src/routes/tanim.routes.js
+@@ -51,7 +51,7 @@ const TURLER = {
+   urunler: {
+     tablo: "urun",
+     sirala: "kod",
+-    alanlar: { kod: "kod", ad: "metin", olcuBirimi: "metin?", kesimBoyu: "sayi?", numuneBoyu: "sayi?" },
++    alanlar: { kod: "kod", ad: "metin", olcuBirimi: "metin?", kesimBoyu: "sayi?" },
+   },
+   // Receteler burada degil: surumlu (Rev 1, 2...) ve cok hammaddeli; asagidaki /receteler uclari (services/recete.js).
+   karakteristikler: {
+@@ -368,7 +368,6 @@ async function tanimKontrol(c, tabloAdi, F, k, eski = null) {
+   }
+   if (tabloAdi === "urun") {
+     if (k.kesim_boyu !== null && k.kesim_boyu !== undefined && !(num(k.kesim_boyu) > 0)) throw hatalar.gecersiz("Kesim boyu sifirdan buyuk olmali");
+-    if (k.numune_boyu !== null && k.numune_boyu !== undefined && !(num(k.numune_boyu) > 0)) throw hatalar.gecersiz("Numune boyu sifirdan buyuk olmali");
+   }
+ }
+ 
+diff --git a/frontend/src/routes/_panel.surec.tsx b/frontend/src/routes/_panel.surec.tsx
+index 0481c68b..dd89b5be 100644
+--- a/frontend/src/routes/_panel.surec.tsx
++++ b/frontend/src/routes/_panel.surec.tsx
+@@ -69,7 +69,7 @@ const AKISLAR: Akis[] = [
+       { rol: "Operatör", ekran: "Üretim → Toplar ve kesim (ya da İş emirleri)", yol: "/uretim?sekme=toplar", dugme: "Makara bitti", ne: "Dolan makaranın (topun) metresini yazar; sistem lot numarası verir, etiketini çıkarır. Yeni makarayı takar.", durdurur: "Makinedeki hammadde sonradan karantinaya alındıysa makara kapatılamaz.", kod: "HAMMADDE_ONAYSIZ" },
+       { rol: "Kalite", ekran: "Bugün → Makara ölçümü", yol: "/panel", dugme: "Yeni makara ölçümü", ne: "Makine cinsinde 'makara değişiminde' seçildiyse iş kaliteye paslanır: kalite yeni makaranın başından ölçer. Uygunsa üretim sürer; sınır dışıysa iş durur, ayar düzeltilip yeniden ölçülür. Her makaranın ölçümü ayrıdır; ölçüm makaranın etiketine ve Ürün Hikâyesi'ne yazılır.", durdurur: "Yeni makara ölçülmeden bir sonraki makara kapatılamaz. Kalite belirlenen sürede ölçmezse makine kırmızı yanar.", kod: "MAKARA_OLCUMU_BEKLIYOR" },
+       { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "İşi bitir", ne: "Artan malzemeyi tartıp yazar, depoya geri gönderir. Sistem harcanan hammaddeyi reçeteyle karşılaştırır: fark %3'ü geçerse şeften açıklama ister." },
+-      { rol: "Kalite", ekran: "Üretim → Toplar ve kesim", yol: "/uretim?sekme=toplar", dugme: "Numune al", ne: "Topun kendisinden şahit numune alır ve numune dolabına koyar. Yıllar sonra şikâyet gelirse bu numuneye bakılır.", durdurur: "Numune alınmadan top kesilemez.", kod: "NUMUNE_YOK" },
++      { rol: "Kalite", ekran: "Üretim → Toplar ve kesim", yol: "/uretim?sekme=toplar", dugme: "Numune al", ne: "Topun kendisinden şahit numune keser, kestiği boyu yazar ve numune dolabına koyar. Yıllar sonra şikâyet gelirse bu numuneye bakılır.", durdurur: "Numune alınmadan top kesilemez.", kod: "NUMUNE_YOK" },
+       { rol: "Operatör", ekran: "Üretim → Toplar ve kesim", yol: "/uretim?sekme=toplar", dugme: "Kes ve etiket bas", ne: "Topu müşterinin istediği boylarda keser (örneğin 100'er metre). Her parça aynı lotun -01, -02 diye numaralanan bir parçası olur.", durdurur: "Parçaların toplamı topu aşamaz; ölçüm sınır dışıysa top kesilmez, karantinaya gider.", kod: "KESIM_FAZLA" },
+       { rol: "Kalite", ekran: "Kalite → Son kontrol", yol: "/kalite?sekme=son-kontrol", dugme: "Son kontrol", ne: "Parçaları müşteriye gitmeden son kez kontrol eder: serbest, karantina ya da ret.", durdurur: "Bloke edilmiş parça serbest bırakılamaz.", kod: "BLOKE" },
+       { rol: "Depo", ekran: "Sevkiyat", yol: "/tablo/sevkiyat", dugme: "Yeni sevkiyat", ne: "Müşteriyi seçer, gönderilecek parçaları tek tek okutur ve kaliteye onaya gönderir.", durdurur: "Serbest bırakılmamış, karantinadaki ya da bloke parça okutulamaz." },
+diff --git a/frontend/src/routes/_panel.tanimlar.tsx b/frontend/src/routes/_panel.tanimlar.tsx
+index 72e4e849..f72aafbb 100644
+--- a/frontend/src/routes/_panel.tanimlar.tsx
++++ b/frontend/src/routes/_panel.tanimlar.tsx
+@@ -118,7 +118,6 @@ const TURLER: Tur[] = [
+     { ad: "olcuBirimi", etiket: "Birim", tip: "secim", secenekler: [["m", "m"], ["kg", "kg"], ["adet", "adet"]],
+       aciklama: "Ürünün sayıldığı birim. Üretim, kesim, sevkiyat ve reçete hesabı bu birimle yapılır. Boş: m." },
+     { ad: "kesimBoyu", etiket: "Kesim boyu (m)", tip: "sayi", aciklama: "Toptan kesilen standart parçanın boyu. Kesim ekranında hazır gelir; her kesimde değiştirilebilir." },
+-    { ad: "numuneBoyu", etiket: "Numune boyu (m)", tip: "sayi", aciklama: "Her toptan kesimden önce ayrılan şahit numunenin boyu. Boş: 1 m." },
+   ] },
+   // Receteler kendi ekraninda (components/tanimlar/Receteler.tsx): surumlu, cok hammaddeli, fire payi isteğe bagli
+   { id: "receteler", ad: "Reçeteler", tekil: "reçete", aktifYok: true, alanlar: [] },
+@@ -915,7 +914,7 @@ const AYAR_SAYI: [string, string, string][] = [
+ const AYAR_BOOL: [string, string, string][] = [
+   ["isEmriOnayZorunlu", "Onaylanmamış iş emri başlatılamaz", "Açık: iş emri açılırken onaylayacak kişi seçilir, onaylanmadan üretime alınamaz. Onaydan sonra miktar / makine / ürün değişirse onay sıfırlanır."],
+   ["sevkiyatOnayZorunlu", "Onaylanmamış sevkiyat sevk edilemez", "Açık: sevkiyatı kalite onaylamadan irsaliye kesilemez. Onaydan sonra yük değişirse onay sıfırlanır."],
+-  ["numuneZorunlu", "Şahit numune alınmadan top kesilemez", "Açık: her toptan kesimden önce şahit numune ayrılmalı (boyu Ürünler → Numune boyu)."],
++  ["numuneZorunlu", "Şahit numune alınmadan top kesilemez", "Açık: her toptan kesimden önce şahit numune ayrılmalı. Kesilen boyu numuneyi alan kişi yazar (Üretim → Toplar ve kesim → Şahit numune)."],
+   ["olcumAletiZorunlu", "Her ölçümde kalibrasyonu geçerli alet seçilmeli", "Açık: ilk parça, proses ve metraj ölçümlerinde kalibrasyonu geçerli bir ölçüm aleti seçilmeden kayıt yapılamaz."],
+   ["isEmriStokKontrolu", "Depoda yeterli onaylı hammadde yoksa iş emri açılamaz", "Açık: şef iş emri açarken reçeteye göre gereken hammadde depoda (kalitenin kabul ettiği, başka işlere ayrılmamış) yoksa iş emri açılmaz. Miktar / ürün / reçete değişince yeniden kontrol edilir."],
+   ["depoHazirlikZorunlu", "Hammaddeyi önce depo hazırlar, operatör sonra yükler", "Açık: operatör makineye yalnızca depo tarafından o iş için hazırlanmış ambalajı okutabilir (Depo → Hareketler → İş emri hazırlığı). Kapalı: operatör depodaki ambalajı doğrudan okutabilir."],
+diff --git a/frontend/src/routes/_panel.uretim-lot.tsx b/frontend/src/routes/_panel.uretim-lot.tsx
+index c22db92f..58ecc5ab 100644
+--- a/frontend/src/routes/_panel.uretim-lot.tsx
++++ b/frontend/src/routes/_panel.uretim-lot.tsx
+@@ -539,10 +539,23 @@ function KesimPaneli({ lot, kars, bitti }: { lot: LotSatiri; kars: Kar[]; bitti:
+ function NumunePaneli({ lot, bitti }: { lot: LotSatiri; bitti: (e?: string[]) => void }) {
+   const t = useTanimlar();
+   const [yer, setYer] = useState("");
++  // Kesilen boyu kisi kendisi yazar; kutu bos gelir (hazir deger yok)
++  const [boy, setBoy] = useState("");
++  const b = lot.olcuBirimi;
++  const top = Number(lot.kesilmemis);
++  const yazilan = boy.trim() === "" ? null : Number(boy.trim().replace(",", "."));
++  const kalan = yazilan !== null && Number.isFinite(yazilan) ? Math.round((top - yazilan) * 1000) / 1000 : null;
++  const hata =
++    yazilan === null ? null
++    : !Number.isFinite(yazilan) ? "Sayı yazın (ör. 0,8)."
++    : !(Math.round(yazilan * 1000) > 0) ? "Numune boyu sıfırdan büyük olmalı."
++    : kalan !== null && !(kalan > 0) ? `Numune topun tamamı ya da daha uzun olamaz: kesime metre kalmalı (top ${sayi(top)} ${b}).`
++    : null;
++  const gecerli = yazilan !== null && !hata;
+   const m = useMutation({
+-    mutationFn: () => api<any>(`/lotlar/${lot.no}/numune`, { govde: { arsivYeri: yer || undefined } }),
++    mutationFn: () => api<any>(`/lotlar/${lot.no}/numune`, { govde: { boy: yazilan, arsivYeri: yer || undefined } }),
+     onSuccess: (c) => {
+-      toast.success(`Şahit numune ${c.numune.barkod} alındı. Topta kalan: ${sayi(c.topKalan)} m. İmha tarihi: ${c.numune.ek?.imhaTarihi}`);
++      toast.success(`Şahit numune ${c.numune.barkod} alındı (${sayi(c.numune.miktar)} ${b}). Topta kalan: ${sayi(c.topKalan)} ${b}. İmha tarihi: ${c.numune.ek?.imhaTarihi}`);
+       bitti([c.numune.barkod]);
+     },
+     onError: (e) => toast.error(hataMesaji(e, "Numune alınamadı.")),
+@@ -552,6 +565,23 @@ function NumunePaneli({ lot, bitti }: { lot: LotSatiri; bitti: (e?: string[]) =>
+       baslik="Şahit numune"
+       aciklama="Kesimden önce bu toptan bir numune kesilir, topun metrajından düşülür ve saklama süresi boyunca arşivlenir. Küçük numune etiketi basılır."
+     >
++      <Alan etiket={`Kesilen numune boyu (${b})`} ipucu="Toptan gerçekte kestiğiniz boyu yazın. Ör. 0,8">
++        <input
++          className={girdi}
++          inputMode="decimal"
++          value={boy}
++          onChange={(e) => setBoy(e.target.value)}
++          placeholder="Ölçüp yazın"
++          autoFocus
++        />
++      </Alan>
++      <div className={cn("rounded-lg px-3 py-2 text-sm", hata ? "bg-dikkat-acik text-dikkat" : "bg-tas-50 text-tas-600")}>
++        {hata
++          ? hata
++          : gecerli
++            ? <>Top {sayi(top)} {b} − numune {sayi(yazilan!)} {b} = kesime kalan <b>{sayi(kalan!)}</b> {b}</>
++            : <>Top şu an {sayi(top)} {b}. Numune boyunu yazınca kesime kalan metre burada görünür.</>}
++      </div>
+       <Alan etiket="Arşiv yeri">
+         <select className={girdi} value={yer} onChange={(e) => setYer(e.target.value)}>
+           <option value="">Belirtilmedi</option>
+@@ -564,7 +594,7 @@ function NumunePaneli({ lot, bitti }: { lot: LotSatiri; bitti: (e?: string[]) =>
+             ))}
+         </select>
+       </Alan>
+-      <Button onClick={() => m.mutate()} disabled={m.isPending} className="bg-unity font-semibold hover:bg-unity-koyu">
++      <Button onClick={() => m.mutate()} disabled={!gecerli || m.isPending} className="bg-unity font-semibold hover:bg-unity-koyu">
+         {m.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Archive className="h-4 w-4" />} Numuneyi kaydet ve etiket bas
+       </Button>
+     </PanelKutusu>
+diff --git a/sunucu/NUMUNE_BOYU_KURULUM.md b/sunucu/NUMUNE_BOYU_KURULUM.md
+new file mode 100644
+index 00000000..a196a2d4
+--- /dev/null
++++ b/sunucu/NUMUNE_BOYU_KURULUM.md
+@@ -0,0 +1,198 @@
++# Şahit numune boyunu kesen kişi yazar (21 Aralık 2026)
++
++Patch: `iso-kys-numune-boyu.patch`. GitHub `7082579a` üzerine hazırlandı (sunucudaki kodla aynı, commitlenmemiş değişiklik yok).
++**Veritabanını değiştirir:** migrasyon `015`, `urun` tablosundan `numune_boyu` kolonunu kaldırır. API açılırken kendiliğinden çalışır. Alınmış numunelerin kayıtlarına dokunmaz. Geri alma dosyası: `sunucu/geri-al-015.sql`.
++
++## Ne değişiyor?
++
++1. **Üretim → Toplar ve kesim → top → "1 · Şahit numune"** (satırdaki "Numune al" da aynı pencereyi açar):
++   - Arşiv yerinin üstünde yeni bir kutu var: **"Kesilen numune boyu (m)"**. Kutu boş gelir, zorunludur ve virgüllü yazılabilir (0,8).
++   - Kutunun altında anlık hesap görünür: *"Top 5 m − numune 0,8 m = kesime kalan 4,2 m"*.
++   - Kutu boşsa, sıfırsa, sayı değilse ya da topun tamamı veya daha uzunu yazıldıysa turuncu uyarı çıkar ve "Numuneyi kaydet ve etiket bas" düğmesi çalışmaz.
++   - Üst sınır yoktur. Tek kural: kesime metre kalmalı.
++2. **Sunucu da aynı kuralları denetler.** Boy sıfırdan büyük olmalı, 1 mm hassasiyetle kaydedilir (1,2345 → 1,235) ve topun kalan metrajından kısa olmalı. Numuneyi kimlerin alabileceği değişmedi: kalite ve operatör.
++3. **Kayıt.** Yazılan boy numune kaydına, topun düşülen metrajına ve olay günlüğüne girer. Olay günlüğünde boyun kişi tarafından yazıldığı da not edilir (`boyGirildi`).
++4. **Ayarlar → Tanımlar → Ürünler:** "Numune boyu" sütunu ve alanı kalktı. Veritabanından da silindi.
++5. **Metinler:**
++   - Ayarlar → Firma'da "Şahit numune alınmadan top kesilemez" açıklaması yenilendi.
++   - Ayarlar → Yardım'da "Numune al" satırı artık "kestiği boyu yazar" diyor.
++6. **Bağlı ekranlarda kod değişmedi**, çünkü hepsi aynı kayıttan okur:
++   - Miktar dengesi ve lotun parçaları
++   - Kesim penceresi ("Top − numune = kesilecek")
++   - Numune etiketi
++   - Kalite → KYS → Numune arşivi
++   - Ürün Hikâyesi ve akış diyagramı
++   - Hammadde bakiye kartı
++   - Bugün
++7. **Eski uyum.** Demo verisi ve eski testler boy göndermez; o zaman 1 m sayılır (eskisiyle aynı). Ekran her zaman boy gönderir.
++
++**Test:** yeni `backend/scripts/numune-testi.js` (79 kontrol). Örnek: 5 m karantina + 5 m top = 10 m. 0,8 m numune alınınca top 4,2 m kalır. Kesim ve son kontrolden sonra 0,8 + 4,2 + 5 = 10 ✓. Eski testler aynen geçer: etiket 62, depo 124, akış 449, karantina 142, terminal işlem 118, reçete 88, demo 15/15.
++
++---
++
++## Kurulum, test, canlıya alma, geri alma
++
++Adımları sırayla çalıştırın. Her adımın beklenen çıktısı yazılı; beklenmeyen bir şey çıkarsa durun ve çıktıyı gönderin.
++Komutlar yalnızca `/opt/iso-kys` ve `/opt/iso-kys/sunucu` içinde çalışır. Başka projelere dokunmaz. `kur.sh` çalıştırılmaz.
++
++### 1. Patch'i gönder (MAC'TE, yeni bir Terminal penceresinde)
++```
++scp ~/Downloads/iso-kys-numune-boyu.patch root@178.105.208.113:/opt/iso-kys/
++```
++Beklenen: `100%` ile biten satır.
++
++### 2. Yedekler (SUNUCUDA)
++```
++cd /opt/iso-kys/sunucu
++ZAMAN=$(date +%Y%m%d_%H%M); echo $ZAMAN
++docker compose exec -T yedek sh -c "pg_dump -Fc -f /yedekler/numune_oncesi_$ZAMAN.dump && pg_restore --list /yedekler/numune_oncesi_$ZAMAN.dump >/dev/null" && echo "VERITABANI YEDEGI TAMAM"
++cd /opt/iso-kys && git status --short > sunucu/yedekler/kod_durumu_numune_$ZAMAN.txt && git log -1 --format=%h && echo "KOD DURUMU KAYDEDILDI"
++docker tag iso-kys-api:latest iso-kys-api:numune-oncesi && docker tag iso-kys-web:latest iso-kys-web:numune-oncesi && echo "IMAJ YEDEGI TAMAM"
++```
++Beklenen çıktı:
++- Tarih
++- `VERITABANI YEDEGI TAMAM`
++- `7082579a`
++- `KOD DURUMU KAYDEDILDI`
++- `IMAJ YEDEGI TAMAM`
++
++### 3. Patch'i uygula (SUNUCUDA)
++```
++cd /opt/iso-kys
++git apply --check iso-kys-numune-boyu.patch && echo "PATCH UYGULANABILIR"
++```
++Beklenen: `PATCH UYGULANABILIR`. Hata çıkarsa durun ve çıktıyı gönderin. Çıktıysa:
++```
++git apply iso-kys-numune-boyu.patch && echo "PATCH UYGULANDI"
++git status --short
++```
++Beklenen: `PATCH UYGULANDI` ve 12 satır. `M` ile başlayan 7 satır: KURULUM.md, seed.js, lot.routes.js, tanim.routes.js, _panel.surec.tsx, _panel.tanimlar.tsx, _panel.uretim-lot.tsx. `??` ile başlayan 4 satır: numune-testi.js, 015_numune_boyu_kaldir.sql, NUMUNE_BOYU_KURULUM.md, geri-al-015.sql. Bir de `?? iso-kys-numune-boyu.patch` satırı.
++
++### 4. Derle (SUNUCUDA, birkaç dakika). Canlı sistem ve veritabanı bu adımda DEĞİŞMEZ.
++```
++cd /opt/iso-kys/sunucu
++docker compose build api web
++```
++Beklenen: sonda `iso-kys-api Built` ve `iso-kys-web Built`; kırmızı `ERROR` olmamalı.
++
++### 5. Test: canlıdan ayrı, geçici veritabanında (SUNUCUDA)
++Geçici iki konteyner açılır (`iso-kys-test-db`, `iso-kys-test-api`). Kendi ağlarında çalışırlar, dışarıya port açmazlar ve canlı veritabanına dokunmazlar.
++```
++cd /opt/iso-kys/sunucu
++docker network create iso-kys-test-ag
++docker run -d --name iso-kys-test-db --network iso-kys-test-ag -e POSTGRES_USER=iso -e POSTGRES_PASSWORD=test1234 -e POSTGRES_DB=iso_db -e TZ=Europe/Istanbul postgres:16-alpine -c timezone=Europe/Istanbul
++docker run -d --name iso-kys-test-api --network iso-kys-test-ag -e NODE_ENV=test -e TZ=Europe/Istanbul -e DATABASE_URL=postgres://iso:test1234@iso-kys-test-db:5432/iso_db -e JWT_SECRET=gecici-test-anahtari-yalnizca-deneme-0123456789 iso-kys-api:latest sh -c "until node src/db/migrate.js --sifirla; do sleep 3; done && node src/db/seed.js && exec node src/server.js"
++sleep 30; docker logs --tail 3 iso-kys-test-api
++```
++Beklenen: son satırda `API calisiyor: ...`. Görmezseniz 20 saniye bekleyip son komutu tekrar çalıştırın.
++
++Testleri çalıştırın. Her satır veritabanını sıfırlayıp boş haliyle başlar:
++```
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/numune-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/etiket-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/depo-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/akis-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/karantina-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/terminal-islem-testi.js" | grep SONUC
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/recete-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/demo-sifirla.js --evet" | grep Matematik
++```
++Beklenen, sırayla:
++- `Sonuc: 79 basarili, 0 basarisiz`
++- `Sonuc: 62 basarili, 0 basarisiz`
++- `Sonuc: 124 basarili, 0 basarisiz`
++- `Sonuc: 449 basarili, 0 basarisiz`
++- `Sonuc: 142 basarili, 0 basarisiz`
++- `SONUC: 118 gecti, 0 kaldi`
++- `Sonuc: 88 basarili, 0 basarisiz`
++- `Matematik kontrolleri: 15 / 15 dogru`
++
++Geçici konteynerleri silin (yalnızca bu üç isim silinir):
++```
++docker rm -f -v iso-kys-test-api iso-kys-test-db && docker network rm iso-kys-test-ag && echo "TEST ORTAMI SILINDI"
++```
++Beklenen: iki konteyner adı, ağ adı ve `TEST ORTAMI SILINDI`.
++
++**Test geçmediyse canlıya almayın.** Canlı veritabanı henüz değişmedi; yalnızca imajı ve kodu geri alın, sonra çıktıyı gönderin:
++```
++cd /opt/iso-kys/sunucu
++docker tag iso-kys-api:numune-oncesi iso-kys-api:latest && docker tag iso-kys-web:numune-oncesi iso-kys-web:latest && echo "IMAJ GERI ALINDI"
++cd /opt/iso-kys && git apply -R iso-kys-numune-boyu.patch && echo "KOD GERI ALINDI"
++```
++
++### 6. Canlıya al (SUNUCUDA)
++API açılırken migrasyon 015 kendiliğinden çalışır.
++```
++cd /opt/iso-kys/sunucu
++docker compose up -d --no-deps api web
++sleep 25; docker compose ps --format 'table {{.Service}}\t{{.Status}}'
++docker compose logs --tail 30 api | grep -E "015_|migration|API calisiyor|HATA"
++docker compose exec -T db psql -U iso -d iso_db -Atc "SELECT count(*) FROM information_schema.columns WHERE table_name='urun' AND column_name='numune_boyu'"
++```
++Beklenen:
++- `api` ve `web` `Up ...` durumunda; api biraz sonra `healthy` olur. `db` ve `yedek` eski süreleriyle çalışmaya devam eder.
++- Logda `-> 015_numune_boyu_kaldir.sql ... tamam`, `1 migration uygulandi.` ve `API calisiyor` var, `HATA` yok.
++- Son komutun çıktısı `0` (kolon kalktı).
++
++### 7. Ekranda kontrol (TARAYICIDA, Cmd + Shift + R ile yenileyin)
++- **Üretim → Toplar ve kesim:** "Numune bekliyor" durumundaki bir topu açın (ör. FG-2612-0002) ve "1 · Şahit numune"ye basın.
++  - "Kesilen numune boyu (m)" kutusu boş gelir, kaydet düğmesi soluktur.
++  - `0,8` yazın. Altta "Top 5 m − numune 0,8 m = kesime kalan **4,2** m" görünür, düğme açılır.
++  - `5` yazın (topun tamamı). Turuncu "kesime metre kalmalı" uyarısı çıkar, düğme kapanır.
++  - Kaydederseniz gerçek kayıt oluşur; sistem kuralı gereği kayıtlar silinmez. Bunu demo topunda yapın. Kaydedince:
++    - Bildirim: "Şahit numune NM-… alındı (0,8 m). Topta kalan: 4,2 m"
++    - Numune etiketi
++    - "Kim ne yaptı"da "Numune alındı 0,8 m"
++    - Miktar dengesi ✓
++    - Ardından "2 · Kesim (metraj)" penceresinde "Top … − numune 0,8 = kesilecek …"
++- **Kalite → KYS → Numune arşivi:** yeni numune 0,8 m görünür.
++- **Ürün Hikâyesi:** numune barkodunu okutun; "Şahit numune alındı: 0,8 m".
++- **Ayarlar → Tanımlar → Ürünler:** "Numune boyu" sütunu yok. "Yeni ürün" ve "Düzenle" pencerelerinde de yok; Kesim boyu yerinde.
++- **Ayarlar → Firma:** "Şahit numune alınmadan top kesilemez" açıklaması: "Kesilen boyu numuneyi alan kişi yazar…".
++
++### 8. GitHub'ı eşitle (SUNUCUDA, yalnızca beğendiyseniz)
++```
++cd /opt/iso-kys && git add -A && git commit -m "Sahit numune: kesilen boyu kisi yazar, urun numune boyu kaldirildi" && git push
++```
++Beklenen: `main -> main` ile biten satır.
++
++---
++
++## Geri alma (beğenmezseniz)
++
++Eski sürüm ürün tablosunda `numune_boyu` kolonunu arar. Bu yüzden eski ekranlara dönmeden önce kolon geri eklenir; adımlar **birlikte ve bu sırayla** çalıştırılır.
++- Yeni sürümde alınan numuneler (ör. 0,8 m) olduğu gibi kalır ve eski sürümde de doğru görünür.
++- Ürünlerin numune boyu 1 olur. Eski sürüm boş değeri de 1 m sayıyordu, davranış aynıdır.
++
++**a) Veritabanını ve ekranları geri al** (SUNUCUDA, 1–2 dakika):
++```
++cd /opt/iso-kys/sunucu
++docker compose stop api
++docker compose exec -T yedek psql -v ON_ERROR_STOP=1 < geri-al-015.sql && echo "VERITABANI GERI ALINDI"
++docker tag iso-kys-api:numune-oncesi iso-kys-api:latest
++docker tag iso-kys-web:numune-oncesi iso-kys-web:latest
++docker compose up -d --no-deps --force-recreate api web
++sleep 25; docker compose ps --format 'table {{.Service}}\t{{.Status}}'
++```
++Beklenen çıktı:
++- `BEGIN`, `ALTER TABLE`, `DELETE 1`, `COMMIT`
++- `VERITABANI GERI ALINDI`
++- `api` ve `web` `Up`
++
++Cmd + Shift + R sonrası numune penceresinde boy kutusu kalkar, Ürünler'de "Numune boyu" sütunu geri gelir.
++
++**b) Kodu geri al** (a'dan SONRA; çünkü `geri-al-015.sql` bu adımda silinir):
++```
++cd /opt/iso-kys && git apply -R iso-kys-numune-boyu.patch && echo "KOD GERI ALINDI"
++git status --short | wc -l
++```
++Beklenen: `KOD GERI ALINDI`, ardından `1`. Kalan tek satır patch dosyasının kendisidir (`?? iso-kys-numune-boyu.patch`). Bu, 2. adımdaki `kod_durumu_numune_*.txt` dosyasının boş olmasıyla uyumludur.
++
++**c) En son çare: veritabanını kurulum öncesine döndür.** Kurulumdan sonra girilen HER kayıt gider. Normalde gerekmez.
++```
++cd /opt/iso-kys/sunucu
++YEDEK=$(ls -t yedekler/numune_oncesi_*.dump | head -1); echo $YEDEK
++docker compose stop api
++docker compose exec -T yedek pg_restore --clean --if-exists --no-owner -d iso_db /$YEDEK
++docker compose up -d --no-deps api
++```
+diff --git a/sunucu/geri-al-015.sql b/sunucu/geri-al-015.sql
+new file mode 100644
+index 00000000..d7c1cb4e
+--- /dev/null
++++ b/sunucu/geri-al-015.sql
+@@ -0,0 +1,8 @@
++-- 015_numune_boyu_kaldir.sql'i geri alir: urun tablosuna numune_boyu kolonunu geri ekler.
++-- Butun urunlerde deger 1 olur (eski surum bos degeri zaten 1 m sayiyordu; davranis ayni kalir).
++-- Alinmis numunelerin kayitlarina dokunmaz.
++-- Calistirmadan once API durdurulmali:  docker compose stop api
++BEGIN;
++ALTER TABLE urun ADD COLUMN IF NOT EXISTS numune_boyu numeric DEFAULT 1;
++DELETE FROM _migration WHERE ad = '015_numune_boyu_kaldir.sql';
++COMMIT;

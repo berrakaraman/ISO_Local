@@ -118,7 +118,6 @@ const TURLER: Tur[] = [
     { ad: "olcuBirimi", etiket: "Birim", tip: "secim", secenekler: [["m", "m"], ["kg", "kg"], ["adet", "adet"]],
       aciklama: "Ürünün sayıldığı birim. Üretim, kesim, sevkiyat ve reçete hesabı bu birimle yapılır. Boş: m." },
     { ad: "kesimBoyu", etiket: "Kesim boyu (m)", tip: "sayi", aciklama: "Toptan kesilen standart parçanın boyu. Kesim ekranında hazır gelir; her kesimde değiştirilebilir." },
-    { ad: "numuneBoyu", etiket: "Numune boyu (m)", tip: "sayi", aciklama: "Her toptan kesimden önce ayrılan şahit numunenin boyu. Boş: 1 m." },
   ] },
   // Receteler kendi ekraninda (components/tanimlar/Receteler.tsx): surumlu, cok hammaddeli, fire payi isteğe bagli
   { id: "receteler", ad: "Reçeteler", tekil: "reçete", aktifYok: true, alanlar: [] },
@@ -915,7 +914,7 @@ const AYAR_SAYI: [string, string, string][] = [
 const AYAR_BOOL: [string, string, string][] = [
   ["isEmriOnayZorunlu", "Onaylanmamış iş emri başlatılamaz", "Açık: iş emri açılırken onaylayacak kişi seçilir, onaylanmadan üretime alınamaz. Onaydan sonra miktar / makine / ürün değişirse onay sıfırlanır."],
   ["sevkiyatOnayZorunlu", "Onaylanmamış sevkiyat sevk edilemez", "Açık: sevkiyatı kalite onaylamadan irsaliye kesilemez. Onaydan sonra yük değişirse onay sıfırlanır."],
-  ["numuneZorunlu", "Şahit numune alınmadan top kesilemez", "Açık: her toptan kesimden önce şahit numune ayrılmalı (boyu Ürünler → Numune boyu)."],
+  ["numuneZorunlu", "Şahit numune alınmadan top kesilemez", "Açık: her toptan kesimden önce şahit numune ayrılmalı. Kesilen boyu numuneyi alan kişi yazar (Üretim → Toplar ve kesim → Şahit numune)."],
   ["olcumAletiZorunlu", "Her ölçümde kalibrasyonu geçerli alet seçilmeli", "Açık: ilk parça, proses ve metraj ölçümlerinde kalibrasyonu geçerli bir ölçüm aleti seçilmeden kayıt yapılamaz."],
   ["isEmriStokKontrolu", "Depoda yeterli onaylı hammadde yoksa iş emri açılamaz", "Açık: şef iş emri açarken reçeteye göre gereken hammadde depoda (kalitenin kabul ettiği, başka işlere ayrılmamış) yoksa iş emri açılmaz. Miktar / ürün / reçete değişince yeniden kontrol edilir."],
   ["depoHazirlikZorunlu", "Hammaddeyi önce depo hazırlar, operatör sonra yükler", "Açık: operatör makineye yalnızca depo tarafından o iş için hazırlanmış ambalajı okutabilir (Depo → Hareketler → İş emri hazırlığı). Kapalı: operatör depodaki ambalajı doğrudan okutabilir."],

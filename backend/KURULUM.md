@@ -150,7 +150,7 @@ Tüm istekler `Authorization: Bearer <token>` başlığı ister (giriş ve sağl
 | `GET /api/hammadde/lotlar` · `/lotlar/:no` · `/lotlar/:no/bakiye` | Lot listesi, detay, bakiye kartı | |
 | `POST /api/is-emirleri` · `GET /api/is-emirleri?makine=&durum=` · `GET /:no` | İş emri aç, listele, kiosk detayı | SEF |
 | `POST /api/is-emirleri/:no/baslat` · `bagla` · `cikar` · `ilk-parca` · `karantina` · `top-bitir` · `duraklat` · `bitir` · `fark-aciklamasi` · `iptal` · `PATCH /:no` | Kiosk akışı | OPERATOR, SEF, KALITE |
-| `POST /api/lotlar/:barkod/kesim` · `/numune` · `/birim/:barkod/bol` | Kesim, şahit numune, yeniden kesim | |
+| `POST /api/lotlar/:barkod/kesim` · `/numune` · `/birim/:barkod/bol` | Kesim, şahit numune (`{ boy, arsivYeri? }`: kesilen boyu kişi yazar), yeniden kesim | |
 | `GET /api/kalite/bekleyenler` | İlk parça, karantina, son kontrol, hammadde kontrol bekleyenler | |
 | `POST /api/kalite/karantina/:barkod/karar` | OLUMLU / YENIDEN_ISLEME / HURDA / SARTLI_KABUL | KALITE |
 | `POST /api/kalite/son-kontrol` | Parça ya da lot: SERBEST / KARANTINA / RET | KALITE |
