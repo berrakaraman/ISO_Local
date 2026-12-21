@@ -163,9 +163,10 @@ async function bobinBagla(c, ctx, no, barkod) {
     });
   }
   if (birim.miktar <= 0) throw hatalar.engel(`${birim.barkod} tukenmis`, "TUKENMIS");
-  const recete = await c.query("SELECT malzeme_id FROM recete WHERE urun_id = $1", [ie.urun_id]);
+  // Is emrinin kendi recetesi (acilista kopyalanan ya da ozel recete)
+  const recete = await c.query("SELECT malzeme_id FROM is_emri_recete WHERE is_emri_id = $1 AND aktif", [ie.id]);
   if (recete.rows.length && !recete.rows.some((r) => r.malzeme_id === birim.malzeme_id)) {
-    throw hatalar.engel(`${birim.barkod} bu urunun recetesinde olmayan bir malzeme`, "RECETE_DISI");
+    throw hatalar.engel(`${birim.barkod} bu is emrinin recetesinde olmayan bir malzeme`, "RECETE_DISI");
   }
   const aktif = await bir(
     c,
@@ -173,6 +174,29 @@ async function bobinBagla(c, ctx, no, barkod) {
     [birim.id],
   );
   if (aktif) throw hatalar.engel(`${birim.barkod} zaten ${aktif.no} is emrine bagli`, "ZATEN_BAGLI");
+
+  // Depo Paket 1: depo is emri icin hazirlar (Depo -> Hareketler -> Is emri hazirligi), operator okutup yukler.
+  // depoHazirlikZorunlu acikken yalnizca BU is icin hazirlanmis ambalaj yuklenebilir.
+  const hazir = await bir(
+    c,
+    `SELECT h.id, h.is_emri_id, ie.no FROM is_emri_hazirlik h JOIN is_emri ie ON ie.id = h.is_emri_id
+      WHERE h.birim_id = $1 AND h.durum = 'HAZIR' FOR UPDATE OF h`,
+    [birim.id],
+  );
+  const ayar = await firmaAyarlari(c, F);
+  if (ayar.depoHazirlikZorunlu) {
+    if (!hazir) {
+      throw hatalar.engel(
+        `${birim.barkod} depo tarafindan ${ie.no} icin hazirlanmadi. Once depo hazirlamali (Depo -> Hareketler -> Is emri hazirligi).`,
+        "DEPO_HAZIRLAMADI",
+      );
+    }
+    if (hazir.is_emri_id !== ie.id) throw hatalar.engel(`${birim.barkod} ${hazir.no} is emri icin hazirlandi; bu ise yuklenemez.`, "BASKA_ISE_HAZIRLANDI", { isEmriNo: hazir.no });
+  }
+  if (hazir) {
+    // Bu is icin hazirlandiysa "kullanildi"; baska is icin hazirlandiysa (kural kapaliyken) o hazirlik biter
+    await c.query("UPDATE is_emri_hazirlik SET durum = $2, kapanma_zamani = now() WHERE id = $1", [hazir.id, hazir.is_emri_id === ie.id ? "KULLANILDI" : "IADE"]);
+  }
 
   if (!String(birim.yer || "").startsWith("HAT:")) {
     // Depodan dogrudan okutuldu: cekis da kaydedilir
@@ -223,7 +247,7 @@ async function baglamaKapat(c, ctx, ie, g, kalan) {
 }
 
 // Miktar dengesi (bolum 11)
-// Recetedeki HER malzeme icin: bu kadar kg tuketildiyse en fazla kac metre uretilebilirdi?
+// Is emrinin recetesindeki HER malzeme icin (fire payi dengeyi etkilemez; yalnizca ihtiyaci buyutur): bu kadar kg tuketildiyse en fazla kac metre uretilebilirdi?
 //   beklenen_i = tuketilen_kg_i * 1000 / gram_metre_i   (hic tuketilmediyse 0)
 // Urun tum malzemelere ihtiyac duydugu icin beklenen = en kucuk beklenen_i.
 // Uretilen = top metrajlari + karantinaya ayrilanlar (karantina da makineden cikan urundur).
@@ -235,8 +259,9 @@ async function dengeHesapla(c, ie, toleransYuzde) {
     [ie.id],
   );
   const recete = await c.query(
-    "SELECT r.malzeme_id, r.gram_metre, m.kod FROM recete r JOIN malzeme m ON m.id = r.malzeme_id WHERE r.urun_id = $1 ORDER BY m.kod",
-    [ie.urun_id],
+    `SELECT r.malzeme_id, r.gram_metre, m.kod FROM is_emri_recete r JOIN malzeme m ON m.id = r.malzeme_id
+      WHERE r.is_emri_id = $1 AND r.aktif ORDER BY m.kod`,
+    [ie.id],
   );
   const sayac = await sayaclar(c, ie.id);
   const kalemler = recete.rows.map((r) => {
@@ -365,7 +390,7 @@ async function makaraKapat(c, ctx, no, { metraj, agirlik, etiketKaydi = true }) 
   // Agirlik girildiyse metrajla tutarli mi? (bolum 11)
   let uyari = null;
   if (agirlik) {
-    const rc = await bir(c, "SELECT sum(gram_metre) AS gm FROM recete WHERE urun_id = $1", [ie.urun_id]);
+    const rc = await bir(c, "SELECT sum(gram_metre) AS gm FROM is_emri_recete WHERE is_emri_id = $1 AND aktif", [ie.id]);
     if (rc.gm) {
       const beklenen = (metraj * rc.gm) / 1000;
       const fark = Math.abs(agirlik - beklenen) / beklenen;

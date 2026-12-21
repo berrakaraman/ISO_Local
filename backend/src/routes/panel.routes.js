@@ -43,7 +43,7 @@ router.get(
   sar(async (req, res) => {
     const r = await pool.query(
       `SELECT m.id, m.kod, m.ad, mc.ad AS tip, mc.ad AS cins_ad, m.cikti_adi, m.plan_x, m.plan_y,
-              mu.kod AS makine_urun_kod, mu.ad AS makine_urun_ad, mc.olcum_uyari_dk AS uyari_dk,
+              mc.olcum_uyari_dk AS uyari_dk,
               ie.no AS is_emri_no, ie.durum AS is_emri_durumu, ie.hedef_miktar, u.kod AS urun_kod,
               (SELECT COALESCE(sum(ilk_miktar),0) FROM birim WHERE is_emri_id = ie.id AND tip = 'FG_LOT' AND durum <> 'IPTAL') AS uretilen,
               (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim WHERE makine_id = m.id AND tip = 'KR' AND kaynak_birim_id IS NULL
@@ -62,7 +62,6 @@ router.get(
          FROM makine m
          JOIN firma f ON f.id = m.firma_id
          JOIN makine_cinsi mc ON mc.id = m.cinsi_id
-         LEFT JOIN urun mu ON mu.id = m.urun_id
          LEFT JOIN LATERAL (
            SELECT * FROM is_emri WHERE makine_id = m.id AND durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR','OLCUM_BEKLIYOR','DURAKLATILDI')
            ORDER BY baslangic DESC NULLS LAST LIMIT 1) ie ON true
@@ -209,8 +208,8 @@ router.get(
     const kod = String(req.params.kod).toUpperCase();
     const m = (await pool.query(
       `SELECT m.*, mc.kod AS cins_kod, mc.ad AS cins_ad, mc.olcum_kurali, mc.olcum_her_makara, mc.olcum_araligi_dk,
-              mc.olcum_uyari_dk, mc.olcumu_yapan, u.kod AS urun_kod, u.ad AS urun_ad
-         FROM makine m JOIN makine_cinsi mc ON mc.id = m.cinsi_id LEFT JOIN urun u ON u.id = m.urun_id
+              mc.olcum_uyari_dk, mc.olcumu_yapan
+         FROM makine m JOIN makine_cinsi mc ON mc.id = m.cinsi_id
         WHERE m.firma_id = $1 AND m.kod = $2`,
       [F, kod],
     )).rows[0];

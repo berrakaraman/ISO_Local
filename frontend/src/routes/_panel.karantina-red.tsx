@@ -5,13 +5,15 @@
 // Yeni etiketler karar aninda "basildi" sayilmaz: bu ekrandan ya da Uretim Emri'nden basilinca kaydedilir.
 // Sorumlu/Onay sutunlari formun kendi kararini gosterir: karar kalitenindir.
 // Metraj olcumu tolerans disi cikan TOP da burada listelenir; karar: tekrar olc ve kes / sartli kabul / hurda.
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect, useSearch } from "@tanstack/react-router";
+import { eskiAdres } from "@/lib/menu";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { EtiketBasDugmesi, useIlkBaski } from "@/components/barkod/EtiketBasma";
 import { CornerDownRight, Gavel, Loader2, Plus, RotateCcw, ShieldAlert, Split, Trash2, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/iso/PageHeader";
+import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
 import { KayitTablosu, type KayitSatiri } from "@/components/iso/KayitTablosu";
 import { AkisDugmesi, Alan, BilgiKutulari, Bolum, DurumRozeti, EtiketListesi, KimNeYapti, PencereBasligi, SatirDugmesi, girdi } from "@/components/iso/FormParcalari";
 import { EtiketOnizleme } from "@/components/barkod/Etiket";
@@ -24,7 +26,13 @@ import { useTanimlar } from "@/lib/tanimlar";
 import { durumAdi, sayi, tarihSaat, tr } from "@/lib/sozluk";
 import { cn } from "@/lib/utils";
 
-export const Route = createFileRoute("/_panel/karantina-red")({ component: KarantinaRed });
+// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
+export const Route = createFileRoute("/_panel/karantina-red")({
+  beforeLoad: ({ search }) => {
+    throw redirect(eskiAdres("/tablo/karantina-red", search));
+  },
+  component: KarantinaRed,
+});
 
 type KR = {
   barkod: string; tip: "KR" | "FG_LOT"; ilkMiktar: number; miktar: number; olcuBirimi: string; durum: string; bloke?: boolean;
@@ -62,12 +70,12 @@ const ONAY_GIBI: Record<string, ["yesil" | "turuncu" | "kirmizi" | "gri", string
 };
 const kararAdi = (k: KR) => (k.tip === "KR" && k.durum === "BOLUNDU" ? "Parçalara ayrıldı" : durumAdi(k.durum));
 
-function KarantinaRed() {
+export function KarantinaRed() {
   const table = getTable("karantina-red")!;
   const oturum = useOturum();
   const kalite = rolVar(oturum, "KALITE");
   const ayirabilir = rolVar(oturum, "OPERATOR", "SEF", "KALITE");
-  const arama = Route.useSearch() as { ac?: string };
+  const arama = useSearch({ strict: false }) as { ac?: string };
   const [secili, setSecili] = useState<{ no: string; karar?: boolean; degistir?: boolean } | null>(arama.ac ? { no: arama.ac } : null);
   const [yeni, setYeni] = useState(false);
   useEffect(() => {
@@ -110,7 +118,7 @@ function KarantinaRed() {
 
   return (
     <div className="animate-belir">
-      <PageHeader eyebrow={table.code} title={table.title} description={table.description} />
+      <PageHeader title={table.title} description={table.description} />
       <div className="p-8">
         <KayitTablosu
           table={table}
@@ -197,7 +205,7 @@ function YeniKarantina({ kapat }: { kapat: () => void }) {
   return (
     <Dialog open onOpenChange={(o) => !o && kapat()}>
       <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto p-0">
-        <PencereBasligi ust="F-04 · Karantina / Red" baslik={sonuc ? `${sonuc} ayrıldı` : "Karantinaya ayır"} aciklama="Üretimde olan bir iş emrinden ayrılan parça. Etiketi basıp parçaya yapıştırın." />
+        <PencereBasligi ust="Kalite · Karantina" baslik={sonuc ? `${sonuc} ayrıldı` : "Karantinaya ayır"} aciklama="Üretimde olan bir iş emrinden ayrılan parça. Etiketi basıp parçaya yapıştırın." />
         <div className="space-y-4 px-6 pb-6">
           {sonuc ? (
             <>
@@ -392,7 +400,7 @@ function KarantinaAyrinti({ kr, no, kararAcik, degistirAcik, ac, kapat }: {
     <Dialog open onOpenChange={(o) => !o && kapat()}>
       <DialogContent className="max-h-[94vh] max-w-5xl overflow-y-auto p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
         <PencereBasligi
-          ust={top ? "F-04 · Karantinadaki top" : kr?.kaynakBarkod ? "F-04 · Karantina alt parçası" : "F-04 · Karantina parçası"}
+          ust={top ? "Karantinadaki top" : kr?.kaynakBarkod ? "Karantina alt parçası" : "Karantina parçası"}
           baslik={no}
           mono
           ustuCizili={kr?.durum === "IPTAL"}
@@ -699,6 +707,7 @@ function ParcaKarantinasi({ kalite }: { kalite: boolean }) {
                     </div>
                   ) : (
                     <div className="flex gap-1.5">
+                      <EtiketDugmesi satir durum kodlar={[r.barkod]} yazi="Etiket" baslik={`${r.barkod} karantina etiketi`} />
                       <SatirDugmesi onClick={() => setKarar({ barkod: r.barkod, karar: "SERBEST", not: "" })} title={r.bloke ? "Bloke parça serbest bırakılamaz" : undefined}>Serbest</SatirDugmesi>
                       <SatirDugmesi vurgu onClick={() => setKarar({ barkod: r.barkod, karar: "RET", not: "" })}>Reddet</SatirDugmesi>
                     </div>

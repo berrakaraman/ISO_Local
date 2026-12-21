@@ -22,7 +22,6 @@ export type SahneMakine = {
   urunKod?: string | null;
   uretilen?: number | string | null;
   hedefMiktar?: number | string | null;
-  makineUrunKod?: string | null; // makinenin tanimli urunu (is yokken gosterilir)
   olcumBekleyenDk?: number | string | null;
 };
 export type KameraAdi = "genel" | "ustten" | "giris" | "operator" | "hazirlik";
@@ -660,7 +659,7 @@ export function fabrikaSahnesiKur(kap: HTMLElement, ayar: Ayar = {}): FabrikaSah
         is += `<div class="alt">Üretilen ${sayiTr(mk.uretilen)} / ${sayiTr(mk.hedefMiktar)}</div>
            <div class="ilerleme"><span style="width:${yuzde.toFixed(0)}%;background:${st.renk}"></span></div>`;
     } else {
-      is = `<div class="alt" style="margin-top:6px">Üzerinde açık iş emri yok.${mk.makineUrunKod ? ` Ürettiği ürün: ${esc(mk.makineUrunKod)}` : ""}</div>`;
+      is = `<div class="alt" style="margin-top:6px">Üzerinde açık iş emri yok.</div>`;
     }
     return `<div class="ust"><span class="kod">${esc(ad)}</span><span class="rozet" style="background:${st.renk}">${esc(st.ad)}</span></div>
       <div class="alt">${kim.map(esc).join(" · ")}</div>${is}

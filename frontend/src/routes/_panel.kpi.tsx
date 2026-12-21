@@ -1,6 +1,7 @@
 // KPI paneli (ISO 9001 9.1): 6 gosterge, her birinin formulu, payi ve paydasi ekranda.
 // Degerler backend'de kayitlardan hesaplanir (/api/panel/kpi); hedefler firma ayarindan (kpiHedefleri).
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
+import { eskiAdres } from "@/lib/menu";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, XCircle } from "lucide-react";
@@ -11,7 +12,13 @@ import { sayi } from "@/lib/sozluk";
 import { bugunStr, type Kpi } from "@/lib/kys";
 import { cn } from "@/lib/utils";
 
-export const Route = createFileRoute("/_panel/kpi")({ component: KpiPaneli });
+// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
+export const Route = createFileRoute("/_panel/kpi")({
+  beforeLoad: ({ search }) => {
+    throw redirect(eskiAdres("/kpi", search));
+  },
+  component: KpiPaneli,
+});
 
 const UYARI_ADI: Record<string, string> = {
   acikSikayet: "Açık müşteri şikâyeti",
@@ -21,7 +28,7 @@ const UYARI_ADI: Record<string, string> = {
   suresiDolanEgitim: "Süresi dolan eğitim",
 };
 
-function KpiPaneli() {
+export function KpiPaneli() {
   const [f, setF] = useState({ baslangic: bugunStr(-29), bitis: bugunStr() });
   const q = useQuery({
     queryKey: ["kpi", f],

@@ -14,6 +14,9 @@ export type EtiketIcerik = {
   vurgulu?: boolean; // KARANTINA: siyah bant uzerine beyaz yazi
   satirlar: string[];
   qrAdresi: string;
+  // Raf, makine, olcum aleti: uzaktan okunsun diye kod buyuk yazilir. ustYazi en ustte kucuk (vurgulu ise siyah bantta)
+  buyukKod?: string;
+  ustYazi?: string;
 };
 
 const GENISLIK = 100; // mm
@@ -92,6 +95,33 @@ function tamEtiket(e: EtiketIcerik): string {
   return govde;
 }
 
+// 1b) Buyuk kodlu etiket (raf, makine, olcum aleti): ustte tur, ortada kocaman kod, alti bilgi, sagda QR, altta Code 128
+function kodEtiketi(e: EtiketIcerik): string {
+  const kenar = 4;
+  let govde = "";
+  if (e.vurgulu) {
+    govde +=
+      `<div style="position:absolute;left:0;top:0;width:${mm(GENISLIK)};height:7mm;background:#000;color:#fff;` +
+      `font-size:4.4mm;font-weight:700;line-height:7mm;padding-left:${mm(kenar)};box-sizing:border-box;letter-spacing:0.4mm">${kac(e.ustYazi || "")}</div>`;
+  } else if (e.ustYazi) {
+    govde += kutu(kenar, 2.5, kac(e.ustYazi), "font-size:3.4mm;font-weight:700;letter-spacing:0.6mm;");
+  }
+  const ust = e.vurgulu ? 8.5 : 7.5;
+  const qr = qrSvg(e.qrAdresi, 23);
+  govde += kutu(GENISLIK - kenar - qr.boyut, ust, qr.svg);
+  const alan = GENISLIK - 2 * kenar - qr.boyut - 2;
+  const kod = e.buyukKod || e.barkod;
+  // Kalin harf ~0,62 em: kod alana sigacak en buyuk boy (en fazla 13 mm)
+  const boy = Math.max(5, Math.min(13, alan / (kod.length * 0.62)));
+  govde += kutu(kenar, ust, kac(kod), `width:${mm(alan)};font-size:${mm(boy)};line-height:${mm(boy * 1.05)};font-weight:700;` + TEK_SATIR);
+  e.satirlar.slice(0, 2).forEach((x, i) => {
+    govde += kutu(kenar, ust + boy * 1.05 + 1 + i * 3.9, kac(x), `width:${mm(alan)};font-size:3.1mm;line-height:3.9mm;` + TEK_SATIR);
+  });
+  const b = barkodSvg(e.barkod, 11, GENISLIK - 2 * kenar, 4);
+  govde += kutu(kenar, 36, b.svg);
+  return govde;
+}
+
 // 2) Sadece QR: ortada buyuk QR, altinda numara
 function sadeceQr(e: EtiketIcerik): string {
   const qr = qrSvg(e.qrAdresi, 40);
@@ -113,14 +143,29 @@ function sadeceBarkod(e: EtiketIcerik): string {
 
 const TEK_SATIR = "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
 
-export function etiketSayfasi(tip: BaskiTipi, e: EtiketIcerik): string {
-  const govde = tip === "qr" ? sadeceQr(e) : tip === "barkod" ? sadeceBarkod(e) : tamEtiket(e);
-  return `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>${kac(e.barkod)}</title><style>
+const etiketGovdesi = (tip: BaskiTipi, e: EtiketIcerik) =>
+  tip === "qr" ? sadeceQr(e) : tip === "barkod" ? sadeceBarkod(e) : e.buyukKod ? kodEtiketi(e) : tamEtiket(e);
+
+// Bir ya da birden fazla etiket: her biri ayri 100 x 50 mm sayfa (tek baski isinde)
+function sayfaHtml(baslik: string, govdeler: string[]): string {
+  return `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>${kac(baslik)}</title><style>
 @page { size: ${GENISLIK}mm ${YUKSEKLIK}mm; margin: 0; }
 html, body { margin: 0; padding: 0; background: #fff; }
 .etiket { position: relative; width: ${GENISLIK}mm; height: ${YUKSEKLIK - 0.2}mm; overflow: hidden; color: #000;
-  font-family: Arial, Helvetica, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-</style></head><body><div class="etiket">${govde}</div></body></html>`;
+  font-family: Arial, Helvetica, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  break-after: page; page-break-after: always; }
+.etiket:last-child { break-after: auto; page-break-after: auto; }
+</style></head><body>${govdeler.map((g) => `<div class="etiket">${g}</div>`).join("")}</body></html>`;
+}
+
+export function etiketSayfasi(tip: BaskiTipi, e: EtiketIcerik): string {
+  return sayfaHtml(e.barkod, [etiketGovdesi(tip, e)]);
+}
+
+// Toplu baski (Depo Paket 1): mal kabulde palet ve paket etiketleri tek seferde
+export function etiketleriYazdir(tip: BaskiTipi, liste: EtiketIcerik[]) {
+  if (!liste.length) return;
+  sayfayiYazdir(sayfaHtml(`${liste.length} etiket`, liste.map((e) => etiketGovdesi(tip, e))));
 }
 
 // Etiketi gorunmeyen bir cerceveye yazar ve yazdirma penceresini acar.
@@ -192,4 +237,55 @@ html, body { margin: 0; padding: 0; background: #fff; }
 export function personelKartlariniYazdir(kartlar: PersonelKarti[]) {
   if (!kartlar.length) throw new Error("Basılacak kart yok");
   sayfayiYazdir(personelKartlariSayfasi(kartlar));
+}
+
+// ---- Sevkiyat ceki listesi (A4): irsaliyeye eklenir. Her parcanin barkodu, urunu, lotu ve boyu. ----
+export type CekiListesi = {
+  firma: string;
+  no: string;
+  musteri: string;
+  irsaliyeNo: string | null;
+  siparisNo: string | null;
+  tarih: string;
+  durum: string;
+  satirlar: { barkod: string; urun: string; lot: string; miktar: string }[];
+  toplam: string;
+};
+
+export function cekiListesiniYazdir(c: CekiListesi) {
+  const b = barkodSvg(c.no, 12, 70, 4);
+  const satirlar = c.satirlar
+    .map(
+      (x, i) =>
+        `<tr><td>${i + 1}</td><td class="m">${kac(x.barkod)}</td><td>${kac(x.urun)}</td><td class="m">${kac(x.lot)}</td><td class="s">${kac(x.miktar)}</td></tr>`,
+    )
+    .join("");
+  const html = `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Çeki listesi ${kac(c.no)}</title><style>
+@page { size: A4; margin: 14mm; }
+body { font-family: Arial, Helvetica, sans-serif; color: #000; font-size: 10pt; margin: 0; }
+.ust { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 0.6mm solid #000; padding-bottom: 4mm; }
+h1 { font-size: 18pt; margin: 0 0 1mm 0; }
+.bilgi { margin-top: 4mm; display: grid; grid-template-columns: 1fr 1fr; gap: 1.5mm 8mm; }
+.bilgi b { display: inline-block; min-width: 26mm; }
+table { width: 100%; border-collapse: collapse; margin-top: 6mm; }
+th, td { border-bottom: 0.2mm solid #999; padding: 1.6mm 1.5mm; text-align: left; }
+th { font-size: 8.5pt; text-transform: uppercase; border-bottom: 0.4mm solid #000; }
+td.m { font-family: 'Courier New', monospace; font-weight: 700; }
+td.s, th.s { text-align: right; }
+tfoot td { border-bottom: 0; border-top: 0.4mm solid #000; font-weight: 700; }
+.imza { margin-top: 16mm; display: grid; grid-template-columns: 1fr 1fr; gap: 20mm; }
+.imza div { border-top: 0.2mm solid #000; padding-top: 1.5mm; font-size: 9pt; }
+</style></head><body>
+<div class="ust"><div><div style="font-size:9pt">${kac(c.firma)}</div><h1>ÇEKİ LİSTESİ</h1><div style="font-family:'Courier New',monospace;font-weight:700;font-size:12pt">${kac(c.no)}</div></div><div>${b.svg}</div></div>
+<div class="bilgi">
+  <div><b>Müşteri</b> ${kac(c.musteri)}</div><div><b>Tarih</b> ${kac(c.tarih)}</div>
+  <div><b>İrsaliye no</b> ${kac(c.irsaliyeNo || "-")}</div><div><b>Sipariş no</b> ${kac(c.siparisNo || "-")}</div>
+  <div><b>Durum</b> ${kac(c.durum)}</div><div><b>Parça</b> ${c.satirlar.length}</div>
+</div>
+<table><thead><tr><th>#</th><th>Barkod</th><th>Ürün</th><th>Lot</th><th class="s">Miktar</th></tr></thead>
+<tbody>${satirlar}</tbody>
+<tfoot><tr><td></td><td colspan="3">Toplam ${c.satirlar.length} parça</td><td class="s">${kac(c.toplam)}</td></tr></tfoot></table>
+<div class="imza"><div>Teslim eden</div><div>Teslim alan</div></div>
+</body></html>`;
+  sayfayiYazdir(html);
 }

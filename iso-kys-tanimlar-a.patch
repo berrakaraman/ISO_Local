@@ -1,0 +1,1375 @@
+diff --git a/backend/scripts/akis-testi.js b/backend/scripts/akis-testi.js
+index 17edba0..7ff6923 100644
+--- a/backend/scripts/akis-testi.js
++++ b/backend/scripts/akis-testi.js
+@@ -96,7 +96,7 @@ async function main() {
+   const cinsler = t["makine-cinsleri"];
+   const orgu = cinsler.find((x) => x.kod === "ORGU");
+   esit("Makine cinsleri; orgu: makara degisiminde, her makarada, kalite olcer", [cinsler.length, orgu.olcumKurali, orgu.olcumHerMakara, orgu.olcumuYapan], [4, "MAKARA", 1, "KALITE"]);
+-  esit("Makine kartinda cins, urun ve adlar", [or3.cinsiId === orgu.id, or3.urunId === urun.id, ex1.urunId === spiral.id, or3.ciktiAdi, or3.parcaAdi], [true, true, true, "Top", "Makara"]);
++  esit("Makine kartinda cins ve adlar (urun makinede degil)", [or3.cinsiId === orgu.id, or3.urunId, ex1.urunId, or3.ciktiAdi, or3.parcaAdi], [true, null, null, "Top", "Makara"]);
+   await engel("Sureye gore cins: dakika girilmeden", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/makine-cinsleri", { kod: "BOBINOZ", ad: "Bobinoz", olcumKurali: "SURE", olcumuYapan: "KALITE" });
+   await engel("Gecersiz olcum kurali", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/makine-cinsleri", { kod: "BOBINOZ", ad: "Bobinoz", olcumKurali: "HER_SAAT", olcumuYapan: "KALITE" });
+   await engel("Kac makarada bir: 0", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/makine-cinsleri", { kod: "BOBINOZ", ad: "Bobinoz", olcumKurali: "MAKARA", olcumHerMakara: 0, olcumuYapan: "KALITE" });
+@@ -105,10 +105,11 @@ async function main() {
+   esit("Bobinoz: 2 makarada bir, uyari 15 dk, sure yok", [bobinoz.olcumHerMakara, bobinoz.olcumUyariDk, bobinoz.olcumAraligiDk], [2, 15, null]);
+   await engel("Cinssiz makine", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/makineler", { kod: "BB01", ad: "Bobinoz 1" });
+   const bb1 = await ok("Bobinoz makinesi (urunsuz; cikan: Bobin, parca: Kangal)", kalite, "POST", "/tanimlar/makineler", { kod: "BB01", ad: "Bobinoz 1", cinsiId: bobinoz.id, ciktiAdi: "Bobin", parcaAdi: "Kangal" });
+-  esit("Yeni makine: adlar ve urun", [bb1.ciktiAdi, bb1.parcaAdi, bb1.urunId], ["Bobin", "Kangal", null]);
++  esit("Yeni makine: adlar", [bb1.ciktiAdi, bb1.parcaAdi], ["Bobin", "Kangal"]);
+   await engel("Makineden cikanin adi bos birakilir", "GECERSIZ_ISTEK", kalite, "PATCH", `/tanimlar/makineler/${bb1.id}`, { ciktiAdi: null });
+-  await engel("Urunu atanmamis makinede is emri", "MAKINEDE_URUN_YOK", sef, "POST", "/is-emirleri", { makineId: bb1.id, hedefMiktar: 10, atananId: kaliteKisi.id });
+-  await engel("Is emrinde makinenin urunu disinda urun", "URUN_MAKINEYE_UYMUYOR", sef, "POST", "/is-emirleri", { urunId: spiral.id, makineId: or3.id, hedefMiktar: 10, atananId: kaliteKisi.id });
++  // Urun makineye bagli degil, is emrinde secilir (17 Aralik 2026)
++  await engel("Urunsuz is emri", "GECERSIZ_ISTEK", sef, "POST", "/is-emirleri", { makineId: bb1.id, hedefMiktar: 10, atananId: kaliteKisi.id });
++  await engel("Eski 'makinenin urununu degistir' ucu kaldirildi", "ADRES_YOK", sef, "POST", "/tanimlar/makineler/OR16/urun", { urunId: spiral.id, gerekce: "Spiral siparisi" });
+   await ok("Bobinoz makinesi pasife (deneme bitti)", kalite, "PATCH", `/tanimlar/makineler/${bb1.id}`, { aktif: false, gerekce: "Deneme makinesi" });
+ 
+   console.log("\n3) Mal kabul ve giris kontrolu");
+@@ -324,6 +325,9 @@ async function main() {
+   const ie2 = await ok("F-02 is emri + onaya gonder", sef, "POST", "/is-emirleri", { urunId: urun.id, makineId: or3.id, hedefMiktar: 500, atananId: kaliteKisi.id });
+   esit("Is emri onayi", ie2.onay.durum, "BEKLIYOR");
+   await engel("Onaysiz is emri baslatilir", "ONAY_BEKLIYOR", sef, "POST", `/is-emirleri/${ie2.isEmri.no}/baslat`);
++  // Her urun her makinede: baslamamis is emrinin urunu degisebilir (spiral, orgu makinesi OR03'te)
++  const ie2d = await ok("Baslamamis is emrinin urunu spirale degisir (OR03)", sef, "PATCH", `/is-emirleri/${ie2.isEmri.no}`, { urunId: spiral.id });
++  esit("Is emrinin urunu spiral", ie2d.urunId, spiral.id);
+   await engel("Kisa gerekceyle is emri iptali", "GECERSIZ_ISTEK", sef, "POST", `/is-emirleri/${ie2.isEmri.no}/iptal`, { gerekce: "x" });
+   await ok("Is emri iptal (silinmez)", sef, "POST", `/is-emirleri/${ie2.isEmri.no}/iptal`, { gerekce: "Musteri siparisi erteledi" });
+   await engel("Iptal edilmis is emri onaylanir", "YANLIS_DURUM", kalite, "POST", `/onaylar/${ie2.onay.id}/karar`, { durum: "ONAYLANDI" });
+@@ -357,13 +361,9 @@ async function main() {
+   console.log("\n14) Ozel durumlar ve hesap kontrolleri");
+   // Urun karti eksikse is emri acilamaz
+   const eksikUrun = await ok("Recetesiz urun tanimla", kalite, "POST", "/tanimlar/urunler", { kod: "TST-EKSIK", ad: "Recetesiz deneme urunu" });
+-  await engel("Recetesiz / kontrol plansiz urun makineye atanir", "URUN_KARTI_EKSIK", sef, "POST", "/tanimlar/makineler/OR16/urun", { urunId: eksikUrun.id, gerekce: "Deneme urunu" });
+-  await engel("Yonetici de eksik urunu makineye atayamaz", "URUN_KARTI_EKSIK", kalite, "PATCH", `/tanimlar/makineler/${t.makineler.find((x) => x.kod === "OR16").id}`, { urunId: eksikUrun.id });
+-  await engel("Operator makinenin urununu degistirir", "YETKI_YOK", op, "POST", "/tanimlar/makineler/OR16/urun", { urunId: spiral.id, gerekce: "Deneme" });
+-  await engel("Gerekcesiz urun degisikligi", "GECERSIZ_ISTEK", sef, "POST", "/tanimlar/makineler/OR16/urun", { urunId: spiral.id, gerekce: "x" });
+-  const ud = await ok("Sef OR16'nin urununu spirale cevirir (Makineler ekrani)", sef, "POST", "/tanimlar/makineler/OR16/urun", { urunId: spiral.id, gerekce: "Spiral siparisi icin" });
+-  esit("Urun degisti", [ud.eskiUrun, ud.yeniUrun, ud.eskiUrunlePlanlanan], ["KTS-PET-010", "PS-PA6-012", []]);
+-  esit("OR16 kartinda yeni urun", (await istek(sef, "GET", "/panel/makineler/OR16")).veri.makine.urunKod, "PS-PA6-012");
++  await engel("Recetesiz / kontrol plansiz urunle is emri", "URUN_KARTI_EKSIK", sef, "POST", "/is-emirleri", { urunId: eksikUrun.id, makineId: or3.id, hedefMiktar: 10, atananId: kaliteKisi.id });
++  await ok("Recetesiz urun pasife (deneme bitti)", kalite, "PATCH", `/tanimlar/urunler/${eksikUrun.id}`, { aktif: false, gerekce: "Deneme urunu" });
++  await engel("Pasif urunle is emri", "URUN_PASIF", sef, "POST", "/is-emirleri", { urunId: eksikUrun.id, makineId: or3.id, hedefMiktar: 10, atananId: kaliteKisi.id });
+   await engel("Alt sinir ust sinirdan buyuk karakteristik", "GECERSIZ_ISTEK", kalite, "POST", "/tanimlar/karakteristikler", { urunId: urun.id, asama: "PROSES", ad: "x", altSinir: 5, ustSinir: 3 });
+ 
+   // Ikinci is emri: 3 x 10 kg PET ile 3 top
+@@ -375,8 +375,7 @@ async function main() {
+   await ok("Is emri 3 baslat", op, "POST", `/is-emirleri/${ie3No}/baslat`);
+   for (const b of k3.birimler) await ok(`${b.barkod} makineye`, op, "POST", `/is-emirleri/${ie3No}/bagla`, { barkod: b.barkod });
+   await ok("Is emri 3 ilk parca", kalite, "POST", `/is-emirleri/${ie3No}/ilk-parca`, { olcumler: karIlk.map((k) => ({ karakteristikId: k.id, deger: k.nominal })) });
+-  await engel("Calisan makinenin urunu degistirilir", "MAKINE_CALISIYOR", sef, "POST", "/tanimlar/makineler/OR01/urun", { urunId: spiral.id, gerekce: "Deneme degisiklik" });
+-  await engel("Yonetici de calisan makinenin urununu degistiremez", "MAKINE_CALISIYOR", kalite, "PATCH", `/tanimlar/makineler/${or1.id}`, { urunId: spiral.id });
++  await engel("Baslamis is emrinin urunu degistirilir", "YANLIS_DURUM", sef, "PATCH", `/is-emirleri/${ie3No}`, { urunId: spiral.id, gerekce: "Deneme degisiklik" });
+ 
+   // a) Hammadde uretim sirasinda karantinaya alinirsa top bitirilemez
+   const hk = await ok("Kalite hammaddeyi karantinaya alir", kalite, "POST", `/hammadde/lotlar/${k3.lot.no}/kontrol`, { karar: "KARANTINA", not: "Tedarikci uyarisi" });
+@@ -429,7 +428,7 @@ async function main() {
+   const bekM = (await istek(kalite, "GET", "/kalite/bekleyenler")).veri.makaraOlcumu.find((x) => x.no === ie3No);
+   esit("Kalitenin bekleyenlerinde makara olcumu (OR01, gecikmedi)", [bekM?.makineKod, bekM?.ciktiAdi, bekM?.gecikti], ["OR01", "Top", false]);
+   const mkO = (await istek(sef, "GET", "/panel/makineler")).veri.find((x) => x.kod === "OR01");
+-  esit("Yerlesim planinda OR01 olcum bekliyor", [mkO.durum, mkO.olcumGecikti, mkO.makineUrunKod], ["OLCUM", false, "KTS-PET-010"]);
++  esit("Yerlesim planinda OR01 olcum bekliyor, isin urunu", [mkO.durum, mkO.olcumGecikti, mkO.urunKod], ["OLCUM", false, "KTS-PET-010"]);
+   esit("Genel bakista olcum bekleyen", (await istek(sef, "GET", "/panel/ozet")).veri.olcumBekleyen, 1);
+   await engel("Operator makara olcumu yapar (kural: kalite)", "YETKI_YOK", op, "POST", `/is-emirleri/${ie3No}/proses-olcum`, prosesOlc());
+   const mo1 = await ok("Kalite yeni topu olcer: dis cap 10,6 (sinir disi)", kalite, "POST", `/is-emirleri/${ie3No}/proses-olcum`, prosesOlc(10.6));
+diff --git a/backend/scripts/terminal-islem-testi.js b/backend/scripts/terminal-islem-testi.js
+index dc2cf1a..47fa77d 100644
+--- a/backend/scripts/terminal-islem-testi.js
++++ b/backend/scripts/terminal-islem-testi.js
+@@ -83,7 +83,9 @@ async function main() {
+   const [p1, p2, p3] = await kabul(pet, 3, true);
+   const [bekleyen] = await kabul(pet, 1, false);
+   const [pa] = await kabul(pa6, 1, true);
+-  const isEmri = async (kod) => (await web(sef, "POST", "/is-emirleri", { makineId: mk(kod).id, hedefMiktar: 500, atananId: kaliteKisi.id }));
++  // Urun is emrinde secilir (17 Aralik 2026): orgu makinelerinde kablo toplama corabi
++  const kts = t.urunler.find((x) => x.kod === "KTS-PET-010");
++  const isEmri = async (kod) => (await web(sef, "POST", "/is-emirleri", { makineId: mk(kod).id, urunId: kts.id, hedefMiktar: 500, atananId: kaliteKisi.id }));
+   const onayla = (ie) => web(kalite, "POST", `/onaylar/${ie.onay.id}/karar`, { durum: "ONAYLANDI" });
+   const ie1 = await isEmri("OR03");
+   const IE = ie1.isEmri.no;
+@@ -283,7 +285,8 @@ async function main() {
+   await term("/oturum", { yontem: "POST", govde: { kart: "1215" } });
+ 
+   console.log("\n13) Ilk parca (web), makara bitti");
+-  const urunId = mk("OR03").urunId;
++  // Urun makineden gelmez (17 Aralik 2026): is emrinin urunu
++  const urunId = (await web(kalite, "GET", `/is-emirleri/${IE}`)).isEmri.urunId;
+   const karIlk = t.karakteristikler.filter((x) => x.urunId === urunId && x.asama === "ILK_PARCA");
+   await web(kalite, "POST", `/is-emirleri/${IE}/ilk-parca`, { olcumler: karIlk.map((k) => ({ karakteristikId: k.id, deger: k.nominal })) });
+   islemSonuc("Kapatilmamis karantina varken isi bitir", await islemYap(IE, { islem: "bitir", artan_kg: 0 }), "HATA", "MAKARA KAPATILMADI");
+diff --git a/backend/src/db/seed.js b/backend/src/db/seed.js
+index fb268c4..eaa1712 100644
+--- a/backend/src/db/seed.js
++++ b/backend/src/db/seed.js
+@@ -141,9 +141,7 @@ async function main() {
+       [F],
+     );
+ 
+-    // Makinelerin urettigi urun: is emrinde urun secilmez, makineden gelir
+-    await c.query("UPDATE makine SET urun_id = $2 WHERE firma_id = $1 AND kod LIKE 'OR%'", [F, kts.id]);
+-    await c.query("UPDATE makine SET urun_id = $2 WHERE firma_id = $1 AND kod = 'EX01'", [F, ps.id]);
++    // Urun makineye baglanmaz: is emrinde secilir (her urun her makinede uretilebilir)
+ 
+     await c.query("INSERT INTO recete (firma_id, urun_id, malzeme_id, gram_metre) VALUES ($1,$2,$3,80)", [F, kts.id, pet.id]);
+     await c.query("INSERT INTO recete (firma_id, urun_id, malzeme_id, gram_metre) VALUES ($1,$2,$3,45)", [F, ps.id, pa6.id]);
+diff --git a/backend/src/routes/isemri.routes.js b/backend/src/routes/isemri.routes.js
+index 0d0059a..b57ac36 100644
+--- a/backend/src/routes/isemri.routes.js
++++ b/backend/src/routes/isemri.routes.js
+@@ -24,15 +24,25 @@ const router = express.Router();
+ 
+ // Urun karti uretime hazir mi? (services/makine.js -> urunHazirMi). Hazir degilse is emri acilmaz (bolum 6.3, 11).
+ 
+-// POST /api/is-emirleri  { makineId, hedefMiktar, planlananTarih?, oncelik?, musteriId?, siparisNo?, aciklama?, atananId }
+-// Urun SECILMEZ: makinenin kartindaki urun kullanilir (Tanimlar -> Makineler / Makineler ekrani).
+-// urunId gonderilirse makinenin urunuyle ayni olmalidir (eski istemciler icin).
++// Is emrinin urunu: bu firmanin, aktif ve bu makinede uretime hazir (makine cinsinin olcum kuralina gore) olmali
++async function urunHazirla(c, F, urunId, kural) {
++  const urun = await bir(c, "SELECT * FROM urun WHERE id = $1 AND firma_id = $2", [urunId, F]);
++  if (!urun) throw hatalar.gecersiz("Urun bulunamadi");
++  if (!urun.aktif) throw hatalar.engel(`${urun.kod} pasif; is emrinde secilemez`, "URUN_PASIF");
++  const eksik = await urunHazirMi(c, urun.id, kural.olcum_kurali);
++  if (eksik.length) throw hatalar.engel(`${urun.kod} urun kartinda eksik var: ${eksik.join(", ")}. Tanimlar'dan tamamlayin.`, "URUN_KARTI_EKSIK");
++  return urun;
++}
++
++// POST /api/is-emirleri  { makineId, urunId, hedefMiktar, planlananTarih?, oncelik?, musteriId?, siparisNo?, aciklama?, atananId }
++// Urun is emrinde secilir: her urun her makinede uretilebilir (17 Aralik 2026 karari). Urun karti uretime hazir olmali
++// (recete, kontrol plani; makinenin cinsi proses olcumu istiyorsa proses kontrol plani da).
+ router.post(
+   "/",
+   rol(ROLLER.SEF),
+   sar(async (req, res) => {
+     const b = req.body;
+-    const istenenUrunId = d.metin(b.urunId, "Urun", { zorunlu: false, max: 40 });
++    const urunId = d.metin(b.urunId, "Urun", { max: 40 });
+     const makineId = d.metin(b.makineId, "Makine", { max: 40 });
+     const hedef = d.sayi(b.hedefMiktar, "Hedef miktar", { pozitif: true });
+     const oncelik = d.sayi(b.oncelik, "Oncelik", { zorunlu: false, min: 1, max: 5 }) ?? 3;
+@@ -41,16 +51,7 @@ router.post(
+       const makine = await bir(c, "SELECT * FROM makine WHERE id = $1 AND firma_id = $2 AND aktif", [makineId, F]);
+       if (!makine) throw hatalar.gecersiz("Makine bulunamadi veya pasif");
+       const kural = await makineKurali(c, makine.id);
+-      if (!makine.urun_id) {
+-        throw hatalar.engel(`${makine.kod} makinesine urun atanmamis. Tanimlar -> Makineler ya da Makineler ekranindan urunu secin.`, "MAKINEDE_URUN_YOK");
+-      }
+-      if (istenenUrunId && istenenUrunId !== makine.urun_id) {
+-        throw hatalar.engel(`${makine.kod} baska bir urun uretiyor. Urun is emrinde secilmez, makinenin kartindan gelir.`, "URUN_MAKINEYE_UYMUYOR");
+-      }
+-      const urun = await bir(c, "SELECT * FROM urun WHERE id = $1 AND firma_id = $2 AND aktif", [makine.urun_id, F]);
+-      if (!urun) throw hatalar.engel(`${makine.kod} makinesinin urunu pasif. Makineye aktif bir urun secin.`, "URUN_PASIF");
+-      const eksik = await urunHazirMi(c, urun.id, kural.olcum_kurali);
+-      if (eksik.length) throw hatalar.engel(`${urun.kod} urun kartinda eksik var: ${eksik.join(", ")}. Tanimlar'dan tamamlayin.`, "URUN_KARTI_EKSIK");
++      const urun = await urunHazirla(c, F, urunId, kural);
+       if (b.musteriId) {
+         const mu = await bir(c, "SELECT 1 FROM musteri WHERE id = $1 AND firma_id = $2 AND aktif", [b.musteriId, F]);
+         if (!mu) throw hatalar.gecersiz("Musteri bulunamadi veya pasif");
+@@ -436,7 +437,8 @@ router.post(
+   }),
+ );
+ 
+-// PATCH /api/is-emirleri/:no  { hedefMiktar?, makineId?, oncelik?, planlananTarih?, gerekce }
++// PATCH /api/is-emirleri/:no  { hedefMiktar?, makineId?, urunId?, oncelik?, planlananTarih?, gerekce }
++// Urun ve makine yalnizca baslamamis is emrinde degisir; degisirse onay sifirlanir.
+ router.patch(
+   "/:no",
+   rol(ROLLER.SEF),
+@@ -449,13 +451,18 @@ router.patch(
+       if ("hedefMiktar" in b) yeni.hedef_miktar = d.sayi(b.hedefMiktar, "Hedef miktar", { pozitif: true });
+       if ("oncelik" in b) yeni.oncelik = d.sayi(b.oncelik, "Oncelik", { min: 1, max: 5 });
+       if ("planlananTarih" in b) yeni.planlanan_tarih = b.planlananTarih || null;
+-      if ("makineId" in b) {
+-        if (ie.durum !== S.PLANLANDI) throw hatalar.engel("Makine yalnizca baslamamis is emrinde degistirilebilir", "YANLIS_DURUM");
+-        const mk = await bir(c, "SELECT id, kod, urun_id FROM makine WHERE id = $1 AND firma_id = $2 AND aktif", [d.metin(b.makineId, "Makine", { max: 40 }), req.ctx.firmaId]);
+-        if (!mk) throw hatalar.gecersiz("Makine bulunamadi veya pasif");
+-        // Is emrinin urunu acildigi andaki makineden gelir; yalnizca ayni urunu ureten makineye aktarilabilir
+-        if (mk.urun_id !== ie.urun_id) throw hatalar.engel(`${mk.kod} bu is emrinin urununu (${ie.urun_kod}) uretmiyor`, "URUN_MAKINEYE_UYMUYOR");
+-        yeni.makine_id = mk.id;
++      if ("makineId" in b || "urunId" in b) {
++        if (ie.durum !== S.PLANLANDI) throw hatalar.engel("Makine ve urun yalnizca baslamamis is emrinde degistirilebilir", "YANLIS_DURUM");
++        let makineId = ie.makine_id;
++        if ("makineId" in b) {
++          const mk = await bir(c, "SELECT id FROM makine WHERE id = $1 AND firma_id = $2 AND aktif", [d.metin(b.makineId, "Makine", { max: 40 }), req.ctx.firmaId]);
++          if (!mk) throw hatalar.gecersiz("Makine bulunamadi veya pasif");
++          makineId = mk.id;
++        }
++        // Yeni makinenin cinsi proses olcumu istiyorsa urunun proses kontrol plani olmali
++        const urun = await urunHazirla(c, req.ctx.firmaId, "urunId" in b ? d.metin(b.urunId, "Urun", { max: 40 }) : ie.urun_id, await makineKurali(c, makineId));
++        if (makineId !== ie.makine_id) yeni.makine_id = makineId;
++        if (urun.id !== ie.urun_id) yeni.urun_id = urun.id;
+       }
+       if ("planlananTarih" in b && b.planlananTarih && !/^\d{4}-\d{2}-\d{2}$/.test(String(b.planlananTarih))) throw hatalar.gecersiz("Planlanan tarih YYYY-AA-GG olmali");
+       const kolonlar = Object.keys(yeni);
+@@ -466,7 +473,7 @@ router.patch(
+       const degisenler = farklar(ie, yeni, kolonlar);
+       await izYaz(c, req.ctx, { tablo: "is_emri", kayitId: ie.id, islem: "GUNCELLEME", degisiklikler: degisenler, gerekce });
+       // Onaylanmis ama baslamamis is emrinin miktari/makinesi degisirse onay gecersiz olur, yeniden onay gerekir
+-      const kritik = degisenler.some((x) => ["hedef_miktar", "makine_id"].includes(x.alan));
++      const kritik = degisenler.some((x) => ["hedef_miktar", "makine_id", "urun_id"].includes(x.alan));
+       const onaySifirlandi = kritik && ie.durum === S.PLANLANDI
+         ? await onaySifirla(c, req.ctx, "IS_EMRI", ie.no, `Is emri degisti (${degisenler.map((x) => x.alan).join(", ")}), yeniden onay gerekli`)
+         : false;
+diff --git a/backend/src/routes/panel.routes.js b/backend/src/routes/panel.routes.js
+index 258c743..9d3f8d1 100644
+--- a/backend/src/routes/panel.routes.js
++++ b/backend/src/routes/panel.routes.js
+@@ -43,7 +43,7 @@ router.get(
+   sar(async (req, res) => {
+     const r = await pool.query(
+       `SELECT m.id, m.kod, m.ad, mc.ad AS tip, mc.ad AS cins_ad, m.cikti_adi, m.plan_x, m.plan_y,
+-              mu.kod AS makine_urun_kod, mu.ad AS makine_urun_ad, mc.olcum_uyari_dk AS uyari_dk,
++              mc.olcum_uyari_dk AS uyari_dk,
+               ie.no AS is_emri_no, ie.durum AS is_emri_durumu, ie.hedef_miktar, u.kod AS urun_kod,
+               (SELECT COALESCE(sum(ilk_miktar),0) FROM birim WHERE is_emri_id = ie.id AND tip = 'FG_LOT' AND durum <> 'IPTAL') AS uretilen,
+               (SELECT COALESCE(sum(ilk_miktar), 0) FROM birim WHERE makine_id = m.id AND tip = 'KR' AND kaynak_birim_id IS NULL
+@@ -62,7 +62,6 @@ router.get(
+          FROM makine m
+          JOIN firma f ON f.id = m.firma_id
+          JOIN makine_cinsi mc ON mc.id = m.cinsi_id
+-         LEFT JOIN urun mu ON mu.id = m.urun_id
+          LEFT JOIN LATERAL (
+            SELECT * FROM is_emri WHERE makine_id = m.id AND durum IN ('URETIMDE','ILK_PARCA_BEKLIYOR','OLCUM_BEKLIYOR','DURAKLATILDI')
+            ORDER BY baslangic DESC NULLS LAST LIMIT 1) ie ON true
+@@ -209,8 +208,8 @@ router.get(
+     const kod = String(req.params.kod).toUpperCase();
+     const m = (await pool.query(
+       `SELECT m.*, mc.kod AS cins_kod, mc.ad AS cins_ad, mc.olcum_kurali, mc.olcum_her_makara, mc.olcum_araligi_dk,
+-              mc.olcum_uyari_dk, mc.olcumu_yapan, u.kod AS urun_kod, u.ad AS urun_ad
+-         FROM makine m JOIN makine_cinsi mc ON mc.id = m.cinsi_id LEFT JOIN urun u ON u.id = m.urun_id
++              mc.olcum_uyari_dk, mc.olcumu_yapan
++         FROM makine m JOIN makine_cinsi mc ON mc.id = m.cinsi_id
+         WHERE m.firma_id = $1 AND m.kod = $2`,
+       [F, kod],
+     )).rows[0];
+diff --git a/backend/src/routes/tanim.routes.js b/backend/src/routes/tanim.routes.js
+index 5e2fbbc..6d917c5 100644
+--- a/backend/src/routes/tanim.routes.js
++++ b/backend/src/routes/tanim.routes.js
+@@ -8,7 +8,7 @@ const d = require("../lib/dogrula");
+ const { ROLLER } = require("../lib/sabitler");
+ const { rol } = require("../middleware/auth");
+ const { izYaz, farklar } = require("../services/iz");
+-const { urunAtamaKontrol, calisanIsKontrol, urunHazirMi } = require("../services/makine");
++const { urunHazirMi } = require("../services/makine");
+ 
+ const router = express.Router();
+ 
+@@ -30,11 +30,13 @@ const TURLER = {
+       olcumuYapan: ["KALITE", "IKISI"],
+     },
+   },
+-  // Makine karti: cinsi, urettigi urun, makineden cikanin ve kesilen parcanin adi. Is emri bunlari buradan alir.
++  // Makine karti: cinsi, makineden cikanin ve kesilen parcanin adi, yerlesim plani.
++  // Urun makineye BAGLI DEGIL: her urun her makinede uretilebilir, urun is emrinde secilir (17 Aralik 2026).
++  // (makine.urun_id kolonu eski kayitlar ve geri donus icin duruyor; okunmaz, yazilmaz.)
+   makineler: {
+     tablo: "makine",
+     sirala: "kod",
+-    alanlar: { kod: "kod", ad: "metin", cinsiId: "uuid", urunId: "uuid?", ciktiAdi: "metin?", parcaAdi: "metin?", planX: "sayi?", planY: "sayi?" },
++    alanlar: { kod: "kod", ad: "metin", cinsiId: "uuid", ciktiAdi: "metin?", parcaAdi: "metin?", planX: "sayi?", planY: "sayi?" },
+   },
+   malzemeler: {
+     tablo: "malzeme",
+@@ -293,6 +295,21 @@ router.post(
+ );
+ 
+ // Tanimlarin mantik kontrolu (kayit birlesik haliyle kontrol edilir: PATCH'te eski + yeni; eski: PATCH'te onceki hali)
++
++// Makinedeki (ya da bu cinsteki makinelerdeki) acik is emirlerinin urunleri olcum kuralina uygun mu?
++const ACIK_IS = ["PLANLANDI", "ILK_PARCA_BEKLIYOR", "URETIMDE", "OLCUM_BEKLIYOR", "DURAKLATILDI"];
++async function acikIsUrunKontrol(c, alan, id, olcumKurali) {
++  const r = await c.query(
++    `SELECT ie.no, ie.urun_id, m.kod AS makine_kod FROM is_emri ie JOIN makine m ON m.id = ie.makine_id
++      WHERE m.${alan === "cinsi_id" ? "cinsi_id" : "id"} = $1 AND ie.durum = ANY($2)`,
++    [id, ACIK_IS],
++  );
++  for (const x of r.rows) {
++    const eksik = await urunHazirMi(c, x.urun_id, olcumKurali);
++    if (eksik.length) throw hatalar.engel(`${x.makine_kod} makinesindeki ${x.no} is emrinin urununde eksik var: ${eksik.join(", ")}. Once urun kartini tamamlayin.`, "URUN_KARTI_EKSIK");
++  }
++}
++
+ async function tanimKontrol(c, tabloAdi, F, k, eski = null) {
+   const sahip = async (tablo, id, ad) => {
+     if (!id) return;
+@@ -326,10 +343,8 @@ async function tanimKontrol(c, tabloAdi, F, k, eski = null) {
+       if (!v) throw hatalar.gecersiz(`${ad} bos olamaz (ornek: Top, Makara, Bobin)`);
+       if (v.length > 30) throw hatalar.gecersiz(`${ad} en fazla 30 karakter olabilir`);
+     }
+-    const urunDegisti = !eski ? !!k.urun_id : eski.urun_id !== (k.urun_id || null);
+-    if (eski && urunDegisti) await calisanIsKontrol(c, eski.id, eski.kod);
+-    // Urun yeni atandiysa ya da cins degistiyse (olcum kurali degisebilir) urun karti bu cinse uygun olmali
+-    if (k.urun_id && (urunDegisti || (eski && eski.cinsi_id !== k.cinsi_id))) await urunAtamaKontrol(c, F, k.urun_id, cins.olcum_kurali);
++    // Cins degisirse olcum kurali degisebilir: bu makinedeki acik is emirlerinin urunleri yeni cinse uygun olmali
++    if (eski && eski.cinsi_id !== k.cinsi_id) await acikIsUrunKontrol(c, "makine_id", eski.id, cins.olcum_kurali);
+   }
+   if (tabloAdi === "makine_cinsi") {
+     const tam = (v, ad, min, max) => {
+@@ -343,14 +358,9 @@ async function tanimKontrol(c, tabloAdi, F, k, eski = null) {
+     if (["SURE", "IKISI"].includes(k.olcum_kurali) && (k.olcum_araligi_dk === null || k.olcum_araligi_dk === undefined)) {
+       throw hatalar.gecersiz("Sureye gore olcumde 'en gec kac dakikada bir' girilmeli");
+     }
+-    // Cinsin kurali proses olcumu istiyorsa, bu cinsteki makinelerin urunlerinin proses kontrol plani olmali
+-    if (eski && k.olcum_kurali !== "YOK" && eski.olcum_kurali !== k.olcum_kurali) {
+-      const mk = await c.query("SELECT kod, urun_id FROM makine WHERE cinsi_id = $1 AND aktif AND urun_id IS NOT NULL", [eski.id]);
+-      for (const m of mk.rows) {
+-        const eksik = await urunHazirMi(c, m.urun_id, k.olcum_kurali);
+-        if (eksik.length) throw hatalar.engel(`${m.kod} makinesinin urununde eksik var: ${eksik.join(", ")}. Once urun kartini tamamlayin.`, "URUN_KARTI_EKSIK");
+-      }
+-    }
++    // Cinsin kurali proses olcumu istemeye basliyorsa, bu cinsteki makinelerde acik (baslamamis ya da calisan)
++    // is emirlerinin urunlerinin proses kontrol plani olmali
++    if (eski && k.olcum_kurali !== "YOK" && eski.olcum_kurali !== k.olcum_kurali) await acikIsUrunKontrol(c, "cinsi_id", eski.id, k.olcum_kurali);
+   }
+   if (tabloAdi === "urun") {
+     if (k.kesim_boyu !== null && k.kesim_boyu !== undefined && !(num(k.kesim_boyu) > 0)) throw hatalar.gecersiz("Kesim boyu sifirdan buyuk olmali");
+@@ -437,46 +447,6 @@ router.patch(
+   }),
+ );
+ 
+-// ---- Makinenin urununu degistir (Makineler ekrani; sef ve yonetici) ----
+-// POST /api/tanimlar/makineler/:kod/urun  { urunId, gerekce }
+-// Makinede calisan is varken degistirilemez. Acilmis is emirleri kendi urunleriyle kalir (kayitlari degismez).
+-router.post(
+-  "/makineler/:kod/urun",
+-  rol(ROLLER.SEF),
+-  sar(async (req, res) => {
+-    const urunId = d.metin(req.body.urunId, "Urun", { max: 40 });
+-    const gerekce = d.metin(req.body.gerekce, "Gerekce", { max: 500 });
+-    if (gerekce.length < 5) throw hatalar.gecersiz("Gerekce en az 5 karakter olmali");
+-    const sonuc = await tx(async (c) => {
+-      const F = req.ctx.firmaId;
+-      const m = await bir(
+-        c,
+-        `SELECT m.*, mc.olcum_kurali, u.kod AS urun_kod FROM makine m JOIN makine_cinsi mc ON mc.id = m.cinsi_id
+-           LEFT JOIN urun u ON u.id = m.urun_id
+-          WHERE m.firma_id = $1 AND m.kod = $2 FOR UPDATE OF m`,
+-        [F, String(req.params.kod).toUpperCase()],
+-      );
+-      if (!m) throw hatalar.bulunamadi("Makine bulunamadi");
+-      if (!m.aktif) throw hatalar.engel(`${m.kod} pasif`, "YANLIS_DURUM");
+-      if (m.urun_id === urunId) throw hatalar.gecersiz(`${m.kod} zaten bu urunu uretiyor`);
+-      await calisanIsKontrol(c, m.id, m.kod);
+-      const urun = await urunAtamaKontrol(c, F, urunId, m.olcum_kurali);
+-      await c.query("UPDATE makine SET urun_id = $1 WHERE id = $2", [urun.id, m.id]);
+-      await izYaz(c, req.ctx, {
+-        tablo: "makine", kayitId: m.id, islem: "GUNCELLEME",
+-        degisiklikler: [{ alan: "urun", eski: m.urun_kod || null, yeni: urun.kod }],
+-        gerekce,
+-      });
+-      const planli = await c.query(
+-        "SELECT no FROM is_emri WHERE makine_id = $1 AND durum = 'PLANLANDI' AND urun_id <> $2 ORDER BY olusturma_zamani",
+-        [m.id, urun.id],
+-      );
+-      return { kod: m.kod, eskiUrun: m.urun_kod || null, yeniUrun: urun.kod, eskiUrunlePlanlanan: planli.rows.map((x) => x.no) };
+-    });
+-    res.json(sonuc);
+-  }),
+-);
+-
+ // ---- El terminalleri (yalnizca ADMIN): cihaz anahtarlari, rol eslesmesi, PIN ayari ----
+ // Terminal yazilimi yalnizca OPERATOR / DEPO / SEF / ADMIN rollerini tanir. Bizim rollerimizin
+ // terminalde hangi rolu acacagi burada secilir; rol adlarimiz degisse de terminal yazilimi degismez.
+diff --git a/backend/src/services/makine.js b/backend/src/services/makine.js
+index bfefe25..ece4a03 100644
+--- a/backend/src/services/makine.js
++++ b/backend/src/services/makine.js
+@@ -1,6 +1,6 @@
+ // Makine karti ve makine cinsi kurallari (12 Kasim 2026).
+-// Her sey makineden gelir: hangi urunu uretir, proses olcumu ne zaman ve kim tarafindan yapilir,
+-// makineden cikana ve kesilen parcaya ne denir. Is emrinde bu bilgiler bir daha sorulmaz.
++// Makineden gelenler: proses olcumu ne zaman ve kim tarafindan yapilir (cinsten), makineden cikana ve kesilen
++// parcaya ne denir. Urun makineden GELMEZ: her urun her makinede uretilebilir, is emrinde secilir (17 Aralik 2026).
+ const { bir } = require("../config/db");
+ const { hatalar } = require("../lib/hata");
+ const { ROLLER } = require("../lib/sabitler");
+@@ -12,7 +12,7 @@ const CALISAN_DURUMLAR = ["ILK_PARCA_BEKLIYOR", "URETIMDE", "OLCUM_BEKLIYOR", "D
+ async function makineKurali(c, makineId) {
+   const k = await bir(
+     c,
+-    `SELECT m.id, m.kod, m.ad, m.urun_id, m.cikti_adi, m.parca_adi, m.aktif,
++    `SELECT m.id, m.kod, m.ad, m.cikti_adi, m.parca_adi, m.aktif,
+             mc.kod AS cins_kod, mc.ad AS cins_ad, mc.olcum_kurali, mc.olcum_her_makara, mc.olcum_araligi_dk,
+             mc.olcum_uyari_dk, mc.olcumu_yapan
+        FROM makine m JOIN makine_cinsi mc ON mc.id = m.cinsi_id
+@@ -52,20 +52,4 @@ async function urunHazirMi(c, urunId, olcumKurali = "YOK") {
+   return eksik;
+ }
+ 
+-// Makineye urun atanabilir mi? Urun bu firmanin, aktif ve uretime hazir olmali.
+-async function urunAtamaKontrol(c, F, urunId, olcumKurali) {
+-  const urun = await bir(c, "SELECT id, kod, aktif FROM urun WHERE id = $1 AND firma_id = $2", [urunId, F]);
+-  if (!urun) throw hatalar.gecersiz("Urun bulunamadi");
+-  if (!urun.aktif) throw hatalar.gecersiz(`${urun.kod} pasif; makineye atanamaz`);
+-  const eksik = await urunHazirMi(c, urun.id, olcumKurali);
+-  if (eksik.length) throw hatalar.engel(`${urun.kod} urun kartinda eksik var: ${eksik.join(", ")}. Tanimlar'dan tamamlayin.`, "URUN_KARTI_EKSIK");
+-  return urun;
+-}
+-
+-// Makinede calisan is varken urunu degistirilemez
+-async function calisanIsKontrol(c, makineId, makineKod) {
+-  const is = await bir(c, "SELECT no FROM is_emri WHERE makine_id = $1 AND durum = ANY($2) LIMIT 1", [makineId, CALISAN_DURUMLAR]);
+-  if (is) throw hatalar.engel(`${makineKod || "Makine"} uzerinde ${is.no} calisiyor. Is bitmeden ya da duraklatilmis is kapanmadan urun degistirilemez.`, "MAKINE_CALISIYOR");
+-}
+-
+-module.exports = { CALISAN_DURUMLAR, makineKurali, makaraKurali, sureKurali, olcumYetkili, urunHazirMi, urunAtamaKontrol, calisanIsKontrol };
++module.exports = { CALISAN_DURUMLAR, makineKurali, makaraKurali, sureKurali, olcumYetkili, urunHazirMi };
+diff --git a/frontend/src/components/fabrika3d/sahne.ts b/frontend/src/components/fabrika3d/sahne.ts
+index 9c2fbc1..7c978b7 100644
+--- a/frontend/src/components/fabrika3d/sahne.ts
++++ b/frontend/src/components/fabrika3d/sahne.ts
+@@ -22,7 +22,6 @@ export type SahneMakine = {
+   urunKod?: string | null;
+   uretilen?: number | string | null;
+   hedefMiktar?: number | string | null;
+-  makineUrunKod?: string | null; // makinenin tanimli urunu (is yokken gosterilir)
+   olcumBekleyenDk?: number | string | null;
+ };
+ export type KameraAdi = "genel" | "ustten" | "giris" | "operator" | "hazirlik";
+@@ -660,7 +659,7 @@ export function fabrikaSahnesiKur(kap: HTMLElement, ayar: Ayar = {}): FabrikaSah
+         is += `<div class="alt">Üretilen ${sayiTr(mk.uretilen)} / ${sayiTr(mk.hedefMiktar)}</div>
+            <div class="ilerleme"><span style="width:${yuzde.toFixed(0)}%;background:${st.renk}"></span></div>`;
+     } else {
+-      is = `<div class="alt" style="margin-top:6px">Üzerinde açık iş emri yok.${mk.makineUrunKod ? ` Ürettiği ürün: ${esc(mk.makineUrunKod)}` : ""}</div>`;
++      is = `<div class="alt" style="margin-top:6px">Üzerinde açık iş emri yok.</div>`;
+     }
+     return `<div class="ust"><span class="kod">${esc(ad)}</span><span class="rozet" style="background:${st.renk}">${esc(st.ad)}</span></div>
+       <div class="alt">${kim.map(esc).join(" · ")}</div>${is}
+diff --git a/frontend/src/components/iso/FormParcalari.tsx b/frontend/src/components/iso/FormParcalari.tsx
+index 7ebbb3f..c6db3a2 100644
+--- a/frontend/src/components/iso/FormParcalari.tsx
++++ b/frontend/src/components/iso/FormParcalari.tsx
+@@ -11,14 +11,19 @@ import { tr } from "@/lib/sozluk";
+ import type { OnayDurum, OnayOzet } from "@/lib/onay";
+ import { cn } from "@/lib/utils";
+ import { KayitGecmisi, type GecmisSatiri } from "./KayitGecmisi";
++import { SoruIsareti } from "./Ipucu";
+ 
+ export const girdi =
+   "h-10 w-full rounded-lg border border-tas-300 bg-white px-3 text-sm text-murekkep outline-none transition placeholder:text-tas-400 focus:border-unity focus:ring-2 focus:ring-unity/15 disabled:bg-tas-50";
+ 
+-export function Alan({ etiket, ipucu, children, genis }: { etiket: string; ipucu?: string; children: ReactNode; genis?: boolean }) {
++// ipucu: kutunun altinda surekli gorunen kisa not. aciklama: etiketin yaninda "?"; uzerine gelince gorunur.
++export function Alan({ etiket, ipucu, aciklama, children, genis }: { etiket: string; ipucu?: string; aciklama?: ReactNode; children: ReactNode; genis?: boolean }) {
+   return (
+     <label className={cn("block space-y-1.5", genis && "sm:col-span-2")}>
+-      <span className="text-xs font-semibold uppercase tracking-wider text-tas-500">{etiket}</span>
++      <span className="text-xs font-semibold uppercase tracking-wider text-tas-500">
++        {etiket}
++        <SoruIsareti metin={aciklama} />
++      </span>
+       {children}
+       {ipucu && <span className="block text-[11px] text-tas-400">{ipucu}</span>}
+     </label>
+diff --git a/frontend/src/components/iso/Ipucu.tsx b/frontend/src/components/iso/Ipucu.tsx
+new file mode 100644
+index 0000000..3322c61
+--- /dev/null
++++ b/frontend/src/components/iso/Ipucu.tsx
+@@ -0,0 +1,78 @@
++// Uzerine gelince (ya da dokununca / klavyeyle odaklaninca) acilan aciklama balonu.
++// Aciklamalar sayfada surekli durmaz; isteyen "?" isaretinin ya da altı noktali yazinin uzerine gelir.
++// Balon sayfanin en ustune (body) cizilir: tablo / pencere kenarinda kesilmez.
++import { useEffect, useRef, useState, type ReactNode } from "react";
++import { createPortal } from "react-dom";
++import { CircleHelp } from "lucide-react";
++import { cn } from "@/lib/utils";
++
++type Konum = { x: number; y: number; alta: boolean };
++
++export function Ipucu({ metin, children, className }: { metin?: ReactNode; children: ReactNode; className?: string }) {
++  const ref = useRef<HTMLSpanElement>(null);
++  const [konum, setKonum] = useState<Konum | null>(null);
++  const ac = () => {
++    const r = ref.current?.getBoundingClientRect();
++    if (!r) return;
++    const alta = r.top < 140; // ustte yer yoksa alta ac
++    setKonum({ x: Math.min(Math.max(r.left + r.width / 2, 170), window.innerWidth - 170), y: alta ? r.bottom + 8 : r.top - 8, alta });
++  };
++  const kapat = () => setKonum(null);
++  // Kaydirinca balon yerinde asili kalmasin
++  useEffect(() => {
++    if (!konum) return;
++    window.addEventListener("scroll", kapat, true);
++    return () => window.removeEventListener("scroll", kapat, true);
++  }, [konum]);
++  if (!metin) return <>{children}</>;
++  return (
++    <span
++      ref={ref}
++      tabIndex={0}
++      onMouseEnter={ac}
++      onMouseLeave={kapat}
++      onFocus={ac}
++      onBlur={kapat}
++      onClick={(e) => {
++        // Dokunmatik ekran: dokununca ac / kapat (etiket icindeyse kutuya odaklanmasin)
++        e.preventDefault();
++        e.stopPropagation();
++        konum ? kapat() : ac();
++      }}
++      className={cn("inline-flex cursor-help items-center outline-none", className)}
++    >
++      {children}
++      {konum &&
++        createPortal(
++          <span
++            role="tooltip"
++            style={{ left: konum.x, top: konum.y, transform: `translate(-50%, ${konum.alta ? "0" : "-100%"})` }}
++            className="pointer-events-none fixed z-[100] w-max max-w-[320px] whitespace-normal rounded-lg bg-murekkep px-3 py-2 text-left text-xs font-normal normal-case leading-relaxed tracking-normal text-white shadow-lg"
++          >
++            {metin}
++          </span>,
++          document.body,
++        )}
++    </span>
++  );
++}
++
++// Basligin / etiketin yaninda kucuk "?" isareti; uzerine gelince aciklama
++export function SoruIsareti({ metin, className }: { metin?: ReactNode; className?: string }) {
++  if (!metin) return null;
++  return (
++    <Ipucu metin={metin} className={cn("ml-1 align-middle", className)}>
++      <CircleHelp className="h-3.5 w-3.5 text-tas-400 transition hover:text-unity" aria-label="Açıklama" />
++    </Ipucu>
++  );
++}
++
++// Altı noktali yazi: degerin anlami uzerine gelince gorunur (ornek: "Süreye göre")
++export function AciklamaliYazi({ metin, children }: { metin?: ReactNode; children: ReactNode }) {
++  if (!metin) return <>{children}</>;
++  return (
++    <Ipucu metin={metin}>
++      <span className="underline decoration-tas-300 decoration-dotted underline-offset-4">{children}</span>
++    </Ipucu>
++  );
++}
+diff --git a/frontend/src/lib/tanimlar.ts b/frontend/src/lib/tanimlar.ts
+index f3878d2..e6ec24a 100644
+--- a/frontend/src/lib/tanimlar.ts
++++ b/frontend/src/lib/tanimlar.ts
+@@ -4,9 +4,10 @@ import { api } from "./api";
+ 
+ export type Tanimlar = {
+   urunler: { id: string; kod: string; ad: string; olcuBirimi: string; kesimBoyu: number | null }[];
+-  makineler: { id: string; kod: string; ad: string; cinsiId: string; urunId: string | null; ciktiAdi: string; parcaAdi: string }[];
++  makineler: { id: string; kod: string; ad: string; cinsiId: string; ciktiAdi: string; parcaAdi: string }[];
+   "makine-cinsleri": { id: string; kod: string; ad: string; olcumKurali: string; olcumHerMakara: number; olcumAraligiDk: number | null; olcumUyariDk: number; olcumuYapan: string }[];
+   malzemeler: { id: string; kod: string; ad: string; olcuBirimi: string }[];
++  receteler: { id: string; urunId: string; malzemeId: string; gramMetre: number }[];
+   musteriler: { id: string; unvan: string }[];
+   tedarikciler: { id: string; unvan: string; onayDurumu: string }[];
+   "hata-kodlari": { kod: string; aciklama: string }[];
+diff --git a/frontend/src/routes/_panel.makineler.tsx b/frontend/src/routes/_panel.makineler.tsx
+index 60fc17c..50ead1b 100644
+--- a/frontend/src/routes/_panel.makineler.tsx
++++ b/frontend/src/routes/_panel.makineler.tsx
+@@ -1,21 +1,15 @@
+ // Makineler: fabrikanin 3D plani (components/fabrika3d). Her makinede o an calisan is emri ve durum gorunur.
+ // Makineye sistemden hukmedilmez; durum is emrinden gelir (uretimde / ilk parca bekliyor / olcum bekliyor / duraklatildi / bos).
+ // Makinenin plandaki yeri kodundan bulunur (ORnn -> Orgu nn, MSnn -> İSn, MT01 -> MT): fabrika3d/yerlesim.ts.
+-// Makine karti: cinsi ve olcum kurali, urettigi urun (sef "Urunu degistir" ile degistirir), su anki is,
+-// bakim / ariza kayitlari (elle girilen), son is emirleri, son 7 gun kullanilabilirlik.
++// Makine karti: cinsi ve olcum kurali, su an uretilen urun (calisan isin urunu; urun makineye bagli degil,
++// is emrinde secilir), bakim / ariza kayitlari (elle girilen), son is emirleri, son 7 gun kullanilabilirlik.
+ import { createFileRoute, Link } from "@tanstack/react-router";
+ import { lazy, Suspense, useMemo, useState } from "react";
+-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+-import { Loader2, Pencil } from "lucide-react";
+-import { toast } from "sonner";
++import { useQuery } from "@tanstack/react-query";
+ import { PageHeader } from "@/components/iso/PageHeader";
+-import { Alan, BilgiKutulari, Bolum, PencereBasligi, Yukleniyor, girdi } from "@/components/iso/FormParcalari";
++import { BilgiKutulari, Bolum, Yukleniyor } from "@/components/iso/FormParcalari";
+ import { Tablo } from "@/components/iso/Islem";
+-import { Button } from "@/components/ui/button";
+-import { Dialog, DialogContent } from "@/components/ui/dialog";
+-import { api, hataMesaji } from "@/lib/api";
+-import { rolVar, useOturum } from "@/lib/oturum";
+-import { useTanimlar } from "@/lib/tanimlar";
++import { api } from "@/lib/api";
+ import { OLCUM_KURALI, OLCUMU_YAPAN, durumAdi, sayi, tr } from "@/lib/sozluk";
+ import { DURUM_STIL, yerBul } from "@/components/fabrika3d/yerlesim";
+ 
+@@ -26,7 +20,6 @@ export const Route = createFileRoute("/_panel/makineler")({ component: Makineler
+ 
+ type MakineOzet = {
+   id: string; kod: string; ad: string; tip: string; cinsAd: string; ciktiAdi: string; planX: number | null; planY: number | null;
+-  makineUrunKod: string | null; makineUrunAd: string | null;
+   isEmriNo: string | null; isEmriDurumu: string | null; hedefMiktar: number | null; urunKod: string | null; urunAd: string | null;
+   uretilen: number; bugunKarantina: number; durum: "CALISIYOR" | "ILK_PARCA" | "OLCUM" | "DURUYOR" | "BOS";
+   olcumBekleyenDk: number | null; olcumGecikti: boolean;
+@@ -45,7 +38,7 @@ function Makineler() {
+         kod: m.kod, ad: m.ad, cinsAd: m.cinsAd,
+         durum: m.olcumGecikti ? "OLCUM_GECIKTI" : m.durum,
+         isEmriNo: m.isEmriNo, urunKod: m.urunKod, uretilen: m.uretilen, hedefMiktar: m.hedefMiktar,
+-        makineUrunKod: m.makineUrunKod, olcumBekleyenDk: m.olcumBekleyenDk,
++        olcumBekleyenDk: m.olcumBekleyenDk,
+       })),
+     [liste.data],
+   );
+@@ -91,9 +84,6 @@ function Makineler() {
+ }
+ 
+ function MakineKarti({ kod }: { kod: string }) {
+-  const oturum = useOturum();
+-  const degistirebilir = rolVar(oturum, "SEF");
+-  const [urunDegistir, setUrunDegistir] = useState(false);
+   const k = useQuery({ queryKey: ["panel", "makine", kod], queryFn: () => api<any>(`/panel/makineler/${kod}`), refetchInterval: 20_000 });
+   if (!k.data) return <Yukleniyor />;
+   const d = k.data;
+@@ -112,30 +102,25 @@ function MakineKarti({ kod }: { kod: string }) {
+         <Bolum baslik={<><span className="font-mono">{m.kod}</span> · {tr(m.ad)}</>} sag={<span className="text-xs text-tas-500">{tr(m.cinsAd)}</span>}>
+           <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-tas-200 bg-tas-50 px-4 py-3 text-sm">
+             <div>
+-              <div className="text-[11px] uppercase tracking-wider text-tas-400">Ürettiği ürün</div>
+-              <b className="text-murekkep">{m.urunKod ? `${m.urunKod} ${tr(m.urunAd)}` : "Ürün atanmamış (iş emri açılamaz)"}</b>
++              <div className="text-[11px] uppercase tracking-wider text-tas-400">Şu an üretilen</div>
++              <b className="text-murekkep">{d.isEmri ? `${d.isEmri.urunKod} ${tr(d.isEmri.urunAd)}` : "Makinede iş yok"}</b>
+               <div className="mt-1 text-xs text-tas-500">
+                 Makineden çıkan: <b>{tr(m.ciktiAdi)}</b> · kesilen parça: <b>{tr(m.parcaAdi)}</b> · proses ölçümü: <b>{kural}</b>
+                 {kuralAyrinti.length > 0 && <> ({kuralAyrinti.join(", ")})</>}
+               </div>
+             </div>
+-            {degistirebilir && (
+-              <Button variant="outline" size="sm" onClick={() => setUrunDegistir(true)} className="gap-1.5" disabled={!!d.isEmri} title={d.isEmri ? "Makinede iş varken ürün değiştirilemez" : undefined}>
+-                <Pencil className="h-3.5 w-3.5" /> Ürünü değiştir
+-              </Button>
+-            )}
+           </div>
+           <BilgiKutulari
+             kutular={[
+               ["Şu anki iş", d.isEmri ? <Link to={"/tablo/uretim-emri" as any} search={{ ac: d.isEmri.no } as any} className="hover:text-unity">{`${d.isEmri.no} (${durumAdi(d.isEmri.durum)})`}</Link> : "—"],
+-              ["İşin ürünü", d.isEmri ? `${d.isEmri.urunKod} ${tr(d.isEmri.urunAd)}` : "—"],
++              ["Bu işte karantina", d.isEmri ? `${sayi(d.isEmri.karantina)}` : "—"],
+               ["Üretilen / hedef", d.isEmri ? `${sayi(d.isEmri.uretilen, 0)} / ${sayi(d.isEmri.hedefMiktar, 0)}` : "—"],
+               ["7 gün kullanılabilirlik", s7.deger === null ? "–" : `%${sayi(s7.deger)}`],
+             ]}
+           />
+           <p className="mt-3 text-[11px] text-tas-400">
+             Son 7 gün: planlı {sayi(s7.planliDk, 0)} dk − planlı bakım {sayi(s7.planliDurusDk, 0)} dk − arıza {sayi(s7.plansizDurusDk, 0)} dk (bakım / arıza kayıtlarından).
+-            Cins, adlar ve ölçüm kuralı Tanımlar → Makineler / Makine cinsleri'nden değişir.
++            Cins, adlar ve ölçüm kuralı Tanımlar → Makineler / Makine cinsleri'nden değişir. Hangi ürünün üretileceği iş emrinde seçilir.
+           </p>
+         </Bolum>
+         <Bolum baslik="Bakım ve arıza kayıtları">
+@@ -155,62 +140,6 @@ function MakineKarti({ kod }: { kod: string }) {
+           { baslik: "Durum", hucre: (r) => durumAdi(r.durum) },
+         ]} />
+       </Bolum>
+-      {urunDegistir && <UrunDegistir makine={m} kapat={() => setUrunDegistir(false)} />}
+     </div>
+   );
+ }
+-
+-// Makinenin urununu degistir (sef / yonetici). Acilmis is emirleri kendi urunleriyle kalir.
+-function UrunDegistir({ makine, kapat }: { makine: any; kapat: () => void }) {
+-  const qc = useQueryClient();
+-  const t = useTanimlar();
+-  const [urunId, setUrunId] = useState("");
+-  const [gerekce, setGerekce] = useState("");
+-  const m = useMutation({
+-    mutationFn: () => api<any>(`/tanimlar/makineler/${makine.kod}/urun`, { govde: { urunId, gerekce: gerekce.trim() } }),
+-    onSuccess: (c) => {
+-      toast.success(`${c.kod} artık ${c.yeniUrun} üretiyor.`);
+-      if (c.eskiUrunlePlanlanan?.length) toast.warning(`Planlanmış ${c.eskiUrunlePlanlanan.join(", ")} eski ürünle (${c.eskiUrun}) duruyor. Gerekirse iptal edip yeniden açın.`);
+-      qc.invalidateQueries();
+-      kapat();
+-    },
+-    onError: (e) => toast.error(hataMesaji(e, "Ürün değiştirilemedi.")),
+-  });
+-  return (
+-    <Dialog open onOpenChange={(o) => !o && !m.isPending && kapat()}>
+-      <DialogContent className="max-w-lg p-0">
+-        <PencereBasligi ust={`Makineler · ${makine.kod}`} baslik="Ürünü değiştir" aciklama="İş emirleri bu makinenin ürününü kullanır. Açılmış iş emirleri kendi ürünleriyle kalır; değişiklik kayda geçer." />
+-        <form
+-          onSubmit={(e) => {
+-            e.preventDefault();
+-            if (urunId && gerekce.trim().length >= 5) m.mutate();
+-          }}
+-          className="space-y-4 px-6 pb-6"
+-        >
+-          <Alan etiket="Yeni ürün">
+-            <select className={girdi} value={urunId} onChange={(e) => setUrunId(e.target.value)}>
+-              <option value="">Seçiniz</option>
+-              {t.data?.urunler.filter((u) => u.id !== makine.urunId).map((u) => (
+-                <option key={u.id} value={u.id}>
+-                  {u.kod} — {tr(u.ad)}
+-                </option>
+-              ))}
+-            </select>
+-          </Alan>
+-          <Alan etiket="Gerekçe" ipucu="En az 5 karakter; değişiklik izine yazılır">
+-            <input className={girdi} value={gerekce} onChange={(e) => setGerekce(e.target.value)} placeholder="Ör. Spiral siparişi için" />
+-          </Alan>
+-          <div className="flex justify-end gap-2">
+-            <Button type="button" variant="outline" onClick={kapat}>
+-              Vazgeç
+-            </Button>
+-            <Button type="submit" disabled={!urunId || gerekce.trim().length < 5 || m.isPending} className="bg-unity font-semibold hover:bg-unity-koyu">
+-              {m.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+-              Kaydet
+-            </Button>
+-          </div>
+-        </form>
+-      </DialogContent>
+-    </Dialog>
+-  );
+-}
+diff --git a/frontend/src/routes/_panel.surec.tsx b/frontend/src/routes/_panel.surec.tsx
+index 96317c0..f3dc783 100644
+--- a/frontend/src/routes/_panel.surec.tsx
++++ b/frontend/src/routes/_panel.surec.tsx
+@@ -53,7 +53,7 @@ const AKISLAR: Akis[] = [
+     adimlar: [
+       { rol: "Depo", ekran: "Hammadde Giriş (F-01)", yol: "/tablo/hammadde", dugme: "Yeni Kayıt", ne: "Gelen malzemeyi, tedarikçiyi, tedarikçinin parti numarasını ve her ambalajın kilosunu girer. Her ambalaja ayrı etiket çıkar; etiketleri ambalajlara yapıştırır.", durdurur: "Askıya alınmış tedarikçiden mal kabul edilemez.", kod: "TEDARIKCI_ASKIDA" },
+       { rol: "Kalite", ekran: "Genel Bakış → bana atanan onaylar", yol: "/panel", ne: "Malzemeyi kontrol eder: kabul, karantina ya da ret.", durdurur: "Malı kabul eden depocu kendi kaydını onaylayamaz (dört göz kuralı)." },
+-      { rol: "Üretim şefi", ekran: "Üretim Emri (F-02)", yol: "/tablo/uretim-emri", dugme: "Yeni Kayıt", ne: "Makineyi seçer, kaç metre üretileceğini girer ve onaylayacak kaliteciyi seçer. Ürün seçilmez: makinenin kartından gelir (Tanımlar → Makineler). Sistem reçeteden ne kadar hammadde gerektiğini hemen hesaplar.", durdurur: "Makineye ürün atanmamışsa ya da ürünün reçetesi / kontrol planı eksikse iş emri açılamaz.", kod: "URUN_KARTI_EKSIK" },
++      { rol: "Üretim şefi", ekran: "Üretim Emri (F-02)", yol: "/tablo/uretim-emri", dugme: "Yeni Kayıt", ne: "Makineyi ve üretilecek ürünü seçer (her ürün her makinede üretilebilir), kaç metre üretileceğini girer ve onaylayacak kaliteciyi seçer. Sistem reçeteden ne kadar hammadde gerektiğini hemen hesaplar.", durdurur: "Ürünün reçetesi ya da kontrol planı eksikse (makine cinsi proses ölçümü istiyorsa proses planı da) iş emri açılamaz.", kod: "URUN_KARTI_EKSIK" },
+       { rol: "Kalite", ekran: "Genel Bakış → bana atanan onaylar", yol: "/panel", ne: "İş emrini onaylar.", durdurur: "Onaylanmamış iş emri başlatılamaz. Onaydan sonra miktar ya da makine değişirse onay sıfırlanır.", kod: "ONAY_BEKLIYOR" },
+       { rol: "Depo", ekran: "Depo İşlemleri → Depodan çekiş", yol: "/depo", ne: "Bobini depodan alıp hatta götürür ve hangi iş için çektiğini okutur. Bobinin bir kısmı alınırsa sistem bobini böler, alınan kısma yeni etiket çıkar.", durdurur: "Kalitenin kabul etmediği malzeme depodan çekilemez.", kod: "ONAYSIZ_MALZEME" },
+       { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emrini aç", yol: "/tablo/uretim-emri", dugme: "Başlat, sonra Hammadde okut", ne: "İşi başlatır, makineye taktığı bobinleri okutur.", durdurur: "Makinede başka bir iş çalışıyorsa ikinci iş başlatılamaz.", kod: "MAKINE_DOLU" },
+diff --git a/frontend/src/routes/_panel.tanimlar.tsx b/frontend/src/routes/_panel.tanimlar.tsx
+index 5e005fd..04c750d 100644
+--- a/frontend/src/routes/_panel.tanimlar.tsx
++++ b/frontend/src/routes/_panel.tanimlar.tsx
+@@ -1,6 +1,6 @@
+ // Tanimlar: makine cinsi, makine, malzeme, tedarikci, musteri, urun, recete, kontrol plani, hata kodu, depo yeri, kullanici.
+-// Makine karti merkezdir: cinsi (olcum kurali), urettigi urun, makineden cikanin ve kesilen parcanin adi buradan secilir;
+-// is emri ve uretim ekranlari bu bilgileri buradan alir, bir daha sormaz.
++// Makine karti: cinsi (olcum kurali), makineden cikanin ve kesilen parcanin adi. Urun makineye bagli degildir,
++// is emrinde secilir (17 Aralik 2026). Aciklamalar sayfada durmaz: "?" ve alti noktali yazinin uzerine gelince gorunur.
+ // HICBIR TANIM SILINMEZ. Yonetici "Pasife al" der: secim listelerinden duser, eski kayitlarda gorunmeye devam eder.
+ // Her degisiklik kim/ne zaman/gerekce ile degisiklik izine yazilir. Degistirme yetkisi yalnizca yoneticide.
+ import { createFileRoute } from "@tanstack/react-router";
+@@ -18,6 +18,7 @@ import { api, hataMesaji } from "@/lib/api";
+ import { ROL_ADLARI, rolVar, useOturum, type Rol } from "@/lib/oturum";
+ import { OLCUM_KURALI, OLCUMU_YAPAN, sayi, tarihSaat, tr } from "@/lib/sozluk";
+ import { cn } from "@/lib/utils";
++import { AciklamaliYazi, SoruIsareti } from "@/components/iso/Ipucu";
+ import { Terminaller } from "@/components/tanimlar/Terminaller";
+ import { personelKartlariniYazdir, type PersonelKarti } from "@/components/barkod/etiketBaski";
+ 
+@@ -28,85 +29,151 @@ type AlanTanimi = {
+   etiket: string;
+   tip?: "metin" | "kod" | "sayi" | "secim" | "baglanti";
+   secenekler?: [string, string][];
++  secenekAciklama?: Record<string, string>; // secenegin anlami: listede ve formda uzerine gelince gorunur
+   baglanti?: string; // baglanti listesi: "urunler" | "malzemeler" | "makine-cinsleri"
+   zorunlu?: boolean;
+-  ipucu?: string;
++  aciklama?: string; // sutun basliginda ve formda "?" isareti: uzerine gelince gorunur (sayfada surekli durmaz)
+   kilitli?: boolean; // duzenlerken degismez (barkod/kod butunlugu)
+ };
+ type Tur = { id: string; ad: string; tekil: string; alanlar: AlanTanimi[]; aktifYok?: boolean; aciklama?: string };
+ 
+ const ASAMA: [string, string][] = [["ILK_PARCA", "İlk parça"], ["PROSES", "Proses"], ["METRAJ", "Metraj"], ["SON_KONTROL", "Son kontrol"]];
++const KOD_KURALI = "Büyük harf, rakam ve tire; Türkçe karakter ve boşluk yok. Kaydedildikten sonra değiştirilemez.";
+ 
+ const TURLER: Tur[] = [
+   { id: "makine-cinsleri", ad: "Makine cinsleri", tekil: "makine cinsi",
+-    aciklama: "Örgü, ekstrüder, bobinoz… Proses ölçümünün ne zaman ve kim tarafından yapılacağı cinse göre belirlenir.", alanlar: [
+-    { ad: "kod", etiket: "Kod", tip: "kod", zorunlu: true, kilitli: true },
+-    { ad: "ad", etiket: "Ad", zorunlu: true },
++    aciklama: "Örgü, ekstrüder, bobinoz… Proses ölçümünün ne zaman ve kim tarafından yapılacağı cinse göre belirlenir; o cinsteki bütün makinelere uygulanır.", alanlar: [
++    { ad: "kod", etiket: "Kod", tip: "kod", zorunlu: true, kilitli: true, aciklama: `Cinsin kısa kodu (ör. ORGU). ${KOD_KURALI}` },
++    { ad: "ad", etiket: "Ad", zorunlu: true, aciklama: "Ekranlarda görünen ad (ör. Örgü)." },
+     { ad: "olcumKurali", etiket: "Proses ölçümü ne zaman", tip: "secim", secenekler: OLCUM_KURALI, zorunlu: true,
+-      ipucu: "Makara değişiminde: makara dolup yenisi takılınca iş kaliteye paslanır; ölçüm uygun çıkmadan sonraki makara kapatılamaz." },
+-    { ad: "olcumHerMakara", etiket: "Kaç makarada bir", tip: "sayi", ipucu: "Boş bırakılırsa 1 (her makarada)" },
+-    { ad: "olcumAraligiDk", etiket: "En geç kaç dakikada bir", tip: "sayi", ipucu: "Süreye göre ve İkisi birden için zorunlu" },
+-    { ad: "olcumUyariDk", etiket: "Ölçüm bekleme uyarısı (dk)", tip: "sayi", ipucu: "Kalite bu süre içinde ölçmezse kırmızı uyarı. Boş: 15, 0: uyarı yok" },
+-    { ad: "olcumuYapan", etiket: "İlk parça ve makara ölçümünü kim yapar", tip: "secim", secenekler: OLCUMU_YAPAN, zorunlu: true },
++      aciklama: "Üretim sırasında proses ölçümünün ne zaman isteneceği. Bu cinsteki bütün makinelere uygulanır. Seçeneklerin üzerine gelince ayrıntısı görünür.",
++      secenekAciklama: {
++        MAKARA: "Makara (top) kapanınca iş \"Ölçüm bekliyor\"a geçer ve kalitenin ekranına düşer. Kalite yeni makaranın başından ölçer; ölçüm uygun çıkmadan sonraki makara kapatılamaz.",
++        SURE: "Son uygun proses ölçümünden bu yana \"En geç kaç dakikada bir\" süresi geçerse top kapatılamaz; önce proses ölçümü yapılmalı.",
++        IKISI: "İki kural birlikte geçerli: hem makara değişiminde hem süre dolunca ölçüm istenir, hangisi önce gelirse.",
++        YOK: "Proses ölçümü istenmez. Üretim yapmayan makineler için (masura sarım, metraj ve kesim).",
++      } },
++    { ad: "olcumHerMakara", etiket: "Kaç makarada bir", tip: "sayi",
++      aciklama: "Makara kuralında kaç makara değişiminde bir ölçüm istensin. 1: her makarada, 2: her 2. makarada. Boş bırakılırsa 1. (1–100)" },
++    { ad: "olcumAraligiDk", etiket: "En geç kaç dakikada bir", tip: "sayi",
++      aciklama: "Süre kuralında iki proses ölçümü arasında en fazla kaç dakika olabilir (ör. 120). \"Süreye göre\" ve \"İkisi birden\" seçiliyse zorunlu. (1–1440)" },
++    { ad: "olcumUyariDk", etiket: "Ölçüm bekleme uyarısı (dk)", tip: "sayi",
++      aciklama: "İş \"Ölçüm bekliyor\"a geçtikten sonra kalite bu kadar dakika içinde ölçmezse kalite ekranında ve makine kartında kırmızı uyarı çıkar. Boş: 15 dk, 0: uyarı yok." },
++    { ad: "olcumuYapan", etiket: "İlk parça ve makara ölçümünü kim yapar", tip: "secim", secenekler: OLCUMU_YAPAN, zorunlu: true,
++      aciklama: "İlk parça onayını ve makara ölçümünü kimin girebileceği. Periyodik (süreye göre) proses ölçümünü operatör de girebilir.",
++      secenekAciklama: {
++        KALITE: "Yalnızca kalite rolündeki kişiler (ve yönetici) girebilir.",
++        IKISI: "Kalite, operatör ya da üretim şefi girebilir.",
++      } },
+   ] },
+   { id: "makineler", ad: "Makineler", tekil: "makine",
+-    aciklama: "Makine kartı: cinsi, ürettiği ürün ve adlandırma. İş emrinde ürün seçilmez, buradan gelir.", alanlar: [
+-    { ad: "kod", etiket: "Kod", tip: "kod", zorunlu: true, kilitli: true },
+-    { ad: "ad", etiket: "Ad", zorunlu: true },
+-    { ad: "cinsiId", etiket: "Cinsi", tip: "baglanti", baglanti: "makine-cinsleri", zorunlu: true, ipucu: "Ölçüm kuralı cinsten gelir (Tanımlar → Makine cinsleri)" },
+-    { ad: "urunId", etiket: "Ürettiği ürün", tip: "baglanti", baglanti: "urunler", ipucu: "Üretim yapmayan makinede boş kalabilir. Makinede iş varken değiştirilemez." },
+-    { ad: "ciktiAdi", etiket: "Makineden çıkanın adı", ipucu: "Top, Makara, Bobin… Boş: Top" },
+-    { ad: "parcaAdi", etiket: "Kesilen parçanın adı", ipucu: "Makara, Kangal, Paket… Boş: Makara" },
+-    { ad: "planX", etiket: "Plan X (0-100)", tip: "sayi" },
+-    { ad: "planY", etiket: "Plan Y (0-100)", tip: "sayi" },
++    aciklama: "Makine kartı: cinsi, adlandırma ve krokideki yeri. Ürün makineye bağlı değildir: her ürün her makinede üretilebilir, hangi ürünün üretileceği iş emrinde seçilir.", alanlar: [
++    { ad: "kod", etiket: "Kod", tip: "kod", zorunlu: true, kilitli: true, aciklama: `Makinenin kodu (ör. OR03). İş emirlerinde, barkodlarda ve el terminalinde bu kod geçer. ${KOD_KURALI}` },
++    { ad: "ad", etiket: "Ad", zorunlu: true, aciklama: "Ekranlarda görünen ad (ör. Örgü makinesi 3)." },
++    { ad: "cinsiId", etiket: "Cinsi", tip: "baglanti", baglanti: "makine-cinsleri", zorunlu: true,
++      aciklama: "Makinenin cinsi. Proses ölçümünün ne zaman ve kim tarafından yapılacağı cinsten gelir (Tanımlar → Makine cinsleri). Makinede açık iş varken cins değişirse işin ürünü yeni kurala uygun olmalı." },
++    { ad: "ciktiAdi", etiket: "Makineden çıkanın adı",
++      aciklama: "Makineden çıkan bütünün adı: Top, Makara, Bobin… Ekranlardaki \"Top bitir\", \"Makara bitti\" gibi düğmelerde ve etiketlerde bu ad yazar. Boş: Top." },
++    { ad: "parcaAdi", etiket: "Kesilen parçanın adı", aciklama: "Top kesilince çıkan parçaların adı: Makara, Kangal, Paket… Boş: Makara." },
++    { ad: "planX", etiket: "Plan X (0-100)", tip: "sayi", aciklama: "Makineler ekranındaki fabrika krokisinde yatay konum: 0 en sol, 100 en sağ." },
++    { ad: "planY", etiket: "Plan Y (0-100)", tip: "sayi", aciklama: "Krokideki dikey konum: 0 en üst, 100 en alt." },
+   ] },
+-  { id: "malzemeler", ad: "Hammaddeler", tekil: "hammadde", alanlar: [
+-    { ad: "kod", etiket: "Kod", tip: "kod", zorunlu: true, kilitli: true },
+-    { ad: "ad", etiket: "Ad", zorunlu: true },
+-    { ad: "olcuBirimi", etiket: "Birim", tip: "secim", secenekler: [["kg", "kg"], ["m", "m"], ["adet", "adet"]] },
++  { id: "malzemeler", ad: "Hammaddeler", tekil: "hammadde",
++    aciklama: "Mal kabulde seçilen ve reçetede kullanılan hammaddeler (iplik, granül, boya…).", alanlar: [
++    { ad: "kod", etiket: "Kod", tip: "kod", zorunlu: true, kilitli: true, aciklama: `Hammadde kodu (ör. PET-025). Etiketlerde ve reçetede bu kod geçer. ${KOD_KURALI}` },
++    { ad: "ad", etiket: "Ad", zorunlu: true, aciklama: "Açık adı (ör. PET monofilament 0,25 mm)." },
++    { ad: "olcuBirimi", etiket: "Birim", tip: "secim", secenekler: [["kg", "kg"], ["m", "m"], ["adet", "adet"]],
++      aciklama: "Hammaddenin sayıldığı birim. Reçete kg üzerinden hesaplanır (ürünün metresinde kaç gram); bobin ve çuvallar genelde kg girilir. Boş: kg." },
+   ] },
+-  { id: "tedarikciler", ad: "Tedarikçiler", tekil: "tedarikçi", alanlar: [
+-    { ad: "unvan", etiket: "Unvan", zorunlu: true },
+-    { ad: "onayDurumu", etiket: "Onay durumu", tip: "secim", secenekler: [["ONAYLI", "Onaylı"], ["SARTLI", "Şartlı"], ["ASKIDA", "Askıda (kabul yapılamaz)"]], zorunlu: true },
++  { id: "tedarikciler", ad: "Tedarikçiler", tekil: "tedarikçi",
++    aciklama: "Hammadde aldığınız firmalar. Onay durumu KYS → Tedarikçi değerlendirmesinden de güncellenir.", alanlar: [
++    { ad: "unvan", etiket: "Unvan", zorunlu: true, aciklama: "Firmanın unvanı; mal kabul ve etiketlerde yazar." },
++    { ad: "onayDurumu", etiket: "Onay durumu", tip: "secim", secenekler: [["ONAYLI", "Onaylı"], ["SARTLI", "Şartlı"], ["ASKIDA", "Askıda (kabul yapılamaz)"]], zorunlu: true,
++      aciklama: "Tedarikçi değerlendirmesinin sonucu. Askıdaki tedarikçiden mal kabulü yapılamaz.",
++      secenekAciklama: {
++        ONAYLI: "Değerlendirme puanı 80 ve üstü: sorunsuz mal kabul yapılır.",
++        SARTLI: "Puan 60–79: mal kabul yapılır, seçim listesinde \"(şartlı)\" yazar.",
++        ASKIDA: "Puan 60'ın altı: bu tedarikçiden mal kabulü yapılamaz.",
++      } },
+   ] },
+-  { id: "musteriler", ad: "Müşteriler", tekil: "müşteri", alanlar: [
+-    { ad: "unvan", etiket: "Unvan", zorunlu: true },
+-    { ad: "crmRef", etiket: "CRM kodu" },
++  { id: "musteriler", ad: "Müşteriler", tekil: "müşteri",
++    aciklama: "İş emrinde ve sevkiyatta seçilen müşteriler.", alanlar: [
++    { ad: "unvan", etiket: "Unvan", zorunlu: true, aciklama: "Müşterinin unvanı; iş emri, sevkiyat ve şikâyet kayıtlarında yazar." },
++    { ad: "crmRef", etiket: "CRM kodu", aciklama: "Müşterinin muhasebe / CRM programınızdaki kodu. Yalnızca bilgi içindir; şu an başka bir sisteme bağlantı yok." },
+   ] },
+-  { id: "urunler", ad: "Ürünler", tekil: "ürün", alanlar: [
+-    { ad: "kod", etiket: "Kod", tip: "kod", zorunlu: true, kilitli: true },
+-    { ad: "ad", etiket: "Ad", zorunlu: true },
+-    { ad: "olcuBirimi", etiket: "Birim", tip: "secim", secenekler: [["m", "m"], ["kg", "kg"], ["adet", "adet"]] },
+-    { ad: "kesimBoyu", etiket: "Kesim boyu (m)", tip: "sayi" },
+-    { ad: "numuneBoyu", etiket: "Numune boyu (m)", tip: "sayi" },
++  { id: "urunler", ad: "Ürünler", tekil: "ürün",
++    aciklama: "Ürettiğiniz ürünler. İş emri açabilmek için ürünün reçetesi ve kontrol planı (ilk parça, metraj; makine cinsi istiyorsa proses) tanımlı olmalı.", alanlar: [
++    { ad: "kod", etiket: "Kod", tip: "kod", zorunlu: true, kilitli: true, aciklama: `Ürün kodu (ör. KTS-PET-010). Etiketlerde ve sevkiyatta bu kod geçer. ${KOD_KURALI}` },
++    { ad: "ad", etiket: "Ad", zorunlu: true, aciklama: "Ürünün açık adı; etiketin başlığında yazar." },
++    { ad: "olcuBirimi", etiket: "Birim", tip: "secim", secenekler: [["m", "m"], ["kg", "kg"], ["adet", "adet"]],
++      aciklama: "Ürünün sayıldığı birim. Üretim, kesim, sevkiyat ve reçete hesabı bu birimle yapılır. Boş: m." },
++    { ad: "kesimBoyu", etiket: "Kesim boyu (m)", tip: "sayi", aciklama: "Toptan kesilen standart parçanın boyu. Kesim ekranında hazır gelir; her kesimde değiştirilebilir." },
++    { ad: "numuneBoyu", etiket: "Numune boyu (m)", tip: "sayi", aciklama: "Her toptan kesimden önce ayrılan şahit numunenin boyu. Boş: 1 m." },
+   ] },
+   { id: "receteler", ad: "Reçeteler", tekil: "reçete", aktifYok: true,
+-    aciklama: "Ürünün metresinde hangi hammaddeden kaç gram var. Miktar dengesi buna göre hesaplanır.", alanlar: [
+-    { ad: "urunId", etiket: "Ürün", tip: "baglanti", baglanti: "urunler", zorunlu: true, kilitli: true },
+-    { ad: "malzemeId", etiket: "Hammadde", tip: "baglanti", baglanti: "malzemeler", zorunlu: true, kilitli: true },
+-    { ad: "gramMetre", etiket: "Gram / metre", tip: "sayi", zorunlu: true },
++    aciklama: "Ürünün metresinde hangi hammaddeden kaç gram var. Hammadde ihtiyacı ve iş emrinin miktar dengesi buna göre hesaplanır.", alanlar: [
++    { ad: "urunId", etiket: "Ürün", tip: "baglanti", baglanti: "urunler", zorunlu: true, kilitli: true, aciklama: "Reçetenin ait olduğu ürün." },
++    { ad: "malzemeId", etiket: "Hammadde", tip: "baglanti", baglanti: "malzemeler", zorunlu: true, kilitli: true,
++      aciklama: "Bu üründe kullanılan hammadde. Bir ürüne birden fazla hammadde girilebilir (her biri ayrı satır)." },
++    { ad: "gramMetre", etiket: "Gram / metre", tip: "sayi", zorunlu: true,
++      aciklama: "Ürünün 1 metresinde bu hammaddeden kaç gram var (ör. 80). İhtiyaç = metre × gram/metre ÷ 1000 kg." },
+   ] },
+   { id: "karakteristikler", ad: "Kontrol planı", tekil: "kontrol maddesi",
+     aciklama: "İlk parça, periyodik proses, metraj ve son kontrolde ölçülen değerler ve sınırları.", alanlar: [
+-    { ad: "urunId", etiket: "Ürün", tip: "baglanti", baglanti: "urunler", zorunlu: true, kilitli: true },
+-    { ad: "asama", etiket: "Aşama", tip: "secim", secenekler: ASAMA, zorunlu: true },
+-    { ad: "ad", etiket: "Ölçülen", zorunlu: true },
+-    { ad: "nominal", etiket: "Nominal", tip: "sayi" },
+-    { ad: "altSinir", etiket: "Alt sınır", tip: "sayi" },
+-    { ad: "ustSinir", etiket: "Üst sınır", tip: "sayi" },
+-    { ad: "olcuBirimi", etiket: "Birim" },
+-    { ad: "sira", etiket: "Sıra", tip: "sayi" },
++    { ad: "urunId", etiket: "Ürün", tip: "baglanti", baglanti: "urunler", zorunlu: true, kilitli: true, aciklama: "Bu ölçümün ait olduğu ürün." },
++    { ad: "asama", etiket: "Aşama", tip: "secim", secenekler: ASAMA, zorunlu: true, aciklama: "Ölçümün hangi adımda yapılacağı.",
++      secenekAciklama: {
++        ILK_PARCA: "İş başlarken yapılan ilk ölçüm. Uygun çıkmadan üretim başlamaz.",
++        PROSES: "Üretim sırasında periyodik ölçüm (zamanı makine cinsinin kuralından gelir). Sınır dışı çıkarsa iş durur.",
++        METRAJ: "Kesimden önce topta yapılan ölçüm. Sınır dışıysa top karantinaya alınır, kesilmez.",
++        SON_KONTROL: "Kesilen parçalar serbest bırakılmadan önceki kontrol.",
++      } },
++    { ad: "ad", etiket: "Ölçülen", zorunlu: true, aciklama: "Ölçülen özellik (ör. Dış çap, Örgü sıklığı)." },
++    { ad: "nominal", etiket: "Nominal", tip: "sayi", aciklama: "Hedef değer (ör. 10). Ölçüm kutusunda örnek olarak görünür; sınırların arasında olmalı." },
++    { ad: "altSinir", etiket: "Alt sınır", tip: "sayi", aciklama: "Ölçüm bunun altındaysa \"uygun değil\" sayılır. Alt ya da üst sınırdan en az biri girilmeli." },
++    { ad: "ustSinir", etiket: "Üst sınır", tip: "sayi", aciklama: "Ölçüm bunun üstündeyse \"uygun değil\" sayılır." },
++    { ad: "olcuBirimi", etiket: "Birim", aciklama: "Ölçünün birimi (mm, tur/cm…)." },
++    { ad: "sira", etiket: "Sıra", tip: "sayi", aciklama: "Ölçüm formunda kaçıncı sırada görüneceği." },
+   ] },
+-  { id: "hata-kodlari", ad: "Hata kodları", tekil: "hata kodu", alanlar: [
+-    { ad: "kod", etiket: "Kod", tip: "kod", zorunlu: true, kilitli: true },
+-    { ad: "aciklama", etiket: "Açıklama", zorunlu: true },
++  { id: "hata-kodlari", ad: "Hata kodları", tekil: "hata kodu",
++    aciklama: "Karantinaya ayırırken seçilen hata nedenleri. El terminali de bu listeyi kullanır.", alanlar: [
++    { ad: "kod", etiket: "Kod", tip: "kod", zorunlu: true, kilitli: true, aciklama: `Hata kodu (ör. H-02). ${KOD_KURALI}` },
++    { ad: "aciklama", etiket: "Açıklama", zorunlu: true, aciklama: "Hatanın kısa tanımı (ör. Çap uygunsuz). Karantina etiketinde yazar." },
+   ] },
+-  { id: "depo-yerleri", ad: "Depo yerleri", tekil: "depo yeri", alanlar: [
+-    { ad: "kod", etiket: "Kod", tip: "kod", zorunlu: true, kilitli: true },
+-    { ad: "ad", etiket: "Ad" },
+-    { ad: "tip", etiket: "Tip", tip: "secim", secenekler: [["RAF", "Raf"], ["KARANTINA", "Karantina"], ["NUMUNE", "Numune"], ["SEVK", "Sevk"]], zorunlu: true },
++  { id: "depo-yerleri", ad: "Depo yerleri", tekil: "depo yeri",
++    aciklama: "Raf ve alanlar. Rafa yerleştirirken okutulur; yerin tipi oraya ne konabileceğini belirler.", alanlar: [
++    { ad: "kod", etiket: "Kod", tip: "kod", zorunlu: true, kilitli: true, aciklama: `Raf / alan kodu (ör. YR-D1-R01); raf etiketinde bu kod yazar. ${KOD_KURALI}` },
++    { ad: "ad", etiket: "Ad", aciklama: "İsteğe bağlı açık ad (ör. 1. koridor 2. raf)." },
++    { ad: "tip", etiket: "Tip", tip: "secim", secenekler: [["RAF", "Raf"], ["KARANTINA", "Karantina"], ["NUMUNE", "Numune"], ["SEVK", "Sevk"]], zorunlu: true,
++      aciklama: "Yerin türü; buraya hangi malzemenin konabileceğini belirler.",
++      secenekAciklama: {
++        RAF: "Kullanılabilir malzeme ve serbest bırakılmış parçalar. Onaysız ya da karantinadaki malzeme rafa konamaz.",
++        KARANTINA: "Onay bekleyen, karantinadaki ve karar bekleyen malzeme / parçalar.",
++        NUMUNE: "Yalnızca şahit numuneler (numune dolabı).",
++        SEVK: "Sevkiyata hazırlanan parçalar.",
++      } },
+   ] },
+ ];
++const DURUM_ACIKLAMA = "Pasif tanım silinmez: yeni kayıtlarda seçilemez, eski kayıtlarda görünmeye devam eder. Yönetici tekrar aktif edebilir.";
++
++// Alanin aciklamasi; secenekli alanda her secenegin anlami da altina eklenir
++function alanAciklamasi(a: AlanTanimi) {
++  if (!a.aciklama && !a.secenekAciklama) return undefined;
++  return (
++    <>
++      {a.aciklama}
++      {a.secenekAciklama && (
++        <span className="mt-1.5 block space-y-1">
++          {a.secenekler?.filter(([k]) => a.secenekAciklama![k]).map(([k, e]) => (
++            <span key={k} className="block">
++              <b>{e}:</b> {a.secenekAciklama![k]}
++            </span>
++          ))}
++        </span>
++      )}
++    </>
++  );
++}
+ 
+ type Satir = Record<string, any> & { id: string; aktif?: boolean };
+ 
+@@ -208,9 +275,12 @@ function TanimTablosu({ tur, yonetici }: { tur: Tur; yonetici: boolean }) {
+     <div className="overflow-hidden rounded-xl border border-tas-200 bg-white">
+       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-tas-200 p-4">
+         <div>
+-          <h2 className="font-display text-2xl font-bold italic text-murekkep">{tur.ad}</h2>
++          <h2 className="font-display text-2xl font-bold italic text-murekkep">
++            {tur.ad}
++            <SoruIsareti metin={tur.aciklama} className="ml-2 [&_svg]:h-4 [&_svg]:w-4" />
++          </h2>
+           <p className="text-xs text-tas-400">
+-            {tur.aciklama || `${(liste.data || []).length - pasifSayisi} aktif${pasifSayisi ? ` · ${pasifSayisi} pasif` : ""}`}
++            {`${(liste.data || []).length - pasifSayisi} ${tur.aktifYok ? "kayıt" : "aktif"}${pasifSayisi ? ` · ${pasifSayisi} pasif` : ""}`}
+           </p>
+         </div>
+         <div className="flex items-center gap-2">
+@@ -232,9 +302,15 @@ function TanimTablosu({ tur, yonetici }: { tur: Tur; yonetici: boolean }) {
+               {tur.alanlar.map((a) => (
+                 <th key={a.ad} className={cn("whitespace-nowrap px-4 py-3", a.tip === "sayi" && "text-right")}>
+                   {a.etiket}
++                  <SoruIsareti metin={alanAciklamasi(a)} />
+                 </th>
+               ))}
+-              {!tur.aktifYok && <th className="px-4 py-3">Durum</th>}
++              {!tur.aktifYok && (
++                <th className="whitespace-nowrap px-4 py-3">
++                  Durum
++                  <SoruIsareti metin={DURUM_ACIKLAMA} />
++                </th>
++              )}
+               {yonetici && <th className="px-4 py-3 text-right">İşlem</th>}
+             </tr>
+           </thead>
+@@ -260,7 +336,7 @@ function TanimTablosu({ tur, yonetici }: { tur: Tur; yonetici: boolean }) {
+                         p ? "line-through decoration-tas-300" : "text-murekkep",
+                       )}
+                     >
+-                      {goster(a, r)}
++                      <AciklamaliYazi metin={a.secenekAciklama?.[String(r[a.ad])]}>{goster(a, r)}</AciklamaliYazi>
+                     </td>
+                   ))}
+                   {!tur.aktifYok && (
+@@ -276,7 +352,7 @@ function TanimTablosu({ tur, yonetici }: { tur: Tur; yonetici: boolean }) {
+                     <td className="px-4 py-2">
+                       <div className="flex justify-end gap-1.5">
+                         {!p && (
+-                          <button onClick={() => setDuzenle(r)} className="flex h-8 items-center gap-1 rounded-md border border-tas-200 px-2.5 text-xs font-semibold text-tas-600 hover:border-unity hover:text-unity">
++                          <button onClick={() => setDuzenle(r)} className="flex h-8 items-center gap-1 whitespace-nowrap rounded-md border border-tas-200 px-2.5 text-xs font-semibold text-tas-600 hover:border-unity hover:text-unity">
+                             <Pencil className="h-3.5 w-3.5" /> Düzenle
+                           </button>
+                         )}
+@@ -284,7 +360,7 @@ function TanimTablosu({ tur, yonetici }: { tur: Tur; yonetici: boolean }) {
+                           <button
+                             onClick={() => setPasif(r)}
+                             className={cn(
+-                              "flex h-8 items-center gap-1 rounded-md px-2.5 text-xs font-semibold",
++                              "flex h-8 items-center gap-1 whitespace-nowrap rounded-md px-2.5 text-xs font-semibold",
+                               p ? "border border-uygun/40 text-uygun hover:bg-uygun-acik" : "text-tas-500 hover:bg-unity-acik hover:text-unity",
+                             )}
+                           >
+@@ -375,12 +451,12 @@ function TanimPenceresi({ tur, satir, kapat, listeler }: {
+             const kilitli = !!satir && a.kilitli;
+             const ortak = { value: v[a.ad], disabled: kilitli, onChange: (e: any) => setV({ ...v, [a.ad]: e.target.value }), className: girdi };
+             return (
+-              <Alan key={a.ad} etiket={`${a.etiket}${a.zorunlu ? "" : " (isteğe bağlı)"}`} ipucu={a.tip === "kod" && !kilitli ? "Büyük harf, rakam ve tire; Türkçe karakter yok" : a.ipucu}>
++              <Alan key={a.ad} etiket={`${a.etiket}${a.zorunlu ? "" : " (isteğe bağlı)"}`} aciklama={alanAciklamasi(a)}>
+                 {a.tip === "secim" ? (
+                   <select {...ortak}>
+                     <option value="">Seçiniz</option>
+                     {a.secenekler!.map(([k, e]) => (
+-                      <option key={k} value={k}>
++                      <option key={k} value={k} title={a.secenekAciklama?.[k]}>
+                         {e}
+                       </option>
+                     ))}
+@@ -548,8 +624,14 @@ function Kullanicilar() {
+           <tr className="border-b border-tas-200 bg-tas-50 text-left text-[11px] font-bold uppercase tracking-wider text-tas-500">
+             <th className="px-4 py-3">Ad soyad</th>
+             <th className="px-4 py-3">Kullanıcı adı</th>
+-            <th className="px-4 py-3">Sicil / personel kartı</th>
+-            <th className="px-4 py-3">Yetkiler</th>
++            <th className="px-4 py-3">
++              Sicil / personel kartı
++              <SoruIsareti metin="Sicil numarası personel kartında ve el terminalindeki girişte kullanılır. Kart kaybolursa yeni kod verilir, eski kart geçersiz olur." />
++            </th>
++            <th className="px-4 py-3">
++              Yetkiler
++              <SoruIsareti metin="Kişinin hangi ekranlarda ne yapabileceği. Yönetici: tanımlar ve kullanıcılar; Kalite: onay ve kararlar; Üretim şefi: iş emri; Depo: mal kabul, çekiş, sevkiyat; Operatör: üretim; Denetçi: yalnızca görür." />
++            </th>
+             <th className="px-4 py-3">Son giriş</th>
+             <th className="px-4 py-3">Durum</th>
+             <th className="px-4 py-3 text-right">İşlem</th>
+@@ -668,7 +750,7 @@ function KartYenilePenceresi({ k, kapat, bas }: { k: Kullanici; kapat: () => voi
+             <span className="font-mono">{k.kartKodu}</span> kodlu kart <b>o an geçersiz</b> olur; el terminalinde artık tanınmaz. Yeni kart kodu
+             üretilir ve yazdırma penceresi açılır.
+           </p>
+-          <Alan etiket="Gerekçe" ipucu="Örnek: kart kayboldu, kart yıprandı">
++          <Alan etiket="Gerekçe" aciklama="Örnek: kart kayboldu, kart yıprandı. Kayda geçer.">
+             <input className={girdi} value={gerekce} onChange={(e) => setGerekce(e.target.value)} autoFocus />
+           </Alan>
+           <div className="flex justify-end gap-2">
+@@ -745,19 +827,19 @@ function KullaniciPenceresi({ k, kapat }: { k: Kullanici | null; kapat: () => vo
+           <Alan etiket="Ad soyad">
+             <input className={girdi} value={adSoyad} onChange={(e) => setAdSoyad(e.target.value)} />
+           </Alan>
+-          <Alan etiket="Kullanıcı adı" ipucu={k ? "Değiştirilemez" : "Küçük harf, boşluksuz"}>
++          <Alan etiket="Kullanıcı adı" aciklama={k ? "Kullanıcı adı değiştirilemez." : "Girişte yazılan ad. Küçük harf, boşluksuz (ör. ayse)."}>
+             <input className={girdi} value={kullaniciAdi} disabled={!!k} onChange={(e) => setKullaniciAdi(e.target.value)} autoComplete="off" />
+           </Alan>
+-          <Alan etiket={k ? "Yeni şifre (değiştirmek için)" : "Şifre"} ipucu="En az 8 karakter" genis>
++          <Alan etiket={k ? "Yeni şifre (değiştirmek için)" : "Şifre"} aciklama="En az 8 karakter. Düzenlerken boş bırakılırsa şifre değişmez." genis>
+             <div className="relative">
+               <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-tas-400" />
+               <input className={cn(girdi, "pl-9")} type="text" value={sifre} onChange={(e) => setSifre(e.target.value)} autoComplete="new-password" />
+             </div>
+           </Alan>
+-          <Alan etiket="Sicil no" ipucu={k?.kartKodu && sicilDegisti ? "Sicil değişirse mevcut kart geçersiz olur, yeni kart basılmalı" : "Personel kartında yazar"}>
++          <Alan etiket="Sicil no" ipucu={k?.kartKodu && sicilDegisti ? "Sicil değişirse mevcut kart geçersiz olur, yeni kart basılmalı" : undefined} aciklama="Personel kartında yazar; el terminalinde kartla girişte kullanılır.">
+             <input className={cn(girdi, "font-mono")} value={sicilNo} onChange={(e) => setSicilNo(e.target.value.replace(/\s/g, ""))} autoComplete="off" />
+           </Alan>
+-          <Alan etiket={k?.pinVar ? "Yeni PIN (değiştirmek için)" : "PIN"} ipucu="4-8 rakam · kartla girişte kullanılır">
++          <Alan etiket={k?.pinVar ? "Yeni PIN (değiştirmek için)" : "PIN"} aciklama="4-8 rakam. Kartla girişte ve onay anında sorulur.">
+             <input
+               className={cn(girdi, "font-mono", !pinGecerli && "border-unity")}
+               value={pin}
+@@ -810,15 +892,15 @@ function KullaniciPenceresi({ k, kapat }: { k: Kullanici | null; kapat: () => vo
+ 
+ // Firma ayarlari: onay zorunluluklari, toleranslar, vardiyalar (KPI planli sure), KPI hedefleri
+ const AYAR_SAYI: [string, string, string][] = [
+-  ["dengeToleransiYuzde", "İş emri miktar dengesi toleransı (%)", "Aşılırsa iş emri 'fark açıklaması bekliyor' olur"],
+-  ["kesimToleransiYuzde", "Kesim ölçüm toleransı (%)", "Parçalar topu bu kadar aşabilir (ölçüm farkı)"],
+-  ["numuneSaklamaYil", "Şahit numune saklama (yıl)", "İmha tarihi = alınma + bu süre"],
++  ["dengeToleransiYuzde", "İş emri miktar dengesi toleransı (%)", "İş bitince beklenen metre (kullanılan kg × 1000 ÷ gram/metre) ile üretilen metre karşılaştırılır. Fark bu yüzdeyi aşarsa iş emri “fark açıklaması bekliyor” olur ve şef açıklama yazar. Ör. 3."],
++  ["kesimToleransiYuzde", "Kesim ölçüm toleransı (%)", "Kesimde parçaların toplamı topun metresini en fazla bu kadar aşabilir (ölçüm farkı). Ör. 1: 100 m'lik toptan en fazla 101 m parça."],
++  ["numuneSaklamaYil", "Şahit numune saklama (yıl)", "Şahit numunenin imha tarihi = alındığı gün + bu süre. Açık müşteri şikâyeti olan lotun numunesi imha edilemez."],
+ ];
+-const AYAR_BOOL: [string, string][] = [
+-  ["isEmriOnayZorunlu", "Onaylanmamış iş emri başlatılamaz"],
+-  ["sevkiyatOnayZorunlu", "Onaylanmamış sevkiyat sevk edilemez"],
+-  ["numuneZorunlu", "Şahit numune alınmadan top kesilemez"],
+-  ["olcumAletiZorunlu", "Her ölçümde kalibrasyonu geçerli alet seçilmeli"],
++const AYAR_BOOL: [string, string, string][] = [
++  ["isEmriOnayZorunlu", "Onaylanmamış iş emri başlatılamaz", "Açık: iş emri açılırken onaylayacak kişi seçilir, onaylanmadan üretime alınamaz. Onaydan sonra miktar / makine / ürün değişirse onay sıfırlanır."],
++  ["sevkiyatOnayZorunlu", "Onaylanmamış sevkiyat sevk edilemez", "Açık: sevkiyatı kalite onaylamadan irsaliye kesilemez. Onaydan sonra yük değişirse onay sıfırlanır."],
++  ["numuneZorunlu", "Şahit numune alınmadan top kesilemez", "Açık: her toptan kesimden önce şahit numune ayrılmalı (boyu Ürünler → Numune boyu)."],
++  ["olcumAletiZorunlu", "Her ölçümde kalibrasyonu geçerli alet seçilmeli", "Açık: ilk parça, proses ve metraj ölçümlerinde kalibrasyonu geçerli bir ölçüm aleti seçilmeden kayıt yapılamaz."],
+ ];
+ const KPI_AD: [string, string][] = [
+   ["ilkParcaIlkSeferde", "İlk parça ilk seferde ≥ %"],
+@@ -863,30 +945,26 @@ function FirmaAyarFormu({ ayar }: { ayar: Record<string, any> }) {
+   });
+   return (
+     <div className="space-y-5">
+-      <p className="rounded-lg border border-tas-200 bg-tas-50 px-4 py-2.5 text-xs text-tas-600">
+-        Proses ölçümünün ne zaman yapılacağı (makara değişiminde / süreye göre) ve ilk parça ile makara ölçümünü kimin yapacağı artık
+-        <b className="text-murekkep"> Tanımlar → Makine cinsleri</b>'nde, her makine cinsi için ayrı ayrı belirlenir.
+-      </p>
+-      <Bolum baslik="Kurallar">
++      <Bolum baslik={<>Kurallar<SoruIsareti metin="Proses ölçümünün ne zaman yapılacağı ve ilk parça / makara ölçümünü kimin yapacağı burada değil, Tanımlar → Makine cinsleri'nde her cins için ayrı belirlenir." /></>}>
+         <div className="space-y-2">
+-          {AYAR_BOOL.map(([k, ad]) => (
++          {AYAR_BOOL.map(([k, ad, aciklama]) => (
+             <label key={k} className="flex items-center gap-2 text-sm">
+               <input type="checkbox" checked={!!v[k]} onChange={(e) => setV({ ...v, [k]: e.target.checked })} /> {ad}
++              <SoruIsareti metin={aciklama} />
+             </label>
+           ))}
+         </div>
+       </Bolum>
+       <Bolum baslik="Toleranslar ve süreler">
+         <div className="grid gap-3 sm:grid-cols-2">
+-          {AYAR_SAYI.map(([k, ad, ipucu]) => (
+-            <Alan key={k} etiket={ad} ipucu={ipucu}>
++          {AYAR_SAYI.map(([k, ad, aciklama]) => (
++            <Alan key={k} etiket={ad} aciklama={aciklama}>
+               <input className={girdi} inputMode="decimal" value={v[k]} onChange={(e) => setV({ ...v, [k]: e.target.value })} />
+             </Alan>
+           ))}
+         </div>
+       </Bolum>
+-      <Bolum baslik="Vardiyalar" sag={<span className={cn("text-xs", toplamDk > 1440 ? "text-unity" : "text-tas-500")}>günlük planlı süre {sayi(toplamDk)} dk</span>}>
+-        <p className="mb-2 text-xs text-tas-500">Makine kullanılabilirliği (KPI) bu süreye göre hesaplanır. Gece vardiyası ertesi güne taşabilir (22:00–06:00). Vardiyalar çakışamaz.</p>
++      <Bolum baslik={<>Vardiyalar<SoruIsareti metin="Makine kullanılabilirliği (KPI) bu sürelere göre hesaplanır. Gece vardiyası ertesi güne taşabilir (22:00–06:00). Vardiyalar çakışamaz; günlük toplam 24 saati aşamaz." /></>} sag={<span className={cn("text-xs", toplamDk > 1440 ? "text-unity" : "text-tas-500")}>günlük planlı süre {sayi(toplamDk)} dk</span>}>
+         <div className="space-y-2">
+           {vardiyalar.map((x, i) => (
+             <div key={i} className="grid grid-cols-[1fr_110px_110px_32px] gap-2">
+@@ -903,7 +981,7 @@ function FirmaAyarFormu({ ayar }: { ayar: Record<string, any> }) {
+           </button>
+         </div>
+       </Bolum>
+-      <Bolum baslik="KPI hedefleri">
++      <Bolum baslik={<>KPI hedefleri<SoruIsareti metin="Performans (KPI) ekranında her göstergenin hedefi. Hedefe ulaşan gösterge yeşil, ulaşmayan kırmızı görünür. Boş bırakılan için varsayılan hedef kullanılır." /></>}>
+         <div className="grid gap-3 sm:grid-cols-3">
+           {KPI_AD.map(([k, ad]) => (
+             <Alan key={k} etiket={ad}>
+diff --git a/frontend/src/routes/_panel.uretim-emri.tsx b/frontend/src/routes/_panel.uretim-emri.tsx
+index 5bf8790..afe9314 100644
+--- a/frontend/src/routes/_panel.uretim-emri.tsx
++++ b/frontend/src/routes/_panel.uretim-emri.tsx
+@@ -1,7 +1,8 @@
+ // F-02 Uretim Emri: sef is emrini acar ve onaya gonderir. Onaylanan is emri uretime alinir.
+ // Uretimin tum adimlari bu sayfadan yapilir (makine basi ekrani gelene kadar):
+ // hammadde okutma -> ilk parca -> karantinaya ayirma -> top (makara) bitirme -> isi bitirme (miktar dengesi).
+-// Urun is emrinde secilmez: makinenin kartindan gelir (Tanimlar -> Makineler).
++// Urun is emrinde secilir: her urun her makinede uretilebilir (17 Aralik 2026). Urun karti (recete, kontrol plani) eksikse
++// is emri acilmaz. Baslamamis is emrinin makinesi / urunu degisirse onay sifirlanir.
+ // Makara kurali (makine cinsi): makara bitince is "Olcum bekliyor" olur ve kaliteye paslanir; yeni makaranin
+ // basindan olcum uygun cikmadan sonraki makara kapatilamaz. Makineden cikanin adi (Top / Makara / Bobin) makineden gelir.
+ // Kayit silinmez; yalnizca baslamamis is emri gerekceyle iptal edilir.
+@@ -26,7 +27,7 @@ import { useTanimlar } from "@/lib/tanimlar";
+ import { api, hataMesaji } from "@/lib/api";
+ import { rolVar, useOturum } from "@/lib/oturum";
+ import { useKisiler, type OnayDurum } from "@/lib/onay";
+-import { cogul, durumAdi, sayi, tarihSaat, tr } from "@/lib/sozluk";
++import { OLCUM_KURALI, cogul, durumAdi, sayi, tarihSaat, tr } from "@/lib/sozluk";
+ import { useAletler } from "@/lib/kys";
+ import { barkodAyikla } from "@/components/izle/BarkodArama";
+ import { cn } from "@/lib/utils";
+@@ -270,12 +271,17 @@ function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string)
+   const qc = useQueryClient();
+   const t = useTanimlar();
+   const kisiler = useKisiler(undefined, "IS_EMRI");
+-  const [f, setF] = useState({ makineId: "", hedefMiktar: "", planlananTarih: new Date().toISOString().slice(0, 10), musteriId: "", siparisNo: "", aciklama: "", atananId: "" });
+-  // Urun makinenin kartindan gelir; urunu atanmamis makineler listede gorunmez
+-  const makineler = (t.data?.makineler || []).filter((x) => x.urunId);
+-  const urunsuz = (t.data?.makineler || []).filter((x) => !x.urunId);
++  const [f, setF] = useState({ makineId: "", urunId: "", hedefMiktar: "", planlananTarih: new Date().toISOString().slice(0, 10), musteriId: "", siparisNo: "", aciklama: "", atananId: "" });
++  // Her urun her makinede uretilebilir: urun burada secilir (makineye bagli degil)
++  const makineler = t.data?.makineler || [];
+   const makine = makineler.find((x) => x.id === f.makineId);
+-  const urun = t.data?.urunler.find((u) => u.id === makine?.urunId);
++  const cins = t.data?.["makine-cinsleri"].find((x) => x.id === makine?.cinsiId);
++  const urun = t.data?.urunler.find((u) => u.id === f.urunId);
++  // Recetesine gore hammadde ihtiyaci (on bilgi; kesin hesap kayitta sunucuda yapilir)
++  const hedefSayi = Number(f.hedefMiktar.replace(",", ".")) || 0;
++  const recete = (t.data?.receteler || []).filter((r) => r.urunId === f.urunId).map((r) => ({
++    ...r, malzeme: t.data?.malzemeler.find((m) => m.id === r.malzemeId),
++  }));
+   const m = useMutation({
+     mutationFn: () =>
+       api<{ isEmri: { no: string }; hammaddeIhtiyaci: { kod: string; ad: string; ihtiyacKg: number }[] }>("/is-emirleri", {
+@@ -290,7 +296,7 @@ function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string)
+     },
+     onError: (e) => toast.error(hataMesaji(e, "İş emri açılamadı.")),
+   });
+-  const eksik = !f.makineId || !(Number(f.hedefMiktar.replace(",", ".")) > 0) || !f.atananId;
++  const eksik = !f.makineId || !f.urunId || !(Number(f.hedefMiktar.replace(",", ".")) > 0) || !f.atananId;
+   return (
+     <Dialog open onOpenChange={(o) => !o && !m.isPending && kapat()}>
+       <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto p-0">
+@@ -302,25 +308,48 @@ function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string)
+           }}
+           className="grid gap-4 px-6 pb-6 sm:grid-cols-2"
+         >
+-          <Alan etiket="Makine" ipucu={urunsuz.length ? `Ürünü atanmamış makineler listede yok: ${urunsuz.map((x) => x.kod).join(", ")}` : undefined}>
++          <Alan etiket="Makine" aciklama="İşin yapılacağı makine. Proses ölçümünün ne zaman ve kim tarafından yapılacağı makinenin cinsinden gelir.">
+             <select className={girdi} value={f.makineId} onChange={(e) => setF({ ...f, makineId: e.target.value })}>
+               <option value="">Seçiniz</option>
+-              {makineler.map((x) => {
+-                const u = t.data?.urunler.find((y) => y.id === x.urunId);
+-                return (
+-                  <option key={x.id} value={x.id}>
+-                    {x.kod} — {tr(x.ad)}{u ? ` · ${u.kod}` : ""}
+-                  </option>
+-                );
+-              })}
++              {makineler.map((x) => (
++                <option key={x.id} value={x.id}>
++                  {x.kod} — {tr(x.ad)}
++                </option>
++              ))}
+             </select>
+           </Alan>
+-          <Alan etiket="Ürün (makineden gelir)" ipucu="Değiştirmek için: Makineler ekranı → Ürünü değiştir">
+-            <div className={cn(girdi, "flex items-center bg-tas-50 text-tas-600")}>{urun ? `${urun.kod} — ${tr(urun.ad)}` : "Önce makineyi seçin"}</div>
++          <Alan
++            etiket="Ürün"
++            aciklama="Bu işte üretilecek ürün. Her ürün her makinede üretilebilir. Ürünün reçetesi ve kontrol planı (ilk parça, metraj; makine cinsi istiyorsa proses) tanımlı değilse iş emri açılmaz."
++          >
++            <select className={girdi} value={f.urunId} onChange={(e) => setF({ ...f, urunId: e.target.value })}>
++              <option value="">Seçiniz</option>
++              {t.data?.urunler.map((x) => (
++                <option key={x.id} value={x.id}>
++                  {x.kod} — {tr(x.ad)}
++                </option>
++              ))}
++            </select>
+           </Alan>
++          {makine && cins && (
++            <p className="-mt-2 text-[11px] text-tas-500 sm:col-span-2">
++              {makine.kod}: {tr(cins.ad)} · proses ölçümü: {OLCUM_KURALI.find((x) => x[0] === cins.olcumKurali)?.[1] || "—"}
++            </p>
++          )}
+           <Alan etiket={`Planlanan miktar (${urun?.olcuBirimi || "m"})`}>
+             <input className={girdi} inputMode="decimal" value={f.hedefMiktar} onChange={(e) => setF({ ...f, hedefMiktar: e.target.value })} />
+           </Alan>
++          {urun && recete.length > 0 && hedefSayi > 0 && (
++            <div className="rounded-lg bg-tas-50 px-3 py-2 text-xs text-tas-600 sm:col-span-2">
++              Reçeteye göre hammadde ihtiyacı:{" "}
++              {recete.map((r) => `${r.malzeme?.kod || "?"} ${sayi((hedefSayi * Number(r.gramMetre)) / 1000)} kg`).join(" · ")}
++            </div>
++          )}
++          {urun && !recete.length && (
++            <p className="rounded-lg bg-sorun-acik px-3 py-2 text-xs text-unity-koyu sm:col-span-2">
++              {urun.kod} ürününün reçetesi yok; iş emri açılamaz. Önce Tanımlar → Reçeteler'den ekleyin.
++            </p>
++          )}
+           <Alan etiket="Planlanan tarih">
+             <input className={girdi} type="date" value={f.planlananTarih} onChange={(e) => setF({ ...f, planlananTarih: e.target.value })} />
+           </Alan>
+diff --git a/sunucu/TANIMLAR_A_KURULUM.md b/sunucu/TANIMLAR_A_KURULUM.md
+new file mode 100644
+index 0000000..64488a1
+--- /dev/null
++++ b/sunucu/TANIMLAR_A_KURULUM.md
+@@ -0,0 +1,102 @@
++# Tanımlar, Paket A: açıklamalar + ürün iş emrinde seçilir (17 Aralık 2026)
++
++Patch: `iso-kys-tanimlar-a.patch` (GitHub `79de7eb3` = sunucu kodu üzerine). Veritabanı yapısı DEĞİŞMEZ (migrasyon yok).
++
++## Ne değişiyor?
++
++1. **Açıklamalar (Tanımlar'ın bütün sekmeleri, Kullanıcılar, Firma ayarları):** Sütun başlıklarında ve form etiketlerinde küçük "?" var; üzerine gelince (dokunmatik ekranda dokununca) açıklama çıkar. Seçenekli değerlerin (ör. "Süreye göre") altı noktalı; üzerine gelince o seçeneğin anlamı çıkar. Formlardaki sürekli görünen küçük yazılar "?" içine taşındı. Terminaller sekmesine dokunulmadı.
++2. **Ürün makineye bağlı değil:** Her ürün her makinede üretilebilir; ürün **Üretim Emri → Yeni**'de makineyle birlikte seçilir. Seçince reçeteye göre hammadde ihtiyacı (kg) hemen görünür; reçetesi yoksa uyarı çıkar.
++   - Tanımlar → Makineler: "Ürettiği ürün" sütunu ve alanı kalktı.
++   - Makineler ekranı: "Ürünü değiştir" kalktı; makine kartında "Şu an üretilen" (çalışan işin ürünü).
++   - Ürün kartı eksikse (reçete, ilk parça / metraj kontrol planı; makine cinsi proses ölçümü istiyorsa proses planı) iş emri açılmaz (kural aynı).
++   - Başlamamış iş emrinin ürünü ve makinesi değiştirilebilir; değişirse onay sıfırlanır.
++   - Açılmış / biten iş emirleri kendi ürünleriyle kalır. Makinedeki eski ürün bilgisi veritabanında duruyor (kullanılmıyor), geri dönüş için.
++   - El terminali etkilenmez (ürünü iş emrinden okuyor).
++
++**Test:** akış 449 (makine–ürün kontrolleri yeni kurala çevrildi), karantina 142, terminal işlem 118, terminal yazılım 64, terminal sözleşme 87, demo 15/15.
++
++## 1. Patch'i gönder (MAC'TE)
++```
++scp ~/Downloads/iso-kys-tanimlar-a.patch root@178.105.208.113:/opt/iso-kys/
++```
++Beklenen: `100%` ile biten satır.
++
++## 2. Yedekler (SUNUCUDA)
++```
++cd /opt/iso-kys/sunucu
++ZAMAN=$(date +%Y%m%d_%H%M); echo $ZAMAN
++docker compose exec -T yedek sh -c "pg_dump -Fc -f /yedekler/tanimlar_a_oncesi_$ZAMAN.dump && pg_restore --list /yedekler/tanimlar_a_oncesi_$ZAMAN.dump >/dev/null" && echo "VERITABANI YEDEGI TAMAM"
++cd /opt/iso-kys && git status --short && git log -1 --format=%h && echo "KOD DURUMU KAYDEDILDI"
++docker tag iso-kys-api:latest iso-kys-api:tanimlar-a-oncesi && docker tag iso-kys-web:latest iso-kys-web:tanimlar-a-oncesi && echo "IMAJ YEDEGI TAMAM"
++```
++Beklenen: tarih, `VERITABANI YEDEGI TAMAM`, (boş `git status`), `79de7eb3`, `KOD DURUMU KAYDEDILDI`, `IMAJ YEDEGI TAMAM`.
++
++## 3. Patch'i uygula (SUNUCUDA)
++```
++cd /opt/iso-kys
++git apply --check iso-kys-tanimlar-a.patch && echo "PATCH UYGULANABILIR"
++git apply iso-kys-tanimlar-a.patch && echo "PATCH UYGULANDI"
++```
++
++## 4. Derle (SUNUCUDA). Canlı bu adımda değişmez.
++```
++cd /opt/iso-kys/sunucu
++docker compose build api web
++```
++Beklenen: `Image iso-kys-api Built`, `Image iso-kys-web Built`.
++
++## 5. Test: canlıdan ayrı geçici veritabanında (SUNUCUDA)
++```
++cd /opt/iso-kys/sunucu
++docker network create iso-kys-test-ag
++docker run -d --name iso-kys-test-db --network iso-kys-test-ag -e POSTGRES_USER=iso -e POSTGRES_PASSWORD=test1234 -e POSTGRES_DB=iso_db -e TZ=Europe/Istanbul postgres:16-alpine -c timezone=Europe/Istanbul
++docker run -d --name iso-kys-test-api --network iso-kys-test-ag -e NODE_ENV=test -e TZ=Europe/Istanbul -e DATABASE_URL=postgres://iso:test1234@iso-kys-test-db:5432/iso_db -e JWT_SECRET=gecici-test-anahtari-yalnizca-deneme-0123456789 iso-kys-api:latest sh -c "until node src/db/migrate.js --sifirla; do sleep 3; done && node src/db/seed.js && exec node src/server.js"
++sleep 30; docker logs --tail 1 iso-kys-test-api
++```
++Beklenen: `API calisiyor: ...`
++
++Testler (her satır boş veritabanıyla başlar; birkaç dakika sürer):
++```
++S="node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null &&"
++docker exec iso-kys-test-api sh -c "$S node scripts/akis-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "$S node scripts/karantina-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "$S node scripts/terminal-islem-testi.js" | grep SONUC
++docker exec iso-kys-test-api sh -c "$S node scripts/demo-sifirla.js --evet" | grep Matematik
++docker rm -f -v iso-kys-test-api iso-kys-test-db && docker network rm iso-kys-test-ag && echo "TEST ORTAMI SILINDI"
++```
++Beklenen: `Sonuc: 449 basarili, 0 basarisiz` · `Sonuc: 142 basarili, 0 basarisiz` · `SONUC: 118 gecti, 0 kaldi` · `Matematik kontrolleri: 15 / 15 dogru` · `TEST ORTAMI SILINDI`.
++Biri tutmazsa canlıya almayın; çıktıyı gönderin (geri almak için aşağıdaki **b** adımı).
++
++## 6. Canlıya al (SUNUCUDA)
++```
++cd /opt/iso-kys/sunucu
++docker compose up -d --no-deps api web
++sleep 25; docker compose ps --format 'table {{.Service}}\t{{.Status}}'
++docker compose logs --tail 20 api | grep -E "API calisiyor|HATA"
++```
++Beklenen: `api` / `web` `Up`, `db` / `yedek` eski süreleriyle; `API calisiyor`, `HATA` yok.
++
++## 7. Ekranda (TARAYICIDA, Cmd + Shift + R)
++- Tanımlar → Makine cinsleri: başlıklardaki "?" ve "Süreye göre" yazısının üzerine gelin.
++- Tanımlar → Makineler: "Ürettiği ürün" sütunu yok.
++- Üretim Emri → Yeni Kayıt: makine + ürün seçimi, hammadde ihtiyacı.
++- Makineler → bir makine: "Şu an üretilen".
++
++## 8. Beğendiyseniz GitHub (SUNUCUDA)
++```
++cd /opt/iso-kys && git add -A && git status --short && git commit -m "Tanimlar A: aciklamalar, urun is emrinde secilir" && git push
++```
++
++## Geri alma
++**a) Eski ekranlar:**
++```
++cd /opt/iso-kys/sunucu
++docker tag iso-kys-api:tanimlar-a-oncesi iso-kys-api:latest
++docker tag iso-kys-web:tanimlar-a-oncesi iso-kys-web:latest
++docker compose up -d --no-deps --force-recreate api web
++```
++**b) Kod** (GitHub'a gönderilmediyse):
++```
++cd /opt/iso-kys && git apply -R iso-kys-tanimlar-a.patch && echo "KOD GERI ALINDI"
++```
++Veritabanı yapısı değişmediği için veri geri alma gerekmez. Eski sürümde iş emri yine makinedeki eski ürünle açılır; yeni sürümde açılmış iş emirleri kendi ürünleriyle kalır.

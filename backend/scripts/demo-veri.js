@@ -749,7 +749,18 @@ async function zamanKaydir() {
 }
 
 async function calistir() {
-  const r = await main();
+  // Depo Paket 1 (18 Aralik 2026): demo hikayeleri yeni kurallardan (is emri stok kontrolu, depo hazirligi) once
+  // yazildi; demo eski akisla yuklenir, firmanin kural ayarlari sonra aynen geri yazilir.
+  const KURALLAR = ["isEmriStokKontrolu", "depoHazirlikZorunlu"];
+  const onceki = (await sql("SELECT ayarlar FROM firma"))[0]?.ayarlar || {};
+  await pool.query("UPDATE firma SET ayarlar = ayarlar || $1::jsonb", [JSON.stringify(Object.fromEntries(KURALLAR.map((k) => [k, false])))]);
+  let r;
+  try {
+    r = await main();
+  } finally {
+    const geri = Object.fromEntries(KURALLAR.filter((k) => k in onceki).map((k) => [k, onceki[k]]));
+    await pool.query("UPDATE firma SET ayarlar = (ayarlar - $2::text[]) || $1::jsonb", [JSON.stringify(geri), KURALLAR]);
+  }
   if (!r.yuklendi) return r;
   await zamanKaydir();
   await pool.query(`UPDATE firma SET ayarlar = ayarlar || jsonb_build_object('demo', $1::jsonb)`, [

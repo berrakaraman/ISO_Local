@@ -1,6 +1,7 @@
-// Form sayfalarinin ust basligi (Unity tasarimi): kirmizi form kodu, italik buyuk baslik, egik seritler.
+// Sayfalarin ust basligi (Unity tasarimi): kirmizi ust yazi, italik buyuk baslik, egik seritler.
 import type { ReactNode } from "react";
 import { Seritler } from "@/components/marka/Marka";
+import { useSekmeIcinde } from "./sekmeBaglami";
 
 export function PageHeader({
   eyebrow,
@@ -13,6 +14,9 @@ export function PageHeader({
   description?: string;
   children?: ReactNode;
 }) {
+  // Alan sayfasinin sekmesi icinde: baslik alan sayfasinda; burada yalnizca araclar (tarih secimi gibi) kalir
+  const sekmeIcinde = useSekmeIcinde();
+  if (sekmeIcinde) return children ? <div className="flex flex-wrap items-end justify-end gap-4 px-8 pt-6">{children}</div> : null;
   return (
     <header className="relative overflow-hidden border-b border-tas-200 bg-white px-8 pb-6 pt-8">
       <Seritler className="absolute -right-6 top-7 w-48" kalinliklar={[9, 4]} bosluk={4} />

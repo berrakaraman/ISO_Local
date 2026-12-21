@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { hataMesaji } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { useSekmeIcinde } from "./sekmeBaglami";
 
 // Bir islemi calistirir; basarida bildirim gosterir ve tum listeleri yeniler.
 export function useIslem<T = any>(fn: () => Promise<T>, { basari, sonra }: { basari?: string | ((c: T) => string); sonra?: (c: T) => void } = {}) {
@@ -84,6 +85,30 @@ export function Tablo<T>({ satirlar, sutunlar, anahtar, bos = "Kayıt yok.", yuk
 // Basit sekmeler (URL'ye yazilmaz)
 export function Sekmeler<K extends string>({ sekmeler, children }: { sekmeler: { k: K; ad: string; sayi?: number }[]; children: (k: K) => ReactNode }) {
   const [aktif, setAktif] = useState<K>(sekmeler[0].k);
+  // Alan sayfasinin sekmesi icindeyse ikinci seviye: hap (pill) gorunumu
+  const ikinci = useSekmeIcinde();
+  if (ikinci)
+    return (
+      <div>
+        <div className="mb-5 flex flex-wrap gap-1.5">
+          {sekmeler.map((s) => (
+            <button
+              key={s.k}
+              type="button"
+              onClick={() => setAktif(s.k)}
+              className={cn(
+                "flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm font-semibold transition",
+                aktif === s.k ? "border-murekkep bg-murekkep text-white" : "border-tas-200 bg-white text-tas-600 hover:border-tas-300 hover:text-murekkep",
+              )}
+            >
+              {s.ad}
+              {!!s.sayi && <span className="rounded-full bg-unity px-1.5 text-[10px] font-bold text-white">{s.sayi}</span>}
+            </button>
+          ))}
+        </div>
+        {children(aktif)}
+      </div>
+    );
   return (
     <div>
       <div className="mb-5 flex flex-wrap gap-1 border-b border-tas-200">

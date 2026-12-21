@@ -11,14 +11,19 @@ import { tr } from "@/lib/sozluk";
 import type { OnayDurum, OnayOzet } from "@/lib/onay";
 import { cn } from "@/lib/utils";
 import { KayitGecmisi, type GecmisSatiri } from "./KayitGecmisi";
+import { SoruIsareti } from "./Ipucu";
 
 export const girdi =
   "h-10 w-full rounded-lg border border-tas-300 bg-white px-3 text-sm text-murekkep outline-none transition placeholder:text-tas-400 focus:border-unity focus:ring-2 focus:ring-unity/15 disabled:bg-tas-50";
 
-export function Alan({ etiket, ipucu, children, genis }: { etiket: string; ipucu?: string; children: ReactNode; genis?: boolean }) {
+// ipucu: kutunun altinda surekli gorunen kisa not. aciklama: etiketin yaninda "?"; uzerine gelince gorunur.
+export function Alan({ etiket, ipucu, aciklama, children, genis }: { etiket: string; ipucu?: string; aciklama?: ReactNode; children: ReactNode; genis?: boolean }) {
   return (
     <label className={cn("block space-y-1.5", genis && "sm:col-span-2")}>
-      <span className="text-xs font-semibold uppercase tracking-wider text-tas-500">{etiket}</span>
+      <span className="text-xs font-semibold uppercase tracking-wider text-tas-500">
+        {etiket}
+        <SoruIsareti metin={aciklama} />
+      </span>
       {children}
       {ipucu && <span className="block text-[11px] text-tas-400">{ipucu}</span>}
     </label>

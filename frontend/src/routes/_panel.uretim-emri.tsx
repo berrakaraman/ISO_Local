@@ -1,16 +1,19 @@
 // F-02 Uretim Emri: sef is emrini acar ve onaya gonderir. Onaylanan is emri uretime alinir.
 // Uretimin tum adimlari bu sayfadan yapilir (makine basi ekrani gelene kadar):
 // hammadde okutma -> ilk parca -> karantinaya ayirma -> top (makara) bitirme -> isi bitirme (miktar dengesi).
-// Urun is emrinde secilmez: makinenin kartindan gelir (Tanimlar -> Makineler).
+// Urun is emrinde secilir: her urun her makinede uretilebilir (17 Aralik 2026). Urun karti (recete, kontrol plani) eksikse
+// is emri acilmaz. Baslamamis is emrinin makinesi / urunu degisirse onay sifirlanir.
 // Makara kurali (makine cinsi): makara bitince is "Olcum bekliyor" olur ve kaliteye paslanir; yeni makaranin
 // basindan olcum uygun cikmadan sonraki makara kapatilamaz. Makineden cikanin adi (Top / Makara / Bobin) makineden gelir.
 // Kayit silinmez; yalnizca baslamamis is emri gerekceyle iptal edilir.
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect, useSearch } from "@tanstack/react-router";
+import { eskiAdres } from "@/lib/menu";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, AlertTriangle, Ban, CheckCircle2, ChevronDown, CornerDownRight, Flag, Pause, Play, Plus, Loader2, ScanBarcode, ShieldAlert, Ruler, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/iso/PageHeader";
+import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
 import { KayitTablosu, type KayitSatiri } from "@/components/iso/KayitTablosu";
 import { OnayIslemleri } from "@/components/iso/OnayIslemleri";
 import { OnayRozeti } from "@/components/iso/StatusBadge";
@@ -26,13 +29,21 @@ import { useTanimlar } from "@/lib/tanimlar";
 import { api, hataMesaji } from "@/lib/api";
 import { rolVar, useOturum } from "@/lib/oturum";
 import { useKisiler, type OnayDurum } from "@/lib/onay";
-import { cogul, durumAdi, sayi, tarihSaat, tr } from "@/lib/sozluk";
+import { OLCUM_KURALI, cogul, durumAdi, sayi, tarihSaat, tr } from "@/lib/sozluk";
 import { useAletler } from "@/lib/kys";
 import { barkodAyikla } from "@/components/izle/BarkodArama";
 import { cn } from "@/lib/utils";
 import { EtiketBasDugmesi, EtiketRozeti, type EtiketDurumu } from "@/components/barkod/EtiketBasma";
+import { SoruIsareti } from "@/components/iso/Ipucu";
+import { FireAlani, ReceteTablosu, ayniRecete, gramlar, receteHatasi, sayiOku, yaz, type ReceteSatiri } from "@/components/recete/ReceteDuzenleyici";
 
-export const Route = createFileRoute("/_panel/uretim-emri")({ component: UretimEmri });
+// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
+export const Route = createFileRoute("/_panel/uretim-emri")({
+  beforeLoad: ({ search }) => {
+    throw redirect(eskiAdres("/tablo/uretim-emri", search));
+  },
+  component: UretimEmri,
+});
 
 type IsEmriSatiri = {
   no: string; durum: string; hedefMiktar: number; planlananTarih: string | null; siparisNo: string | null; aciklama: string | null;
@@ -60,11 +71,11 @@ function IsEmriDurumu({ durum }: { durum: string }) {
   return <span className={cn("inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold", DURUM_RENGI[durum])}>{durumAdi(durum)}</span>;
 }
 
-function UretimEmri() {
+export function UretimEmri() {
   const table = getTable("uretim-emri")!;
   const oturum = useOturum();
   const sef = rolVar(oturum, "SEF");
-  const arama = Route.useSearch() as { ac?: string };
+  const arama = useSearch({ strict: false }) as { ac?: string };
   const [yeni, setYeni] = useState(false);
   const [secili, setSecili] = useState<string | null>(arama.ac || null);
   const [iptalNo, setIptalNo] = useState<string | null>(null);
@@ -111,7 +122,7 @@ function UretimEmri() {
 
   return (
     <div className="animate-belir">
-      <PageHeader eyebrow={table.code} title={table.title} description={table.description} />
+      <PageHeader title={table.title} description={table.description} />
       <div className="p-8">
         <KayitTablosu
           table={table}
@@ -266,35 +277,150 @@ function IsEmriCiktilari({ no, ciktiAdi }: { no: string; ciktiAdi?: string | nul
 
 // ---------------------------------------------------------------------------------
 
+// ---- Is emrinin recetesi (17 Aralik 2026, Paket B) ----
+// Is emri acilirken urunun gecerli recetesi kopyalanir. Sef bu is icin degistirebilir: hammadde ekle / cikar,
+// gram degistir, fire payi. Standarttan farkliysa "bu ise ozel recete" olur ve gerekce zorunludur.
+type ReceteDeger = { satirlar: ReceteSatiri[]; fire: string | null; gerekce: string };
+type Standart = { satirlar: ReceteSatiri[]; fire: string | null; surumNo: number | null };
+
+function standartRecete(t: ReturnType<typeof useTanimlar>["data"], urunId: string): Standart {
+  const r = (t?.receteler || []).filter((x) => x.urunId === urunId).sort((a, b) => a.sira - b.sira);
+  return {
+    satirlar: r.map((x) => ({ malzemeId: x.malzemeId, deger: yaz(x.gramMetre) })),
+    fire: r[0]?.fireYuzde ? yaz(r[0].fireYuzde) : null,
+    surumNo: r[0]?.surumNo ?? null,
+  };
+}
+const fireSayi = (f: string | null) => (f === null || f.trim() === "" ? null : sayiOku(f));
+const gramListesi = (s: ReceteSatiri[]) => gramlar(s, "GRAM", "").map((g, i) => ({ malzemeId: s[i].malzemeId, gram: g }));
+function receteFarkli(d: ReceteDeger, std: Standart) {
+  return !ayniRecete(gramListesi(d.satirlar), gramListesi(std.satirlar), fireSayi(d.fire), fireSayi(std.fire));
+}
+function receteSorunu(d: ReceteDeger, ozel: boolean) {
+  return receteHatasi(d.satirlar, "GRAM", "", d.fire) || (ozel && d.gerekce.trim().length < 5 ? "Bu işe özel reçetenin gerekçesini yazın (en az 5 karakter)." : null);
+}
+function receteGovdesi(d: ReceteDeger) {
+  return {
+    kalemler: d.satirlar.map((x) => ({ malzemeId: x.malzemeId, gramMetre: sayiOku(x.deger) })),
+    fireYuzde: fireSayi(d.fire),
+    gerekce: d.gerekce.trim() || undefined,
+  };
+}
+
+function ReceteSecimi({ std, d, setD, birim, miktar, malzemeler, baslik }: {
+  std: Standart;
+  d: ReceteDeger;
+  setD: (d: ReceteDeger) => void;
+  birim: string;
+  miktar: number;
+  malzemeler: { id: string; kod: string; ad: string; aktif?: boolean }[];
+  baslik?: string;
+}) {
+  const [acik, setAcik] = useState(false);
+  const ozel = receteFarkli(d, std);
+  const sorun = receteSorunu(d, ozel);
+  const duzenle = acik || ozel;
+  return (
+    <div className={cn("space-y-3 rounded-lg border p-3", ozel ? "border-dikkat/40 bg-dikkat-acik/30" : "border-tas-200 bg-tas-50/60")}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-sm">
+          <b className="text-murekkep">{baslik || "Reçete ve hammadde ihtiyacı"}</b>
+          {ozel ? (
+            <span className="rounded-full bg-dikkat-acik px-2 py-0.5 text-[11px] font-semibold text-dikkat">Bu işe özel</span>
+          ) : (
+            <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-tas-600 ring-1 ring-tas-200">Standart · Rev {std.surumNo}</span>
+          )}
+          <SoruIsareti metin="Ürünün geçerli reçetesi bu işe kopyalanır. Gerekirse yalnızca bu iş için değiştirebilirsiniz (hammadde ekle/çıkar, gram, fire payı); ürünün reçetesi değişmez. Bobin okutma kontrolü ve miktar dengesi bu işin reçetesiyle yapılır." />
+        </div>
+        <div className="flex gap-1.5">
+          {ozel && (
+            <button type="button" onClick={() => setD({ satirlar: std.satirlar, fire: std.fire, gerekce: "" })} className="rounded-md px-2.5 py-1 text-xs font-semibold text-tas-600 hover:bg-white">
+              Standarda dön
+            </button>
+          )}
+          {!duzenle && (
+            <button type="button" onClick={() => setAcik(true)} className="rounded-md border border-tas-200 bg-white px-2.5 py-1 text-xs font-semibold text-tas-600 hover:border-unity hover:text-unity">
+              Bu iş için değiştir
+            </button>
+          )}
+        </div>
+      </div>
+      <ReceteTablosu
+        satirlar={d.satirlar}
+        setSatirlar={(s) => setD({ ...d, satirlar: s })}
+        malzemeler={malzemeler}
+        mod="GRAM"
+        toplamGram=""
+        birim={birim}
+        miktar={miktar > 0 ? miktar : undefined}
+        fire={d.fire}
+        salt={!duzenle}
+      />
+      {duzenle ? (
+        <FireAlani fire={d.fire} setFire={(f) => setD({ ...d, fire: f })} />
+      ) : (
+        d.fire && <p className="text-xs text-tas-500">Fire payı %{sayi(sayiOku(d.fire), 2)}: ihtiyaç bu oranda fazla hesaplandı.</p>
+      )}
+      {ozel && (
+        <Alan etiket="Neden bu işe özel?" aciklama="Örnek: müşteri daha kalın et istedi, deneme üretimi. Adınız ve saat ile kayda geçer.">
+          <input className={girdi} value={d.gerekce} onChange={(e) => setD({ ...d, gerekce: e.target.value })} />
+        </Alan>
+      )}
+      {sorun && <p className="text-xs text-unity">{sorun}</p>}
+    </div>
+  );
+}
+
 function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string) => void }) {
   const qc = useQueryClient();
   const t = useTanimlar();
   const kisiler = useKisiler(undefined, "IS_EMRI");
-  const [f, setF] = useState({ makineId: "", hedefMiktar: "", planlananTarih: new Date().toISOString().slice(0, 10), musteriId: "", siparisNo: "", aciklama: "", atananId: "" });
-  // Urun makinenin kartindan gelir; urunu atanmamis makineler listede gorunmez
-  const makineler = (t.data?.makineler || []).filter((x) => x.urunId);
-  const urunsuz = (t.data?.makineler || []).filter((x) => !x.urunId);
+  const [f, setF] = useState({ makineId: "", urunId: "", hedefMiktar: "", planlananTarih: new Date().toISOString().slice(0, 10), musteriId: "", siparisNo: "", aciklama: "", atananId: "" });
+  // Her urun her makinede uretilebilir: urun burada secilir (makineye bagli degil)
+  const makineler = t.data?.makineler || [];
   const makine = makineler.find((x) => x.id === f.makineId);
-  const urun = t.data?.urunler.find((u) => u.id === makine?.urunId);
+  const cins = t.data?.["makine-cinsleri"].find((x) => x.id === makine?.cinsiId);
+  const urun = t.data?.urunler.find((u) => u.id === f.urunId);
+  // Urunun gecerli recetesi is emrine kopyalanir; sef bu is icin degistirebilir (gerekceli "ozel recete")
+  const hedefSayi = Number(f.hedefMiktar.replace(",", ".")) || 0;
+  const std = standartRecete(t.data, f.urunId);
+  const [rc, setRc] = useState<ReceteDeger>({ satirlar: [], fire: null, gerekce: "" });
+  useEffect(() => {
+    setRc({ satirlar: std.satirlar, fire: std.fire, gerekce: "" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [f.urunId, t.data]);
+  const ozel = !!std.satirlar.length && receteFarkli(rc, std);
+  const receteEksik = !!f.urunId && (!std.satirlar.length || !!receteSorunu(rc, ozel));
   const m = useMutation({
     mutationFn: () =>
-      api<{ isEmri: { no: string }; hammaddeIhtiyaci: { kod: string; ad: string; ihtiyacKg: number }[] }>("/is-emirleri", {
-        govde: { ...f, hedefMiktar: f.hedefMiktar.replace(",", "."), musteriId: f.musteriId || undefined, siparisNo: f.siparisNo || undefined, aciklama: f.aciklama || undefined },
+      api<{ isEmri: { no: string }; hammaddeIhtiyaci: { kod: string; ad: string; ihtiyacKg: number }[]; recete: { ozel: boolean } }>("/is-emirleri", {
+        govde: {
+          ...f, hedefMiktar: f.hedefMiktar.replace(",", "."), musteriId: f.musteriId || undefined, siparisNo: f.siparisNo || undefined, aciklama: f.aciklama || undefined,
+          recete: ozel ? receteGovdesi(rc) : undefined,
+        },
       }),
     onSuccess: (c) => {
       const ihtiyac = c.hammaddeIhtiyaci.map((x) => `${x.kod} ${sayi(x.ihtiyacKg)} kg`).join(", ");
-      toast.success(`${c.isEmri.no} açıldı ve onaya gönderildi.${ihtiyac ? ` Hammadde ihtiyacı: ${ihtiyac}` : ""}`);
+      toast.success(`${c.isEmri.no} açıldı, onaya ve depo hazırlığına gönderildi.${c.recete?.ozel ? " Bu işe özel reçeteyle." : ""}${ihtiyac ? ` Hammadde ihtiyacı: ${ihtiyac}` : ""}`);
       qc.invalidateQueries();
       kapat();
       acildi(c.isEmri.no);
     },
     onError: (e) => toast.error(hataMesaji(e, "İş emri açılamadı.")),
   });
-  const eksik = !f.makineId || !(Number(f.hedefMiktar.replace(",", ".")) > 0) || !f.atananId;
+  // Depo Paket 1: bu is icin depoda yeterli onayli hammadde var mi? (kural aciksa yoksa is emri acilmaz)
+  const stokGovde = f.urunId && hedefSayi > 0 && !receteEksik ? { urunId: f.urunId, hedefMiktar: hedefSayi, recete: ozel ? receteGovdesi(rc) : undefined } : null;
+  const stok = useQuery({
+    queryKey: ["depo", "stok-kontrol", JSON.stringify(stokGovde)],
+    queryFn: () => api<StokCevabi>("/depo/stok-kontrol", { govde: stokGovde }),
+    enabled: !!stokGovde,
+  });
+  const stokYok = !!stok.data && stok.data.ayarAcik && !stok.data.yeterli;
+  const eksik = !f.makineId || !f.urunId || !(Number(f.hedefMiktar.replace(",", ".")) > 0) || !f.atananId || receteEksik || stokYok || (!!stokGovde && stok.isLoading);
   return (
     <Dialog open onOpenChange={(o) => !o && !m.isPending && kapat()}>
-      <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto p-0">
-        <PencereBasligi ust="F-02 · Üretim Emri" baslik="Yeni iş emri" aciklama="İş emri onaylandıktan sonra üretime alınabilir." />
+      <DialogContent className="max-h-[92vh] max-w-3xl overflow-y-auto p-0">
+        <PencereBasligi ust="Üretim · İş emri" baslik="Yeni iş emri" aciklama="İş emri onaylandıktan sonra üretime alınabilir." />
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -302,25 +428,48 @@ function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string)
           }}
           className="grid gap-4 px-6 pb-6 sm:grid-cols-2"
         >
-          <Alan etiket="Makine" ipucu={urunsuz.length ? `Ürünü atanmamış makineler listede yok: ${urunsuz.map((x) => x.kod).join(", ")}` : undefined}>
+          <Alan etiket="Makine" aciklama="İşin yapılacağı makine. Proses ölçümünün ne zaman ve kim tarafından yapılacağı makinenin cinsinden gelir.">
             <select className={girdi} value={f.makineId} onChange={(e) => setF({ ...f, makineId: e.target.value })}>
               <option value="">Seçiniz</option>
-              {makineler.map((x) => {
-                const u = t.data?.urunler.find((y) => y.id === x.urunId);
-                return (
-                  <option key={x.id} value={x.id}>
-                    {x.kod} — {tr(x.ad)}{u ? ` · ${u.kod}` : ""}
-                  </option>
-                );
-              })}
+              {makineler.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.kod} — {tr(x.ad)}
+                </option>
+              ))}
             </select>
           </Alan>
-          <Alan etiket="Ürün (makineden gelir)" ipucu="Değiştirmek için: Makineler ekranı → Ürünü değiştir">
-            <div className={cn(girdi, "flex items-center bg-tas-50 text-tas-600")}>{urun ? `${urun.kod} — ${tr(urun.ad)}` : "Önce makineyi seçin"}</div>
+          <Alan
+            etiket="Ürün"
+            aciklama="Bu işte üretilecek ürün. Her ürün her makinede üretilebilir. Ürünün reçetesi ve kontrol planı (ilk parça, metraj; makine cinsi istiyorsa proses) tanımlı değilse iş emri açılmaz."
+          >
+            <select className={girdi} value={f.urunId} onChange={(e) => setF({ ...f, urunId: e.target.value })}>
+              <option value="">Seçiniz</option>
+              {t.data?.urunler.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.kod} — {tr(x.ad)}
+                </option>
+              ))}
+            </select>
           </Alan>
+          {makine && cins && (
+            <p className="-mt-2 text-[11px] text-tas-500 sm:col-span-2">
+              {makine.kod}: {tr(cins.ad)} · proses ölçümü: {OLCUM_KURALI.find((x) => x[0] === cins.olcumKurali)?.[1] || "—"}
+            </p>
+          )}
           <Alan etiket={`Planlanan miktar (${urun?.olcuBirimi || "m"})`}>
             <input className={girdi} inputMode="decimal" value={f.hedefMiktar} onChange={(e) => setF({ ...f, hedefMiktar: e.target.value })} />
           </Alan>
+          {urun && std.satirlar.length > 0 && (
+            <div className="sm:col-span-2">
+              <ReceteSecimi std={std} d={rc} setD={setRc} birim={urun.olcuBirimi || "m"} miktar={hedefSayi} malzemeler={t.data?.malzemeler || []} />
+            </div>
+          )}
+          {urun && !std.satirlar.length && (
+            <p className="rounded-lg bg-sorun-acik px-3 py-2 text-xs text-unity-koyu sm:col-span-2">
+              {urun.kod} ürününün reçetesi yok; iş emri açılamaz. Önce Tanımlar → Reçeteler'den ekleyin.
+            </p>
+          )}
+          {stokGovde && <StokDurumu q={stok} />}
           <Alan etiket="Planlanan tarih">
             <input className={girdi} type="date" value={f.planlananTarih} onChange={(e) => setF({ ...f, planlananTarih: e.target.value })} />
           </Alan>
@@ -358,11 +507,58 @@ function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string)
   );
 }
 
+// Depo Paket 1: is emri acilirken depo stogu. Kullanilabilir = depoda, kalitenin kabul ettigi, bloke olmayan,
+// baska bir ise ayrilmamis hammadde. Yetmiyorsa (kural acikken) is emri acilmaz.
+type StokCevabi = {
+  ayarAcik: boolean;
+  yeterli: boolean;
+  satirlar: { malzemeId: string; kod: string; ad: string; ihtiyacKg: number; depoda: number; ayrilan: number; kullanilabilir: number; eksik: number; yeterli: boolean }[];
+};
+function StokDurumu({ q }: { q: { data?: StokCevabi; isLoading: boolean; isError: boolean } }) {
+  if (q.isLoading) return <p className="text-xs text-tas-400 sm:col-span-2">Depo stoğu kontrol ediliyor…</p>;
+  if (!q.data) return null;
+  const d = q.data;
+  return (
+    <div className={cn("rounded-lg border p-3 sm:col-span-2", d.yeterli ? "border-uygun/30 bg-uygun-acik/40" : "border-unity/30 bg-sorun-acik")}>
+      <div className={cn("mb-2 flex items-center gap-1.5 text-sm font-semibold", d.yeterli ? "text-uygun" : "text-unity-koyu")}>
+        {d.yeterli ? <CheckCircle2 className="h-4 w-4" /> : <XCircle className="h-4 w-4" />}
+        {d.yeterli ? "Depoda yeterli onaylı hammadde var" : d.ayarAcik ? "Depoda yeterli onaylı hammadde yok: iş emri açılamaz" : "Depoda yeterli onaylı hammadde yok (kural kapalı, açılabilir)"}
+      </div>
+      <table className="w-full text-xs">
+        <thead>
+          <tr className="text-left text-[10px] uppercase tracking-wider text-tas-500">
+            <th className="py-1 font-semibold">Hammadde</th>
+            <th className="py-1 text-right font-semibold">Gerekli</th>
+            <th className="py-1 text-right font-semibold">Depoda</th>
+            <th className="py-1 text-right font-semibold">Başka işlere ayrılan</th>
+            <th className="py-1 text-right font-semibold">Kullanılabilir</th>
+          </tr>
+        </thead>
+        <tbody>
+          {d.satirlar.map((x) => (
+            <tr key={x.malzemeId} className={cn(!x.yeterli && "font-semibold text-unity-koyu")}>
+              <td className="py-1">{x.kod}</td>
+              <td className="sayi py-1 text-right">{sayi(x.ihtiyacKg)} kg</td>
+              <td className="sayi py-1 text-right">{sayi(x.depoda)} kg</td>
+              <td className="sayi py-1 text-right">{x.ayrilan ? `${sayi(x.ayrilan)} kg` : "—"}</td>
+              <td className="sayi py-1 text-right">{sayi(x.kullanilabilir)} kg{!x.yeterli ? ` (${sayi(x.eksik)} kg eksik)` : ""}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="mt-1.5 text-[11px] text-tas-500">Onay bekleyen, karantinadaki ve makinedeki hammadde sayılmaz. İş emri açılınca depo hazırlığına düşer.</p>
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------------------------
 // Is emri ayrintisi + uretim islemleri
 // ---------------------------------------------------------------------------------
 type Ayrinti = {
-  isEmri: { no: string; durum: string; hedefMiktar: number; urunKod: string; urunAd: string; urunBirimi: string; makineKod: string; baslangic: string | null; bitis: string | null; denge: any };
+  isEmri: { no: string; durum: string; hedefMiktar: number; urunId: string; urunKod: string; urunAd: string; urunBirimi: string; makineKod: string; baslangic: string | null; bitis: string | null; denge: any };
+  // Bu isin recetesi (acilista kopyalanan ya da sefin girdigi ozel recete)
+  recete: { malzemeId: string; kod: string; ad: string; gramMetre: number; sira: number }[];
+  receteBilgi: { surumNo: number | null; ozel: boolean; gerekce: string | null; fireYuzde: number | null; ihtiyac: { malzemeId: string; kod: string; netKg: number; ihtiyacKg: number }[] };
   makine: { kod: string; ad: string; cinsAd: string; ciktiAdi: string; parcaAdi: string; olcumKurali: string; olcumHerMakara: number; olcumAraligiDk: number | null; olcumUyariDk: number; olcumuYapan: string };
   prosesDurumu: {
     planVar: boolean; kural: string; aralikDk: number | null; herMakara: number; uyariDk: number; sonOlcum: string | null; gecenDk: number | null;
@@ -376,6 +572,96 @@ type Ayrinti = {
   olcumler: { id: number; asama: string; karakteristik: string; deger: number; sonuc: string; denemeNo: number; zaman: string; altSinir: number | null; ustSinir: number | null; olcuBirimi: string | null; kullaniciId: string | null }[];
   karakteristikler: { id: string; asama: string; ad: string; nominal: number | null; altSinir: number | null; ustSinir: number | null; olcuBirimi: string | null }[];
 };
+
+// Is emri ayrintisinda recete: bu isin kendi recetesi. Baslamamis iste sef degistirebilir (onay varsa sifirlanir).
+function IsEmriReceteBolumu({ no, d, degistirebilir, onayli }: { no: string; d: Ayrinti; degistirebilir: boolean; onayli: boolean }) {
+  const [ac, setAc] = useState(false);
+  const rb = d.receteBilgi;
+  const b = d.isEmri.urunBirimi || "m";
+  const satirlar = d.recete.map((r) => ({ malzemeId: r.malzemeId, deger: yaz(r.gramMetre) }));
+  const malzemeler = d.recete.map((r) => ({ id: r.malzemeId, kod: r.kod, ad: r.ad }));
+  return (
+    <Bolum
+      baslik={
+        <>
+          Reçete
+          {rb.ozel ? (
+            <span className="rounded-full bg-dikkat-acik px-2 py-0.5 text-[11px] font-semibold text-dikkat">Bu işe özel</span>
+          ) : rb.surumNo ? (
+            <span className="rounded-full bg-tas-100 px-2 py-0.5 text-[11px] font-semibold text-tas-600">Rev {rb.surumNo}</span>
+          ) : null}
+          <SoruIsareti metin="Bu işin reçetesi: iş emri açılırken ürünün reçetesinden kopyalandı (ya da şef bu işe özel girdi). Ürünün reçetesi sonradan değişse de bu iş bu reçeteyle hesaplanır." />
+        </>
+      }
+      sag={
+        degistirebilir && (
+          <button onClick={() => setAc(true)} className="rounded-md border border-tas-200 px-2.5 py-1 text-xs font-semibold text-tas-600 hover:border-unity hover:text-unity">
+            Değiştir
+          </button>
+        )
+      }
+    >
+      {d.recete.length ? (
+        <div className="space-y-2">
+          <ReceteTablosu satirlar={satirlar} malzemeler={malzemeler} mod="GRAM" toplamGram="" birim={b} miktar={Number(d.isEmri.hedefMiktar)} fire={rb.fireYuzde ? String(rb.fireYuzde) : null} salt />
+          {rb.fireYuzde ? <p className="text-xs text-tas-500">Fire payı %{sayi(rb.fireYuzde, 2)} ihtiyaca eklendi (dengeyi etkilemez).</p> : null}
+          {rb.ozel && rb.gerekce && <p className="text-xs text-dikkat">Neden özel: “{tr(rb.gerekce)}”</p>}
+        </div>
+      ) : (
+        <p className="text-sm text-tas-400">Bu iş emrinde reçete yok (eski kayıt).</p>
+      )}
+      {ac && <IsEmriReceteDegistir no={no} d={d} onayli={onayli} kapat={() => setAc(false)} />}
+    </Bolum>
+  );
+}
+
+function IsEmriReceteDegistir({ no, d, onayli, kapat }: { no: string; d: Ayrinti; onayli: boolean; kapat: () => void }) {
+  const qc = useQueryClient();
+  const t = useTanimlar();
+  const std = standartRecete(t.data, d.isEmri.urunId);
+  const [rc, setRc] = useState<ReceteDeger>(() => ({
+    satirlar: d.recete.map((r) => ({ malzemeId: r.malzemeId, deger: yaz(r.gramMetre) })),
+    fire: d.receteBilgi.fireYuzde ? yaz(d.receteBilgi.fireYuzde) : null,
+    gerekce: d.receteBilgi.gerekce || "",
+  }));
+  const ozel = !!std.satirlar.length && receteFarkli(rc, std);
+  const sorun = !std.satirlar.length ? "Ürünün geçerli reçetesi yok." : receteSorunu(rc, ozel);
+  // Bu iste olan ama artik pasif / listede olmayan hammadde de secenekte kalsin
+  const malzemeler = [...(t.data?.malzemeler || []), ...d.recete.filter((r) => !(t.data?.malzemeler || []).some((m) => m.id === r.malzemeId)).map((r) => ({ id: r.malzemeId, kod: r.kod, ad: r.ad, aktif: false }))];
+  const m = useMutation({
+    mutationFn: () => api<{ onaySifirlandi: boolean }>(`/is-emirleri/${encodeURIComponent(no)}`, { yontem: "PATCH", govde: { recete: receteGovdesi(rc) } }),
+    onSuccess: (c) => {
+      toast.success(`${no} reçetesi değişti.${c.onaySifirlandi ? " Onay sıfırlandı; iş emri yeniden onaya gitti." : ""}`);
+      qc.invalidateQueries();
+      kapat();
+    },
+    onError: (e) => toast.error(hataMesaji(e, "Kaydedilemedi.")),
+  });
+  return (
+    <Dialog open onOpenChange={(o) => !o && !m.isPending && kapat()}>
+      <DialogContent className="max-h-[92vh] max-w-3xl overflow-y-auto p-0">
+        <PencereBasligi
+          ust="Üretim · İş emri"
+          baslik={`${no} reçetesi`}
+          mono
+          aciklama={`Yalnızca bu işin reçetesi değişir; ürünün reçetesi (Tanımlar) değişmez.${onayli ? " İş emri onaylı: kaydedince onay sıfırlanır, yeniden onay gerekir." : ""}`}
+        />
+        <div className="space-y-4 px-6 pb-6">
+          <ReceteSecimi std={std} d={rc} setD={setRc} birim={d.isEmri.urunBirimi || "m"} miktar={Number(d.isEmri.hedefMiktar)} malzemeler={malzemeler} baslik="Bu işin reçetesi" />
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={kapat}>
+              Vazgeç
+            </Button>
+            <Button onClick={() => m.mutate()} disabled={!!sorun || m.isPending} className="bg-unity hover:bg-unity-koyu">
+              {m.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+              Kaydet
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 type Islem = "bagla" | "ilk" | "proses" | "karantina" | "top" | "duraklat" | "bitir" | "fark" | null;
 
@@ -436,7 +722,7 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
     <Dialog open onOpenChange={(o) => !o && kapat()}>
       <DialogContent className="max-h-[94vh] max-w-6xl overflow-y-auto p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
         <PencereBasligi
-          ust="F-02 · Üretim emri"
+          ust="Üretim · İş emri"
           baslik={no}
           mono
           ustuCizili={durum === "IPTAL"}
@@ -444,6 +730,7 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
         >
           {durum && <IsEmriDurumu durum={durum} />}
           {(d?.sayaclar.topSayisi ?? 0) > 0 && <AkisDugmesi barkod={no} />}
+          {durum && durum !== "IPTAL" && <EtiketDugmesi kodlar={[no]} yazi="İş emri etiketi" baslik={`${no} iş emri etiketi`} />}
           {durum === "PLANLANDI" && uretici && (
             <Button onClick={() => basla.mutate()} disabled={basla.isPending || onayBekliyor} className="gap-1.5 bg-uygun hover:bg-uygun/90" title={onayBekliyor ? "Önce iş emri onaylanmalı" : undefined}>
               {basla.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />} Üretime başla
@@ -515,7 +802,7 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
               )}
               {durum === "DURAKLATILDI" && (
                 <div className="rounded-lg border border-dikkat/30 bg-dikkat-acik px-4 py-3 text-sm text-dikkat">
-                  İş duraklatıldı. Devam etmek için sağ üstteki <b>Devam et</b>. Arıza ya da bakım olduysa KYS Kayıtları → Bakım / arıza'ya kaydedin.
+                  İş duraklatıldı. Devam etmek için sağ üstteki <b>Devam et</b>. Arıza ya da bakım olduysa Kalite → KYS → Bakım / arıza'ya kaydedin.
                 </div>
               )}
               {islem && (
@@ -645,6 +932,7 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
             </div>
 
             <div className="space-y-5">
+              <IsEmriReceteBolumu no={no} d={d} degistirebilir={durum === "PLANLANDI" && sef} onayli={onay?.durum === "ONAYLANDI"} />
               <Bolum baslik="İş emri onayı">
                 {onay ? (
                   <div className="space-y-2 text-sm">
@@ -927,7 +1215,7 @@ function IslemPaneli({ islem, no, d, bitti }: { islem: Exclude<Islem, null>; no:
       {islem === "duraklat" && (
         <>
           <div className="font-display text-lg font-bold text-murekkep">Duraklat</div>
-          <p className="text-sm text-tas-500">İş durur; Devam et ile kaldığı yerden sürer (ilk parça yeniden istenmez; bekleyen {adK} ölçümü varsa yine istenir). Arıza ya da bakım olduysa KYS Kayıtları → Bakım / arıza'ya kaydedin.</p>
+          <p className="text-sm text-tas-500">İş durur; Devam et ile kaldığı yerden sürer (ilk parça yeniden istenmez; bekleyen {adK} ölçümü varsa yine istenir). Arıza ya da bakım olduysa Kalite → KYS → Bakım / arıza'ya kaydedin.</p>
           <Alan etiket="Açıklama (isteğe bağlı)">
             <input className={girdi} autoFocus value={v.gerekce || ""} onChange={(e) => setV({ ...v, gerekce: e.target.value })} placeholder="Mola, malzeme bekleniyor, arıza…" />
           </Alan>

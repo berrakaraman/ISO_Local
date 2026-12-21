@@ -201,7 +201,7 @@ export function UretimLotuOzeti({ u, onBarkod }: { u: any; onBarkod?: (b: string
             <div className="mt-4 space-y-1 rounded-lg bg-tas-50 px-4 py-3 text-sm text-tas-600 ring-1 ring-tas-100">
               {(ied.kalemler || []).map((k: any) => (
                 <div key={k.malzeme}>
-                  {k.malzeme}: {sayi(k.tuketilenKg, 3)} kg kullanıldı ÷ reçetede {k.gramMetre} g/m = <b className="text-murekkep">{sayi(k.beklenenMetraj)} {b} çıkmalıydı</b>
+                  {k.malzeme}: {sayi(k.tuketilenKg, 3)} kg kullanıldı ÷ işin reçetesinde {k.gramMetre} g/m = <b className="text-murekkep">{sayi(k.beklenenMetraj)} {b} çıkmalıydı</b>
                 </div>
               ))}
               <div>

@@ -272,7 +272,7 @@ async function hammaddeBakiye(c, F, lotNo) {
             (SELECT count(*) FROM birim_bagi x JOIN birim y ON y.id = x.kaynak_id
               WHERE x.hedef_id = t.id AND x.tip = 'TUKETILDI' AND y.lot_id = $1) AS bu_lot_ambalaj
        FROM birim t
-       LEFT JOIN recete r ON r.urun_id = t.urun_id AND r.malzeme_id = $2
+       LEFT JOIN is_emri_recete r ON r.is_emri_id = t.is_emri_id AND r.malzeme_id = $2 AND r.aktif
       WHERE t.tip = 'FG_LOT' AND t.id IN (
         SELECT x.hedef_id FROM birim_bagi x JOIN birim y ON y.id = x.kaynak_id WHERE y.lot_id = $1 AND x.tip = 'TUKETILDI')`,
     [lot.id, lot.malzeme_id],

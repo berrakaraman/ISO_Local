@@ -1,6 +1,6 @@
 // Makine karti ve makine cinsi kurallari (12 Kasim 2026).
-// Her sey makineden gelir: hangi urunu uretir, proses olcumu ne zaman ve kim tarafindan yapilir,
-// makineden cikana ve kesilen parcaya ne denir. Is emrinde bu bilgiler bir daha sorulmaz.
+// Makineden gelenler: proses olcumu ne zaman ve kim tarafindan yapilir (cinsten), makineden cikana ve kesilen
+// parcaya ne denir. Urun makineden GELMEZ: her urun her makinede uretilebilir, is emrinde secilir (17 Aralik 2026).
 const { bir } = require("../config/db");
 const { hatalar } = require("../lib/hata");
 const { ROLLER } = require("../lib/sabitler");
@@ -12,7 +12,7 @@ const CALISAN_DURUMLAR = ["ILK_PARCA_BEKLIYOR", "URETIMDE", "OLCUM_BEKLIYOR", "D
 async function makineKurali(c, makineId) {
   const k = await bir(
     c,
-    `SELECT m.id, m.kod, m.ad, m.urun_id, m.cikti_adi, m.parca_adi, m.aktif,
+    `SELECT m.id, m.kod, m.ad, m.cikti_adi, m.parca_adi, m.aktif,
             mc.kod AS cins_kod, mc.ad AS cins_ad, mc.olcum_kurali, mc.olcum_her_makara, mc.olcum_araligi_dk,
             mc.olcum_uyari_dk, mc.olcumu_yapan
        FROM makine m JOIN makine_cinsi mc ON mc.id = m.cinsi_id
@@ -33,12 +33,12 @@ function olcumYetkili(kullanici, olcumuYapan) {
   return olcumuYapan === "IKISI" && (r.includes(ROLLER.OPERATOR) || r.includes(ROLLER.SEF));
 }
 
-// Urun karti uretime hazir mi? Recete (gram/metre) ve kontrol plani olmadan miktar dengesi ve kalite
+// Urun karti uretime hazir mi? Gecerli recete surumu (en az bir hammadde) ve kontrol plani olmadan miktar dengesi ve kalite
 // gecitleri calismaz. Makine cinsi proses olcumu istiyorsa urunun proses kontrol plani da olmali.
 async function urunHazirMi(c, urunId, olcumKurali = "YOK") {
   const r = await bir(
     c,
-    `SELECT (SELECT count(*) FROM recete WHERE urun_id = $1) AS recete,
+    `SELECT (SELECT count(*) FROM recete_surum s JOIN recete_kalem k ON k.surum_id = s.id WHERE s.urun_id = $1 AND s.gecerli) AS recete,
             (SELECT count(*) FROM karakteristik WHERE urun_id = $1 AND asama = 'ILK_PARCA' AND aktif) AS ilk_parca,
             (SELECT count(*) FROM karakteristik WHERE urun_id = $1 AND asama = 'METRAJ' AND aktif) AS metraj,
             (SELECT count(*) FROM karakteristik WHERE urun_id = $1 AND asama = 'PROSES' AND aktif) AS proses`,
@@ -52,20 +52,4 @@ async function urunHazirMi(c, urunId, olcumKurali = "YOK") {
   return eksik;
 }
 
-// Makineye urun atanabilir mi? Urun bu firmanin, aktif ve uretime hazir olmali.
-async function urunAtamaKontrol(c, F, urunId, olcumKurali) {
-  const urun = await bir(c, "SELECT id, kod, aktif FROM urun WHERE id = $1 AND firma_id = $2", [urunId, F]);
-  if (!urun) throw hatalar.gecersiz("Urun bulunamadi");
-  if (!urun.aktif) throw hatalar.gecersiz(`${urun.kod} pasif; makineye atanamaz`);
-  const eksik = await urunHazirMi(c, urun.id, olcumKurali);
-  if (eksik.length) throw hatalar.engel(`${urun.kod} urun kartinda eksik var: ${eksik.join(", ")}. Tanimlar'dan tamamlayin.`, "URUN_KARTI_EKSIK");
-  return urun;
-}
-
-// Makinede calisan is varken urunu degistirilemez
-async function calisanIsKontrol(c, makineId, makineKod) {
-  const is = await bir(c, "SELECT no FROM is_emri WHERE makine_id = $1 AND durum = ANY($2) LIMIT 1", [makineId, CALISAN_DURUMLAR]);
-  if (is) throw hatalar.engel(`${makineKod || "Makine"} uzerinde ${is.no} calisiyor. Is bitmeden ya da duraklatilmis is kapanmadan urun degistirilemez.`, "MAKINE_CALISIYOR");
-}
-
-module.exports = { CALISAN_DURUMLAR, makineKurali, makaraKurali, sureKurali, olcumYetkili, urunHazirMi, urunAtamaKontrol, calisanIsKontrol };
+module.exports = { CALISAN_DURUMLAR, makineKurali, makaraKurali, sureKurali, olcumYetkili, urunHazirMi };

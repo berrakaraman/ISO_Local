@@ -83,7 +83,9 @@ async function main() {
   const [p1, p2, p3] = await kabul(pet, 3, true);
   const [bekleyen] = await kabul(pet, 1, false);
   const [pa] = await kabul(pa6, 1, true);
-  const isEmri = async (kod) => (await web(sef, "POST", "/is-emirleri", { makineId: mk(kod).id, hedefMiktar: 500, atananId: kaliteKisi.id }));
+  // Urun is emrinde secilir (17 Aralik 2026): orgu makinelerinde kablo toplama corabi
+  const kts = t.urunler.find((x) => x.kod === "KTS-PET-010");
+  const isEmri = async (kod) => (await web(sef, "POST", "/is-emirleri", { makineId: mk(kod).id, urunId: kts.id, hedefMiktar: 500, atananId: kaliteKisi.id }));
   const onayla = (ie) => web(kalite, "POST", `/onaylar/${ie.onay.id}/karar`, { durum: "ONAYLANDI" });
   const ie1 = await isEmri("OR03");
   const IE = ie1.isEmri.no;
@@ -283,7 +285,8 @@ async function main() {
   await term("/oturum", { yontem: "POST", govde: { kart: "1215" } });
 
   console.log("\n13) Ilk parca (web), makara bitti");
-  const urunId = mk("OR03").urunId;
+  // Urun makineden gelmez (17 Aralik 2026): is emrinin urunu
+  const urunId = (await web(kalite, "GET", `/is-emirleri/${IE}`)).isEmri.urunId;
   const karIlk = t.karakteristikler.filter((x) => x.urunId === urunId && x.asama === "ILK_PARCA");
   await web(kalite, "POST", `/is-emirleri/${IE}/ilk-parca`, { olcumler: karIlk.map((k) => ({ karakteristikId: k.id, deger: k.nominal })) });
   islemSonuc("Kapatilmamis karantina varken isi bitir", await islemYap(IE, { islem: "bitir", artan_kg: 0 }), "HATA", "MAKARA KAPATILMADI");

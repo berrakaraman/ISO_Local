@@ -1,0 +1,2377 @@
+diff --git a/backend/src/services/karantina.js b/backend/src/services/karantina.js
+index 49255c7f..2da061f1 100644
+--- a/backend/src/services/karantina.js
++++ b/backend/src/services/karantina.js
+@@ -183,7 +183,7 @@ async function geriAlmaKontrol(c, b) {
+       if (fg.durum === D.SIPARISE_AYRILDI || fg.sevkiyat_no) return sonuc(false, { ...bilgi, neden: `${fg.barkod} sevkiyata okutulmus (${fg.sevkiyat_no || "-"}). Once sevkiyattan cikarin.` });
+       if (fg.cocuk > 0 || fg.durum === D.BOLUNDU) return sonuc(false, { ...bilgi, neden: `${fg.barkod} yeniden kesilmis / bolunmus. Karar geri alinamaz.` });
+       if (fg.bloke) return sonuc(false, { ...bilgi, neden: `${fg.barkod} bloke. Once kalite blokeyi kaldirmali.` });
+-      if ([D.KARANTINA, D.RET, D.HURDA].includes(fg.durum)) return sonuc(false, { ...bilgi, neden: `${fg.barkod} son kontrolde karantinaya alinmis ya da reddedilmis. Karari F-04 altindaki mamul parcalar bolumunden verilir.` });
++      if ([D.KARANTINA, D.RET, D.HURDA].includes(fg.durum)) return sonuc(false, { ...bilgi, neden: `${fg.barkod} son kontrolde karantinaya alinmis ya da reddedilmis. Karari Kalite > Karantina sayfasinin altindaki mamul parcalar bolumunden verilir.` });
+       if (![D.SERBEST, D.DEPODA].includes(fg.durum)) return sonuc(false, { ...bilgi, neden: `${fg.barkod} su an geri alinamaz (durum: ${fg.durum}).` });
+       if (!esit(fg.miktar, fg.ilk_miktar)) return sonuc(false, { ...bilgi, neden: `${fg.barkod} parcasindan kullanim olmus. Karar geri alinamaz.` });
+       return sonuc(true, {
+diff --git a/frontend/src/components/depo/Gorunum.tsx b/frontend/src/components/depo/Gorunum.tsx
+index 66f1bd4f..5428a484 100644
+--- a/frontend/src/components/depo/Gorunum.tsx
++++ b/frontend/src/components/depo/Gorunum.tsx
+@@ -13,6 +13,7 @@ import { api } from "@/lib/api";
+ import { rolVar, useOturum } from "@/lib/oturum";
+ import { BIRIM_TIPI, durumAdi, sayi, tarihSaat, tr } from "@/lib/sozluk";
+ import { cn } from "@/lib/utils";
++import { SoruIsareti } from "@/components/iso/Ipucu";
+ import { ALANLAR, DEPO_RENK, ORNEK_PLAN, RAFLAR, alanBul } from "@/components/depo3d/depoYerlesim";
+ 
+ // 3D sahne (three.js) ayri parca olarak yalnizca bu sayfada yuklenir
+@@ -92,13 +93,10 @@ export function DepoGorunumu({ belgeAc }: { belgeAc?: (lotNo: string) => void })
+     <div>
+       <div className="space-y-6">
+         {ORNEK_PLAN && (
+-          <div className="flex items-start gap-3 rounded-lg border border-dikkat/30 bg-dikkat-acik px-4 py-3 text-sm text-dikkat">
+-            <Info className="mt-0.5 h-4 w-4 shrink-0" />
+-            <div>
+-              <b>Örnek depo yerleşimi.</b> Gerçek depo planı gelince raflar ve alanlar gerçek yerlerine taşınacak; kayıtlar ve kurallar değişmez.
+-              Planda olup sistemde tanımlı olmayan raflar gri görünür (Tanımlar → Depo yerleri).
+-            </div>
+-          </div>
++          <p className="flex items-center gap-1.5 text-xs text-dikkat">
++            <Info className="h-3.5 w-3.5" /> Örnek depo yerleşimi
++            <SoruIsareti metin="Gerçek depo planı gelince raflar ve alanlar gerçek yerlerine taşınacak; kayıtlar ve kurallar değişmez. Planda olup sistemde tanımlı olmayan raflar gri görünür (Ayarlar → Tanımlar → Depo yerleri)." />
++          </p>
+         )}
+ 
+         {!d ? (
+@@ -154,18 +152,20 @@ export function DepoGorunumu({ belgeAc }: { belgeAc?: (lotNo: string) => void })
+ 
+             {(tasinmalilar.length > 0 || yersizler.length > 0 || plansiz.length > 0) && (
+               <div className="space-y-2">
+-                {tasinmalilar.length > 0 && (
+-                  <Uyari>
+-                    <b>Karantina alanına taşınmalı:</b> {tasinmalilar.map((p) => `${p.barkod} (${(p.yer || "").replace(/^DEPO:?/, "") || "depo"})`).join(", ")}. Bunlar
+-                    kullanılamaz kararı aldı ama kayıtta hâlâ depoda duruyor.{" "}
+-                    <Link to={"/depo" as any} search={{ sekme: "hareketler", islem: "yerlestir" } as any} className="font-semibold underline">Hareketler → Rafa yerleştir</Link> ile karantina alanını okutun.
+-                  </Uyari>
+-                )}
+-                {yersizler.length > 0 && (
++                {(tasinmalilar.length > 0 || yersizler.length > 0) && (
+                   <Uyari sari>
+-                    <b>Yeri belirsiz {yersizler.length} parça:</b> {yersizler.slice(0, 8).map((p) => p.barkod).join(", ")}
+-                    {yersizler.length > 8 ? ` ve ${yersizler.length - 8} parça daha` : ""}. Raf seçilmeden kabul edilmiş ya da iade edilmiş.{" "}
+-                    <Link to={"/depo" as any} search={{ sekme: "hareketler", islem: "yerlestir" } as any} className="font-semibold underline">Hareketler → Rafa yerleştir</Link>.
++                    <b>{tasinmalilar.length + yersizler.length} parça yerine konmayı bekliyor</b>
++                    <SoruIsareti
++                      metin={
++                        <>
++                          {tasinmalilar.length > 0 && <>Karantina alanına taşınacak ({tasinmalilar.length}): kullanılamaz kararı aldı ama kayıtta hâlâ rafta. </>}
++                          {yersizler.length > 0 && <>Yeri belirsiz ({yersizler.length}): raf seçilmeden kabul edilmiş ya da iade edilmiş.</>}
++                        </>
++                      }
++                    />
++                    {" · "}
++                    <Link to={"/depo" as any} search={{ sekme: "hareketler", islem: "yerlestir" } as any} className="font-semibold underline">Hareketler → Rafa yerleştir</Link>
++                    {" "}(listesi Bugün sayfasında)
+                   </Uyari>
+                 )}
+                 {plansiz.length > 0 && (
+diff --git a/frontend/src/components/iso/AlanSayfasi.tsx b/frontend/src/components/iso/AlanSayfasi.tsx
+new file mode 100644
+index 00000000..cdaf1a3a
+--- /dev/null
++++ b/frontend/src/components/iso/AlanSayfasi.tsx
+@@ -0,0 +1,71 @@
++// Alan sayfasi (Paket 2): menudeki her is alani tek sayfadir, icinde sekmeler (Depo, Uretim, Kalite, Raporlar, Ayarlar).
++// Secili sekme adrese yazilir (/uretim?sekme=is-emirleri): baglanti paylasilabilir, geri tusu calisir.
++// Sekmenin icindeki eski sayfa kendi buyuk basligini cizmez (SekmeIcinde); yalnizca basligin yanindaki
++// araclari (tarih secimi gibi) ince bir satirda gosterir. Ikinci seviye sekmeler hap (pill) gorunumune gecer.
++import type { ReactNode } from "react";
++import { useNavigate, useSearch } from "@tanstack/react-router";
++import { PageHeader } from "@/components/iso/PageHeader";
++import { alanSekmeleri } from "@/lib/menu";
++import { useOturum } from "@/lib/oturum";
++import { cn } from "@/lib/utils";
++import { SekmeBaglami } from "./sekmeBaglami";
++
++export type AlanIcerigi = {
++  k: string;
++  icerik: () => ReactNode;
++  sayi?: number; // sekme adinin yaninda bekleyen is sayisi
++  dolgu?: boolean; // icerik kendi kenar boslugunu vermiyorsa (yeni bilesenler) true
++};
++
++export function AlanSayfasi({
++  yol,
++  baslik,
++  aciklama,
++  icerikler,
++}: {
++  yol: string;
++  baslik: string;
++  aciklama: string;
++  icerikler: AlanIcerigi[];
++}) {
++  const o = useOturum();
++  const nav = useNavigate();
++  const s = useSearch({ strict: false }) as { sekme?: string };
++  const sekmeler = alanSekmeleri(o?.kullanici.roller || [], yol)
++    .map((x) => ({ ...x, ...icerikler.find((i) => i.k === x.k)! }))
++    .filter((x) => x.icerik);
++  const aktif = sekmeler.find((x) => x.k === s.sekme) ?? sekmeler[0];
++
++  return (
++    <div>
++      <PageHeader eyebrow={baslik} title={baslik} description={aciklama} />
++      {sekmeler.length > 1 && (
++        <div className="px-8 pt-5">
++          <div className="flex flex-wrap gap-1 border-b border-tas-200">
++            {sekmeler.map((x) => (
++              <button
++                key={x.k}
++                type="button"
++                onClick={() => nav({ to: yol as any, search: { sekme: x.k } as any })}
++                className={cn(
++                  "-mb-px flex items-center gap-1.5 border-b-2 px-4 py-2.5 text-sm font-semibold transition",
++                  aktif?.k === x.k ? "border-unity text-murekkep" : "border-transparent text-tas-500 hover:text-murekkep",
++                )}
++              >
++                {x.ad}
++                {!!x.sayi && <span className="rounded-full bg-unity px-1.5 text-[10px] font-bold text-white">{x.sayi}</span>}
++              </button>
++            ))}
++          </div>
++        </div>
++      )}
++      {aktif && (
++        <SekmeBaglami.Provider value={true}>
++          <div key={aktif.k} className={cn("animate-belir", aktif.dolgu && "p-8 pt-6")}>
++            {aktif.icerik()}
++          </div>
++        </SekmeBaglami.Provider>
++      )}
++    </div>
++  );
++}
+diff --git a/frontend/src/components/iso/Islem.tsx b/frontend/src/components/iso/Islem.tsx
+index b5ebf03b..b9c7a234 100644
+--- a/frontend/src/components/iso/Islem.tsx
++++ b/frontend/src/components/iso/Islem.tsx
+@@ -6,6 +6,7 @@ import { toast } from "sonner";
+ import { Button } from "@/components/ui/button";
+ import { hataMesaji } from "@/lib/api";
+ import { cn } from "@/lib/utils";
++import { useSekmeIcinde } from "./sekmeBaglami";
+ 
+ // Bir islemi calistirir; basarida bildirim gosterir ve tum listeleri yeniler.
+ export function useIslem<T = any>(fn: () => Promise<T>, { basari, sonra }: { basari?: string | ((c: T) => string); sonra?: (c: T) => void } = {}) {
+@@ -84,6 +85,30 @@ export function Tablo<T>({ satirlar, sutunlar, anahtar, bos = "Kayıt yok.", yuk
+ // Basit sekmeler (URL'ye yazilmaz)
+ export function Sekmeler<K extends string>({ sekmeler, children }: { sekmeler: { k: K; ad: string; sayi?: number }[]; children: (k: K) => ReactNode }) {
+   const [aktif, setAktif] = useState<K>(sekmeler[0].k);
++  // Alan sayfasinin sekmesi icindeyse ikinci seviye: hap (pill) gorunumu
++  const ikinci = useSekmeIcinde();
++  if (ikinci)
++    return (
++      <div>
++        <div className="mb-5 flex flex-wrap gap-1.5">
++          {sekmeler.map((s) => (
++            <button
++              key={s.k}
++              type="button"
++              onClick={() => setAktif(s.k)}
++              className={cn(
++                "flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm font-semibold transition",
++                aktif === s.k ? "border-murekkep bg-murekkep text-white" : "border-tas-200 bg-white text-tas-600 hover:border-tas-300 hover:text-murekkep",
++              )}
++            >
++              {s.ad}
++              {!!s.sayi && <span className="rounded-full bg-unity px-1.5 text-[10px] font-bold text-white">{s.sayi}</span>}
++            </button>
++          ))}
++        </div>
++        {children(aktif)}
++      </div>
++    );
+   return (
+     <div>
+       <div className="mb-5 flex flex-wrap gap-1 border-b border-tas-200">
+diff --git a/frontend/src/components/iso/PageHeader.tsx b/frontend/src/components/iso/PageHeader.tsx
+index 79485aed..46d2349b 100644
+--- a/frontend/src/components/iso/PageHeader.tsx
++++ b/frontend/src/components/iso/PageHeader.tsx
+@@ -1,6 +1,7 @@
+-// Form sayfalarinin ust basligi (Unity tasarimi): kirmizi form kodu, italik buyuk baslik, egik seritler.
++// Sayfalarin ust basligi (Unity tasarimi): kirmizi ust yazi, italik buyuk baslik, egik seritler.
+ import type { ReactNode } from "react";
+ import { Seritler } from "@/components/marka/Marka";
++import { useSekmeIcinde } from "./sekmeBaglami";
+ 
+ export function PageHeader({
+   eyebrow,
+@@ -13,6 +14,9 @@ export function PageHeader({
+   description?: string;
+   children?: ReactNode;
+ }) {
++  // Alan sayfasinin sekmesi icinde: baslik alan sayfasinda; burada yalnizca araclar (tarih secimi gibi) kalir
++  const sekmeIcinde = useSekmeIcinde();
++  if (sekmeIcinde) return children ? <div className="flex flex-wrap items-end justify-end gap-4 px-8 pt-6">{children}</div> : null;
+   return (
+     <header className="relative overflow-hidden border-b border-tas-200 bg-white px-8 pb-6 pt-8">
+       <Seritler className="absolute -right-6 top-7 w-48" kalinliklar={[9, 4]} bosluk={4} />
+diff --git a/frontend/src/components/iso/sekmeBaglami.ts b/frontend/src/components/iso/sekmeBaglami.ts
+new file mode 100644
+index 00000000..217b53b1
+--- /dev/null
++++ b/frontend/src/components/iso/sekmeBaglami.ts
+@@ -0,0 +1,5 @@
++// Alan sayfasinin sekmesi icinde cizilen eski sayfa: kendi buyuk basligini cizmez (bkz. AlanSayfasi.tsx)
++import { createContext, useContext } from "react";
++
++export const SekmeBaglami = createContext(false);
++export const useSekmeIcinde = () => useContext(SekmeBaglami);
+diff --git a/frontend/src/lib/menu.ts b/frontend/src/lib/menu.ts
+index 6d7ef12f..a36f3642 100644
+--- a/frontend/src/lib/menu.ts
++++ b/frontend/src/lib/menu.ts
+@@ -1,11 +1,16 @@
+ // Rol bazli menu: herkes yalnizca kendi isini gorur. Yonetim ve denetci her sayfayi gorur (denetci salt okunur),
+ // ADMIN her seyi gorur. Sayfadaki dugmeler ayrica rol kontrolludur; backend de her istegi rolle denetler.
++//
++// Paket 2 (sadelestirme, 18 Aralik 2026): menu is alanina gore 8 maddedir; her alan tek sayfa, icinde sekmeler.
++// Sekmeler eski sayfalardir (icerikleri degismedi). Eski adresler yeni sekmeye yonlenir (ESKI_ADRES).
++// Bir sekmeyi kim gorur: eski sayfanin rolleri (SAYFA_ROLLERI). Alan sayfasini, sekmelerinden birini goren gorur.
+ import type { Rol } from "./oturum";
+ 
+ const HEPSI: Rol[] = ["ADMIN", "YONETIM", "KALITE", "SEF", "DEPO", "OPERATOR", "DENETCI"];
+ const yonetici: Rol[] = ["YONETIM", "DENETCI"];
++const yalnizAdmin: Rol[] = ["ADMIN"];
+ 
+-// yol -> bu sayfayi menude gorecek roller
++// yol -> bu sayfayi (sekmeyi) gorecek roller
+ export const SAYFA_ROLLERI: Record<string, Rol[]> = {
+   "/panel": HEPSI,
+   "/izle": HEPSI,
+@@ -24,9 +29,67 @@ export const SAYFA_ROLLERI: Record<string, Rol[]> = {
+   "/kys": [...yonetici, "KALITE", "SEF"],
+   "/surec": HEPSI,
+   "/tablo/tanimlar": [...yonetici, "KALITE", "SEF"],
++  // Ayarlar sekmeleri: kullanicilar ve firma ayarlari yalnizca yoneticide (eskiden Tanimlar'in icindeydi)
++  "/ayarlar/kullanicilar": yalnizAdmin,
++  "/ayarlar/firma": yalnizAdmin,
+ };
+ 
+-export function sayfaGorur(roller: Rol[], yol: string) {
++// Alan sayfalari ve sekmeleri. "rolYolu": sekmeyi kimin gorecegi (SAYFA_ROLLERI anahtari).
++export type AlanSekmesi = { k: string; ad: string; rolYolu: string };
++export const ALANLAR: Record<string, AlanSekmesi[]> = {
++  "/depo": [
++    { k: "gorunum", ad: "Görünüm", rolYolu: "/depo" },
++    { k: "mal-kabul", ad: "Mal kabul", rolYolu: "/tablo/hammadde" },
++    { k: "hareketler", ad: "Hareketler", rolYolu: "/depo" },
++    { k: "belgeler", ad: "Belgeler", rolYolu: "/tablo/hammadde" },
++  ],
++  "/uretim": [
++    { k: "makineler", ad: "Makineler", rolYolu: "/makineler" },
++    { k: "is-emirleri", ad: "İş emirleri", rolYolu: "/tablo/uretim-emri" },
++    { k: "toplar", ad: "Toplar ve kesim", rolYolu: "/tablo/uretim-lot" },
++  ],
++  "/kalite": [
++    { k: "karantina", ad: "Karantina", rolYolu: "/tablo/karantina-red" },
++    { k: "son-kontrol", ad: "Son kontrol", rolYolu: "/tablo/kalite-kontrol" },
++    { k: "geri-cagirma", ad: "Geri çağırma", rolYolu: "/geri-cagirma" },
++    { k: "kys", ad: "KYS", rolYolu: "/kys" },
++  ],
++  "/raporlar": [
++    { k: "performans", ad: "Performans", rolYolu: "/kpi" },
++    { k: "uretim-ozeti", ad: "Üretim özeti", rolYolu: "/tablo/yonetim-paneli" },
++  ],
++  "/ayarlar": [
++    { k: "tanimlar", ad: "Tanımlar", rolYolu: "/tablo/tanimlar" },
++    { k: "kullanicilar", ad: "Kullanıcılar", rolYolu: "/ayarlar/kullanicilar" },
++    { k: "firma", ad: "Firma", rolYolu: "/ayarlar/firma" },
++    { k: "yardim", ad: "Yardım", rolYolu: "/surec" },
++  ],
++};
++
++// Eski adres -> yeni alan ve sekme (eski baglantilar, yer imleri ve sistem icindeki linkler calismaya devam eder)
++export const ESKI_ADRES: Record<string, { to: string; sekme: string }> = {
++  "/makineler": { to: "/uretim", sekme: "makineler" },
++  "/tablo/uretim-emri": { to: "/uretim", sekme: "is-emirleri" },
++  "/tablo/uretim-lot": { to: "/uretim", sekme: "toplar" },
++  "/tablo/karantina-red": { to: "/kalite", sekme: "karantina" },
++  "/tablo/kalite-kontrol": { to: "/kalite", sekme: "son-kontrol" },
++  "/geri-cagirma": { to: "/kalite", sekme: "geri-cagirma" },
++  "/kys": { to: "/kalite", sekme: "kys" },
++  "/kpi": { to: "/raporlar", sekme: "performans" },
++  "/tablo/yonetim-paneli": { to: "/raporlar", sekme: "uretim-ozeti" },
++  "/tablo/tanimlar": { to: "/ayarlar", sekme: "tanimlar" },
++  "/surec": { to: "/ayarlar", sekme: "yardim" },
++  "/tablo/hammadde": { to: "/depo", sekme: "mal-kabul" },
++  "/depo-gorunumu": { to: "/depo", sekme: "gorunum" },
++};
++
++// Eski adrese yonlendirme (route beforeLoad icinde): arama parametreleri (ac=...) korunur
++export function eskiAdres(yol: string, search: unknown) {
++  const h = ESKI_ADRES[yol];
++  return { to: h.to as any, search: { ...((search as object) || {}), sekme: h.sekme } as any, replace: true };
++}
++
++function rolYolGorur(roller: Rol[], yol: string) {
+   if (roller.includes("ADMIN")) return true;
+   // en uzun eslesen yol (ornek: /izle/FG-... -> /izle)
+   const anahtar = Object.keys(SAYFA_ROLLERI)
+@@ -35,3 +98,21 @@ export function sayfaGorur(roller: Rol[], yol: string) {
+   if (!anahtar) return true;
+   return SAYFA_ROLLERI[anahtar].some((r) => roller.includes(r));
+ }
++
++// Kullanicinin gorebildigi sekmeler
++export function alanSekmeleri(roller: Rol[], alan: string) {
++  return (ALANLAR[alan] || []).filter((s) => rolYolGorur(roller, s.rolYolu));
++}
++
++export function sayfaGorur(roller: Rol[], yol: string) {
++  if (roller.includes("ADMIN")) return true;
++  const alan = Object.keys(ALANLAR).find((a) => yol === a || yol.startsWith(`${a}/`));
++  if (alan) return alanSekmeleri(roller, alan).length > 0;
++  return rolYolGorur(roller, yol);
++}
++
++// Link icin yeni adres: eski sayfa yolu + acilacak kayit -> { to, search }
++export function yeniAdres(eskiYol: string, ek: Record<string, string> = {}) {
++  const h = ESKI_ADRES[eskiYol];
++  return h ? { to: h.to as any, search: { sekme: h.sekme, ...ek } as any } : { to: eskiYol as any, search: ek as any };
++}
+diff --git a/frontend/src/lib/onay.ts b/frontend/src/lib/onay.ts
+index ee018ee1..4bdaac4a 100644
+--- a/frontend/src/lib/onay.ts
++++ b/frontend/src/lib/onay.ts
+@@ -41,15 +41,15 @@ export const ONAY_ADI: Record<OnayDurum, string> = {
+   REDDEDILDI: "Reddedildi",
+ };
+ 
+-// Kayit turu -> form (menudeki kod ve sayfa)
++// Kayit turu -> ekran adi ve sayfasi (Paket 2: form kodlari ekranda gosterilmez; eski adresler yeni sekmeye yonlenir)
+ export const ONAY_FORMU: Record<OnayTuru, { kod: string; ad: string; slug: string }> = {
+-  HAMMADDE: { kod: "F-01", ad: "Hammadde Giriş", slug: "hammadde" },
+-  IS_EMRI: { kod: "F-02", ad: "Üretim Emri", slug: "uretim-emri" },
+-  URETIM_LOT: { kod: "F-03", ad: "Üretim Lot", slug: "uretim-lot" },
+-  KARANTINA: { kod: "F-04", ad: "Karantina / Red", slug: "karantina-red" },
+-  KALITE: { kod: "F-05", ad: "Kalite Kontrol", slug: "kalite-kontrol" },
++  HAMMADDE: { kod: "F-01", ad: "Mal kabul", slug: "hammadde" },
++  IS_EMRI: { kod: "F-02", ad: "İş emri", slug: "uretim-emri" },
++  URETIM_LOT: { kod: "F-03", ad: "Top", slug: "uretim-lot" },
++  KARANTINA: { kod: "F-04", ad: "Karantina", slug: "karantina-red" },
++  KALITE: { kod: "F-05", ad: "Son kontrol", slug: "kalite-kontrol" },
+   SEVKIYAT: { kod: "F-06", ad: "Sevkiyat", slug: "sevkiyat" },
+-  URETIM_OZETI: { kod: "YP", ad: "Üretim Özeti", slug: "yonetim-paneli" },
++  URETIM_OZETI: { kod: "YP", ad: "Üretim özeti", slug: "yonetim-paneli" },
+ };
+ 
+ // Hammaddede onay karari giris kontrolunu de uygular; dugmelerde bunu da yaziyoruz
+diff --git a/frontend/src/routeTree.gen.ts b/frontend/src/routeTree.gen.ts
+index a8fc90a8..b358df4e 100644
+--- a/frontend/src/routeTree.gen.ts
++++ b/frontend/src/routeTree.gen.ts
+@@ -20,6 +20,10 @@ import { Route as pDepoGorunumu } from "./routes/_panel.depo-gorunumu";
+ import { Route as pGeriCagirma } from "./routes/_panel.geri-cagirma";
+ import { Route as pKys } from "./routes/_panel.kys";
+ import { Route as pSurec } from "./routes/_panel.surec";
++import { Route as pUretim } from "./routes/_panel.uretim";
++import { Route as pKalitealan } from "./routes/_panel.kalite";
++import { Route as pRaporlar } from "./routes/_panel.raporlar";
++import { Route as pAyarlar } from "./routes/_panel.ayarlar";
+ 
+ const IndexRoute = indexRoute.update({
+   id: "/",
+@@ -84,6 +88,11 @@ const children = [
+   pGeriCagirma.update({ path: "/geri-cagirma", getParentRoute: () => PanelRoute } as any),
+   pKys.update({ path: "/kys", getParentRoute: () => PanelRoute } as any),
+   pSurec.update({ path: "/surec", getParentRoute: () => PanelRoute } as any),
++  // Paket 2: is alanina gore tek sayfa + sekmeler
++  pUretim.update({ path: "/uretim", getParentRoute: () => PanelRoute } as any),
++  pKalitealan.update({ path: "/kalite", getParentRoute: () => PanelRoute } as any),
++  pRaporlar.update({ path: "/raporlar", getParentRoute: () => PanelRoute } as any),
++  pAyarlar.update({ path: "/ayarlar", getParentRoute: () => PanelRoute } as any),
+ ];
+ 
+ const PanelRouteWithChildren = PanelRoute._addFileChildren(children);
+diff --git a/frontend/src/routes/_panel.ayarlar.tsx b/frontend/src/routes/_panel.ayarlar.tsx
+new file mode 100644
+index 00000000..0074e134
+--- /dev/null
++++ b/frontend/src/routes/_panel.ayarlar.tsx
+@@ -0,0 +1,24 @@
++// Ayarlar (Paket 2): tanimlar, kullanicilar, firma ayarlari ve yardim (surec akislari).
++// Kullanicilar ve firma ayarlari eskiden Tanimlar'in icindeydi; icerikleri ayni, yalnizca kendi sekmelerine tasindi.
++import { createFileRoute } from "@tanstack/react-router";
++import { AlanSayfasi } from "@/components/iso/AlanSayfasi";
++import { TanimlarSayfasi } from "./_panel.tanimlar";
++import { Surec } from "./_panel.surec";
++
++export const Route = createFileRoute("/_panel/ayarlar")({ component: Ayarlar });
++
++function Ayarlar() {
++  return (
++    <AlanSayfasi
++      yol="/ayarlar"
++      baslik="Ayarlar"
++      aciklama="Seçim listeleri, kullanıcılar, firma kuralları ve kim hangi adımı nasıl yapar."
++      icerikler={[
++        { k: "tanimlar", icerik: () => <TanimlarSayfasi /> },
++        { k: "kullanicilar", icerik: () => <TanimlarSayfasi bolum="kullanicilar" /> },
++        { k: "firma", icerik: () => <TanimlarSayfasi bolum="firma" /> },
++        { k: "yardim", icerik: () => <Surec /> },
++      ]}
++    />
++  );
++}
+diff --git a/frontend/src/routes/_panel.depo.tsx b/frontend/src/routes/_panel.depo.tsx
+index 79529294..51ec8de6 100644
+--- a/frontend/src/routes/_panel.depo.tsx
++++ b/frontend/src/routes/_panel.depo.tsx
+@@ -1,4 +1,4 @@
+-// Depo (Depo Paket 1, 18 Aralik 2026): depoyla ilgili her sey tek sayfada, dort sekme.
++// Depo (Depo Paket 1, 18 Aralik 2026; Paket 2'de ortak alan sayfasina gecti): depoyla ilgili her sey tek sayfada, dort sekme.
+ //   Gorunum    : 3D depo, hangi parca nerede, onay bekleyenler, hammadde stogu (components/depo/Gorunum.tsx)
+ //   Mal kabul  : gelen teslimatlar (palet / paket), giris kontrolu onayi, etiketler (routes/_panel.hammadde.tsx)
+ //   Hareketler : is emri hazirligi, hattan iade, rafa yerlestir, yeniden kesim, hurda, etiket (components/depo/Hareketler.tsx)
+@@ -8,72 +8,47 @@
+ import { createFileRoute, useNavigate } from "@tanstack/react-router";
+ import { useState } from "react";
+ import { useQuery } from "@tanstack/react-query";
+-import { PageHeader } from "@/components/iso/PageHeader";
++import { AlanSayfasi } from "@/components/iso/AlanSayfasi";
+ import { DepoGorunumu } from "@/components/depo/Gorunum";
+ import { DepoHareketleri, type HareketSekme } from "@/components/depo/Hareketler";
+ import { DepoBelgeleri, LotBelgePenceresi } from "@/components/depo/Belgeler";
+ import { MalKabulListesi } from "./_panel.hammadde";
+ import { api } from "@/lib/api";
+ import { rolVar, useOturum } from "@/lib/oturum";
+-import { cn } from "@/lib/utils";
+ 
+ export const Route = createFileRoute("/_panel/depo")({ component: Depo });
+ 
+-type Sekme = "gorunum" | "mal-kabul" | "hareketler" | "belgeler";
+-type Arama = { sekme?: Sekme; ac?: string; islem?: HareketSekme };
++type Arama = { sekme?: string; ac?: string; islem?: HareketSekme };
+ 
+ function Depo() {
+   const s = Route.useSearch() as Arama;
+   const nav = useNavigate();
+   const o = useOturum();
+   const [belgeLot, setBelgeLot] = useState<string | null>(null);
+-  const yonetici = rolVar(o, "YONETIM", "DENETCI");
+-  const sekmeler: { k: Sekme; ad: string; sayi?: number }[] = [
+-    { k: "gorunum", ad: "Görünüm" },
+-    ...(yonetici || rolVar(o, "DEPO", "KALITE", "SEF") ? [{ k: "mal-kabul" as const, ad: "Mal kabul" }] : []),
+-    ...(yonetici || rolVar(o, "DEPO", "OPERATOR", "SEF", "KALITE") ? [{ k: "hareketler" as const, ad: "Hareketler" }] : []),
+-    ...(yonetici || rolVar(o, "DEPO", "KALITE", "SEF") ? [{ k: "belgeler" as const, ad: "Belgeler" }] : []),
+-  ];
+-  const aktif = sekmeler.find((x) => x.k === s.sekme)?.k ?? "gorunum";
+ 
+   // Sekme adinin yaninda bekleyen is sayisi (yalnizca isi yapacak kisiye)
+   const durum = useQuery({ queryKey: ["depo", "durum"], queryFn: () => api<any>("/depo/durum"), refetchInterval: 30_000, enabled: rolVar(o, "KALITE") });
+   const hazirlik = useQuery({ queryKey: ["depo", "hazirlik"], queryFn: () => api<any>("/depo/hazirlik"), refetchInterval: 30_000, enabled: rolVar(o, "DEPO", "SEF") });
+-  const sayilar: Partial<Record<Sekme, number>> = {
+-    "mal-kabul": durum.data?.ozet?.bekleyenLot,
+-    hareketler: hazirlik.data?.isler?.filter((x: any) => !x.hazir).length,
+-  };
+-
+-  const git = (yeni: Arama) => nav({ to: "/depo" as any, search: yeni as any });
+ 
+   return (
+-    <div>
+-      <PageHeader eyebrow="Depo" title="Depo" description="Gelen mal, raflar, üretime hazırlık ve belgeler tek yerde." />
+-      <div className="px-8 pt-5">
+-        <div className="flex flex-wrap gap-1 border-b border-tas-200">
+-          {sekmeler.map((x) => (
+-            <button
+-              key={x.k}
+-              type="button"
+-              onClick={() => git({ sekme: x.k })}
+-              className={cn(
+-                "-mb-px flex items-center gap-1.5 border-b-2 px-4 py-2.5 text-sm font-semibold transition",
+-                aktif === x.k ? "border-unity text-murekkep" : "border-transparent text-tas-500 hover:text-murekkep",
+-              )}
+-            >
+-              {x.ad}
+-              {!!sayilar[x.k] && <span className="rounded-full bg-unity px-1.5 text-[10px] font-bold text-white">{sayilar[x.k]}</span>}
+-            </button>
+-          ))}
+-        </div>
+-      </div>
+-      <div className="p-8 pt-6">
+-        {aktif === "gorunum" && <DepoGorunumu belgeAc={setBelgeLot} />}
+-        {aktif === "mal-kabul" && <MalKabulListesi ac={s.ac} />}
+-        {aktif === "hareketler" && <DepoHareketleri sekme={s.islem} sec={(islem) => git({ sekme: "hareketler", islem })} />}
+-        {aktif === "belgeler" && <DepoBelgeleri />}
+-      </div>
++    <>
++      <AlanSayfasi
++        yol="/depo"
++        baslik="Depo"
++        aciklama="Gelen mal, raflar, üretime hazırlık ve belgeler tek yerde."
++        icerikler={[
++          { k: "gorunum", dolgu: true, icerik: () => <DepoGorunumu belgeAc={setBelgeLot} /> },
++          { k: "mal-kabul", dolgu: true, sayi: durum.data?.ozet?.bekleyenLot, icerik: () => <MalKabulListesi ac={s.ac} /> },
++          {
++            k: "hareketler",
++            dolgu: true,
++            sayi: hazirlik.data?.isler?.filter((x: any) => !x.hazir).length,
++            icerik: () => <DepoHareketleri sekme={s.islem} sec={(islem) => nav({ to: "/depo" as any, search: { sekme: "hareketler", islem } as any })} />,
++          },
++          { k: "belgeler", dolgu: true, icerik: () => <DepoBelgeleri /> },
++        ]}
++      />
+       {belgeLot && <LotBelgePenceresi lotNo={belgeLot} kapat={() => setBelgeLot(null)} />}
+-    </div>
++    </>
+   );
+ }
+diff --git a/frontend/src/routes/_panel.geri-cagirma.tsx b/frontend/src/routes/_panel.geri-cagirma.tsx
+index a02a6b81..9c8b9707 100644
+--- a/frontend/src/routes/_panel.geri-cagirma.tsx
++++ b/frontend/src/routes/_panel.geri-cagirma.tsx
+@@ -1,7 +1,8 @@
+ // Geri cagirma (sunum sayfa 12): supheli uretimi bul -> etkilenen parcalari bloke et -> sevk edilenlerin musterilerini gor.
+ // Iki yol: (1) makine + zaman araligi (ornek: proses olcumu tolerans disi cikti), (2) hammadde lotundan ileri izleme.
+ // Bloke edilen parca kesilemez, sevk edilemez, serbest birakilamaz; bloke kalite tarafindan gerekceyle kaldirilir.
+-import { createFileRoute } from "@tanstack/react-router";
++import { createFileRoute, redirect } from "@tanstack/react-router";
++import { eskiAdres } from "@/lib/menu";
+ import { useMemo, useState } from "react";
+ import { useQuery } from "@tanstack/react-query";
+ import { Lock, Search, Unlock } from "lucide-react";
+@@ -15,7 +16,13 @@ import { rolVar, useOturum } from "@/lib/oturum";
+ import { BIRIM_TIPI, durumAdi, sayi, tarihSaat, tr } from "@/lib/sozluk";
+ import { barkodAyikla } from "@/components/izle/BarkodArama";
+ 
+-export const Route = createFileRoute("/_panel/geri-cagirma")({ component: GeriCagirma });
++// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
++export const Route = createFileRoute("/_panel/geri-cagirma")({
++  beforeLoad: ({ search }) => {
++    throw redirect(eskiAdres("/geri-cagirma", search));
++  },
++  component: GeriCagirma,
++});
+ 
+ type Etkilenen = {
+   barkod: string; tip: string; miktar: number; olcuBirimi: string; durum: string; bloke: boolean; lotNo: string | null;
+@@ -23,7 +30,7 @@ type Etkilenen = {
+ };
+ const KAPALI = ["BOLUNDU", "HURDA", "RET", "IPTAL", "TUKENDI", "IMHA_EDILDI"];
+ 
+-function GeriCagirma() {
++export function GeriCagirma() {
+   const o = useOturum();
+   const kalite = rolVar(o, "KALITE");
+   const t = useTanimlar();
+diff --git a/frontend/src/routes/_panel.kalite-kontrol.tsx b/frontend/src/routes/_panel.kalite-kontrol.tsx
+index 15c8139b..8623394c 100644
+--- a/frontend/src/routes/_panel.kalite-kontrol.tsx
++++ b/frontend/src/routes/_panel.kalite-kontrol.tsx
+@@ -1,10 +1,11 @@
+-// F-05 Kalite Kontrol: ilk parca ve metraj (proses) olcumleri + son kontrol kararlari; kim yapti.
+-// Ustte "Kalitenin bekleyen isleri": tiklayinca ilgili formda kayit acilir ve islem orada yapilir.
++// Kalite -> Son kontrol (eski "F-05 Kalite Kontrol"): ilk parca ve metraj (proses) olcumleri + son kontrol kararlari; kim yapti.
++// Kalitenin bekleyen isleri Paket 2'den beri "Bugun" sayfasinda (routes/_panel.panel.tsx).
+ // Bloke: secilen barkodlar kilitlenir (sevk edilemez, kullanilamaz); kaldirma gerekceyle yapilir.
+-import { createFileRoute, Link } from "@tanstack/react-router";
++import { createFileRoute, redirect } from "@tanstack/react-router";
++import { eskiAdres } from "@/lib/menu";
+ import { useMemo, useState } from "react";
+ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+-import { ArrowRight, Loader2, Lock, LockOpen, ShieldBan } from "lucide-react";
++import { Loader2, Lock, LockOpen, ShieldBan } from "lucide-react";
+ import { toast } from "sonner";
+ import { PageHeader } from "@/components/iso/PageHeader";
+ import { KayitTablosu, type KayitSatiri } from "@/components/iso/KayitTablosu";
+@@ -19,25 +20,23 @@ import { sayi, tarihSaat, tr } from "@/lib/sozluk";
+ import { barkodAyikla } from "@/components/izle/BarkodArama";
+ import { cn } from "@/lib/utils";
+ 
+-export const Route = createFileRoute("/_panel/kalite-kontrol")({ component: KaliteKontrol });
++// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
++export const Route = createFileRoute("/_panel/kalite-kontrol")({
++  beforeLoad: ({ search }) => {
++    throw redirect(eskiAdres("/tablo/kalite-kontrol", search));
++  },
++  component: KaliteKontrol,
++});
+ 
+ type Kontrol = {
+   anahtar: string; zaman: string; tur: string; parametre: string | null; altSinir: number | null; ustSinir: number | null; nominal: number | null;
+   olcuBirimi: string | null; deger: string | null; sonuc: string; denemeNo: number | null; isEmriNo: string | null; makineKod: string | null;
+   urunKod: string | null; lotNo: string | null; barkod: string | null; kontrolEden: string | null; aciklama: string | null;
+ };
+-type Bekleyenler = {
+-  ilkParca: { no: string; urunKod: string; makineKod: string; baslangic: string }[];
+-  karantina: { barkod: string; ilkMiktar: number; olcuBirimi: string; isEmriNo: string; makineKod: string }[];
+-  sonKontrol: { lotNo: string; urunKod: string; parca: number; toplam: number }[];
+-  hammaddeKontrol: { lotNo: string; malzemeKod: string; tedarikci: string }[];
+-  makaraOlcumu: { no: string; urunKod: string; makineKod: string; ciktiAdi: string; bekleyenDk: number | null; uyariDk: number; gecikti: boolean }[];
+-};
+-
+ const TUR: Record<string, string> = { ILK_PARCA: "İlk parça", METRAJ: "Proses (metraj)", PROSES: "Proses", SON_KONTROL: "Son kontrol" };
+ const KARAR: Record<string, string> = { UYGUN: "Uygun", UYGUN_DEGIL: "Uygun Değil", SARTLI: "Karantina" };
+ 
+-function KaliteKontrol() {
++export function KaliteKontrol() {
+   const table = getTable("kalite-kontrol")!;
+   const oturum = useOturum();
+   const kalite = rolVar(oturum, "KALITE");
+@@ -77,9 +76,8 @@ function KaliteKontrol() {
+ 
+   return (
+     <div className="animate-belir">
+-      <PageHeader eyebrow={table.code} title={table.title} description={table.description} />
++      <PageHeader title={table.title} description={table.description} />
+       <div className="space-y-6 p-8">
+-        <Bekleyenler />
+         <KayitTablosu
+           table={table}
+           satirlar={satirlar}
+@@ -87,7 +85,7 @@ function KaliteKontrol() {
+           onaySutunlariYok
+           yukleniyor={liste.isLoading}
+           hata={liste.isError ? hataMesaji(liste.error, "Liste yüklenemedi.") : null}
+-          bosMesaj="Henüz ölçüm yok. İlk parça kontrolü F-02'de, metraj ölçümü F-03'te kesimle birlikte girilir."
++          bosMesaj="Henüz ölçüm yok. İlk parça kontrolü İş emirleri'nde, metraj ölçümü Toplar ve kesim'de kesimle birlikte girilir."
+           araclar={
+             <Button variant="outline" onClick={() => setBloke(true)} className="h-10 gap-2 font-semibold">
+               <ShieldBan className="h-4 w-4 text-unity" /> Bloke işlemleri
+@@ -100,55 +98,6 @@ function KaliteKontrol() {
+   );
+ }
+ 
+-function Bekleyenler() {
+-  const b = useQuery({ queryKey: ["kalite", "bekleyenler"], queryFn: () => api<Bekleyenler>("/kalite/bekleyenler"), refetchInterval: 20_000 });
+-  const kolon = (baslik: string, sayiDegeri: number, ogeler: { anahtar: string; ust: string; alt: string; yol: string; acil?: boolean }[]) => (
+-    <div className="min-w-0 rounded-xl border border-tas-200 bg-white">
+-      <div className="flex items-center justify-between border-b border-tas-100 px-4 py-2.5">
+-        <span className="text-sm font-semibold text-murekkep">{baslik}</span>
+-        <span className={cn("rounded-full px-2 text-xs font-bold", sayiDegeri ? "bg-unity text-white" : "bg-tas-100 text-tas-500")}>{sayiDegeri}</span>
+-      </div>
+-      <ul className="max-h-48 divide-y divide-tas-100 overflow-y-auto">
+-        {ogeler.map((o) => (
+-          <li key={o.anahtar}>
+-            <Link to={o.yol as any} search={{ ac: o.anahtar } as any} className="group flex items-center gap-2 px-4 py-2 hover:bg-tas-50">
+-              <span className="min-w-0 flex-1">
+-                <span className="block font-mono text-xs font-semibold text-murekkep">{o.ust}</span>
+-                <span className={cn("block truncate text-[11px]", o.acil ? "font-semibold text-unity" : "text-tas-400")}>{o.alt}</span>
+-              </span>
+-              <ArrowRight className="h-3.5 w-3.5 text-tas-300 group-hover:text-unity" />
+-            </Link>
+-          </li>
+-        ))}
+-        {!ogeler.length && <li className="px-4 py-3 text-xs text-tas-400">Bekleyen yok</li>}
+-      </ul>
+-    </div>
+-  );
+-  const d = b.data;
+-  return (
+-    <div>
+-      <h2 className="mb-3 font-display text-xl font-bold text-murekkep">Kalitenin bekleyen işleri</h2>
+-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
+-        {kolon(
+-          "Makara ölçümü (yeni makara)",
+-          d?.makaraOlcumu?.length ?? 0,
+-          (d?.makaraOlcumu || []).map((x) => ({
+-            anahtar: x.no,
+-            ust: `${x.makineKod} · ${x.no}`,
+-            alt: `${x.urunKod} · ${x.bekleyenDk !== null ? `${sayi(x.bekleyenDk, 0)} dk'dır bekliyor` : "bekliyor"}${x.gecikti ? " — GECİKTİ" : ""}`,
+-            yol: "/tablo/uretim-emri",
+-            acil: x.gecikti,
+-          })),
+-        )}
+-        {kolon("Hammadde giriş kontrolü", d?.hammaddeKontrol.length ?? 0, (d?.hammaddeKontrol || []).map((x) => ({ anahtar: x.lotNo, ust: x.lotNo, alt: `${x.malzemeKod} · ${tr(x.tedarikci)}`, yol: "/tablo/hammadde" })))}
+-        {kolon("İlk parça onayı", d?.ilkParca.length ?? 0, (d?.ilkParca || []).map((x) => ({ anahtar: x.no, ust: x.no, alt: `${x.urunKod} · ${x.makineKod} · ${tarihSaat(x.baslangic)}`, yol: "/tablo/uretim-emri" })))}
+-        {kolon("Son kontrol", d?.sonKontrol.length ?? 0, (d?.sonKontrol || []).map((x) => ({ anahtar: x.lotNo, ust: x.lotNo, alt: `${x.urunKod} · ${x.parca} parça · ${sayi(x.toplam)} m`, yol: "/tablo/uretim-lot" })))}
+-        {kolon("Karantina kararı", d?.karantina.length ?? 0, (d?.karantina || []).map((x) => ({ anahtar: x.barkod, ust: x.barkod, alt: `${sayi(x.ilkMiktar)} ${x.olcuBirimi} · ${x.isEmriNo} · ${x.makineKod}`, yol: "/tablo/karantina-red" })))}
+-      </div>
+-    </div>
+-  );
+-}
+-
+ type Bloke = { id: string; neden: string; acilmaZamani: string; kapanmaZamani: string | null; acanAd: string | null; kapatanAd: string | null; birimSayisi: number };
+ 
+ function BlokePenceresi({ yazabilir, kapat }: { yazabilir: boolean; kapat: () => void }) {
+@@ -185,7 +134,7 @@ function BlokePenceresi({ yazabilir, kapat }: { yazabilir: boolean; kapat: () =>
+   return (
+     <Dialog open onOpenChange={(o) => !o && kapat()}>
+       <DialogContent className="max-h-[92vh] max-w-4xl overflow-y-auto p-0">
+-        <PencereBasligi ust="F-05 · Kalite Kontrol" baslik="Bloke işlemleri" aciklama="Bloke edilen parça kullanılamaz ve sevk edilemez. Bloke kayıtları silinmez; kaldırma gerekçesiyle kapanır." />
++        <PencereBasligi ust="Kalite · Son kontrol" baslik="Bloke işlemleri" aciklama="Bloke edilen parça kullanılamaz ve sevk edilemez. Bloke kayıtları silinmez; kaldırma gerekçesiyle kapanır." />
+         <div className="grid gap-6 px-6 pb-6 md:grid-cols-[1fr_1.2fr]">
+           {yazabilir ? (
+             <div className="space-y-3">
+diff --git a/frontend/src/routes/_panel.kalite.tsx b/frontend/src/routes/_panel.kalite.tsx
+new file mode 100644
+index 00000000..6f303816
+--- /dev/null
++++ b/frontend/src/routes/_panel.kalite.tsx
+@@ -0,0 +1,26 @@
++// Kalite (Paket 2): karantina, son kontrol, geri cagirma ve KYS kayitlari tek sayfada.
++// Kalitenin bekleyen isleri "Bugun" sayfasindadir (burada ayrica sekme yok).
++import { createFileRoute } from "@tanstack/react-router";
++import { AlanSayfasi } from "@/components/iso/AlanSayfasi";
++import { KarantinaRed } from "./_panel.karantina-red";
++import { KaliteKontrol } from "./_panel.kalite-kontrol";
++import { GeriCagirma } from "./_panel.geri-cagirma";
++import { Kys } from "./_panel.kys";
++
++export const Route = createFileRoute("/_panel/kalite")({ component: Kalite });
++
++function Kalite() {
++  return (
++    <AlanSayfasi
++      yol="/kalite"
++      baslik="Kalite"
++      aciklama="Karantina kararları, ölçüm ve son kontrol kayıtları, geri çağırma ve kalite sistemi kayıtları."
++      icerikler={[
++        { k: "karantina", icerik: () => <KarantinaRed /> },
++        { k: "son-kontrol", icerik: () => <KaliteKontrol /> },
++        { k: "geri-cagirma", icerik: () => <GeriCagirma /> },
++        { k: "kys", icerik: () => <Kys /> },
++      ]}
++    />
++  );
++}
+diff --git a/frontend/src/routes/_panel.karantina-red.tsx b/frontend/src/routes/_panel.karantina-red.tsx
+index deccb9ab..899f187e 100644
+--- a/frontend/src/routes/_panel.karantina-red.tsx
++++ b/frontend/src/routes/_panel.karantina-red.tsx
+@@ -5,7 +5,8 @@
+ // Yeni etiketler karar aninda "basildi" sayilmaz: bu ekrandan ya da Uretim Emri'nden basilinca kaydedilir.
+ // Sorumlu/Onay sutunlari formun kendi kararini gosterir: karar kalitenindir.
+ // Metraj olcumu tolerans disi cikan TOP da burada listelenir; karar: tekrar olc ve kes / sartli kabul / hurda.
+-import { createFileRoute } from "@tanstack/react-router";
++import { createFileRoute, redirect, useSearch } from "@tanstack/react-router";
++import { eskiAdres } from "@/lib/menu";
+ import { useEffect, useMemo, useState } from "react";
+ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+ import { EtiketBasDugmesi, useIlkBaski } from "@/components/barkod/EtiketBasma";
+@@ -24,7 +25,13 @@ import { useTanimlar } from "@/lib/tanimlar";
+ import { durumAdi, sayi, tarihSaat, tr } from "@/lib/sozluk";
+ import { cn } from "@/lib/utils";
+ 
+-export const Route = createFileRoute("/_panel/karantina-red")({ component: KarantinaRed });
++// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
++export const Route = createFileRoute("/_panel/karantina-red")({
++  beforeLoad: ({ search }) => {
++    throw redirect(eskiAdres("/tablo/karantina-red", search));
++  },
++  component: KarantinaRed,
++});
+ 
+ type KR = {
+   barkod: string; tip: "KR" | "FG_LOT"; ilkMiktar: number; miktar: number; olcuBirimi: string; durum: string; bloke?: boolean;
+@@ -62,12 +69,12 @@ const ONAY_GIBI: Record<string, ["yesil" | "turuncu" | "kirmizi" | "gri", string
+ };
+ const kararAdi = (k: KR) => (k.tip === "KR" && k.durum === "BOLUNDU" ? "Parçalara ayrıldı" : durumAdi(k.durum));
+ 
+-function KarantinaRed() {
++export function KarantinaRed() {
+   const table = getTable("karantina-red")!;
+   const oturum = useOturum();
+   const kalite = rolVar(oturum, "KALITE");
+   const ayirabilir = rolVar(oturum, "OPERATOR", "SEF", "KALITE");
+-  const arama = Route.useSearch() as { ac?: string };
++  const arama = useSearch({ strict: false }) as { ac?: string };
+   const [secili, setSecili] = useState<{ no: string; karar?: boolean; degistir?: boolean } | null>(arama.ac ? { no: arama.ac } : null);
+   const [yeni, setYeni] = useState(false);
+   useEffect(() => {
+@@ -110,7 +117,7 @@ function KarantinaRed() {
+ 
+   return (
+     <div className="animate-belir">
+-      <PageHeader eyebrow={table.code} title={table.title} description={table.description} />
++      <PageHeader title={table.title} description={table.description} />
+       <div className="p-8">
+         <KayitTablosu
+           table={table}
+@@ -197,7 +204,7 @@ function YeniKarantina({ kapat }: { kapat: () => void }) {
+   return (
+     <Dialog open onOpenChange={(o) => !o && kapat()}>
+       <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto p-0">
+-        <PencereBasligi ust="F-04 · Karantina / Red" baslik={sonuc ? `${sonuc} ayrıldı` : "Karantinaya ayır"} aciklama="Üretimde olan bir iş emrinden ayrılan parça. Etiketi basıp parçaya yapıştırın." />
++        <PencereBasligi ust="Kalite · Karantina" baslik={sonuc ? `${sonuc} ayrıldı` : "Karantinaya ayır"} aciklama="Üretimde olan bir iş emrinden ayrılan parça. Etiketi basıp parçaya yapıştırın." />
+         <div className="space-y-4 px-6 pb-6">
+           {sonuc ? (
+             <>
+@@ -392,7 +399,7 @@ function KarantinaAyrinti({ kr, no, kararAcik, degistirAcik, ac, kapat }: {
+     <Dialog open onOpenChange={(o) => !o && kapat()}>
+       <DialogContent className="max-h-[94vh] max-w-5xl overflow-y-auto p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
+         <PencereBasligi
+-          ust={top ? "F-04 · Karantinadaki top" : kr?.kaynakBarkod ? "F-04 · Karantina alt parçası" : "F-04 · Karantina parçası"}
++          ust={top ? "Karantinadaki top" : kr?.kaynakBarkod ? "Karantina alt parçası" : "Karantina parçası"}
+           baslik={no}
+           mono
+           ustuCizili={kr?.durum === "IPTAL"}
+diff --git a/frontend/src/routes/_panel.kpi.tsx b/frontend/src/routes/_panel.kpi.tsx
+index b7f19ade..33b215df 100644
+--- a/frontend/src/routes/_panel.kpi.tsx
++++ b/frontend/src/routes/_panel.kpi.tsx
+@@ -1,6 +1,7 @@
+ // KPI paneli (ISO 9001 9.1): 6 gosterge, her birinin formulu, payi ve paydasi ekranda.
+ // Degerler backend'de kayitlardan hesaplanir (/api/panel/kpi); hedefler firma ayarindan (kpiHedefleri).
+-import { createFileRoute } from "@tanstack/react-router";
++import { createFileRoute, redirect } from "@tanstack/react-router";
++import { eskiAdres } from "@/lib/menu";
+ import { useState } from "react";
+ import { useQuery } from "@tanstack/react-query";
+ import { AlertTriangle, CheckCircle2, XCircle } from "lucide-react";
+@@ -11,7 +12,13 @@ import { sayi } from "@/lib/sozluk";
+ import { bugunStr, type Kpi } from "@/lib/kys";
+ import { cn } from "@/lib/utils";
+ 
+-export const Route = createFileRoute("/_panel/kpi")({ component: KpiPaneli });
++// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
++export const Route = createFileRoute("/_panel/kpi")({
++  beforeLoad: ({ search }) => {
++    throw redirect(eskiAdres("/kpi", search));
++  },
++  component: KpiPaneli,
++});
+ 
+ const UYARI_ADI: Record<string, string> = {
+   acikSikayet: "Açık müşteri şikâyeti",
+@@ -21,7 +28,7 @@ const UYARI_ADI: Record<string, string> = {
+   suresiDolanEgitim: "Süresi dolan eğitim",
+ };
+ 
+-function KpiPaneli() {
++export function KpiPaneli() {
+   const [f, setF] = useState({ baslangic: bugunStr(-29), bitis: bugunStr() });
+   const q = useQuery({
+     queryKey: ["kpi", f],
+diff --git a/frontend/src/routes/_panel.kys.tsx b/frontend/src/routes/_panel.kys.tsx
+index 960f6a74..f24a70ce 100644
+--- a/frontend/src/routes/_panel.kys.tsx
++++ b/frontend/src/routes/_panel.kys.tsx
+@@ -2,7 +2,8 @@
+ // musteri sikayeti + iade, DOF, olcum aletleri ve kalibrasyon, bakim / ariza kaydi, egitim, tedarikci degerlendirme, numune arsivi.
+ // Kurallar backend'de: DOF kapanmadan sikayet kapanmaz, sorumlu kendi DOF'unu kapatamaz, kalibrasyonu gecmis aletle olcum yapilmaz,
+ // tedarikci puani lotlardan hesaplanir; bakim / ariza elle, tek seferde kaydedilir.
+-import { createFileRoute } from "@tanstack/react-router";
++import { createFileRoute, redirect } from "@tanstack/react-router";
++import { eskiAdres } from "@/lib/menu";
+ import { useState } from "react";
+ import { useQuery } from "@tanstack/react-query";
+ import { PageHeader } from "@/components/iso/PageHeader";
+@@ -19,14 +20,20 @@ import {
+ } from "@/lib/kys";
+ import { barkodAyikla } from "@/components/izle/BarkodArama";
+ 
+-export const Route = createFileRoute("/_panel/kys")({ component: Kys });
++// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
++export const Route = createFileRoute("/_panel/kys")({
++  beforeLoad: ({ search }) => {
++    throw redirect(eskiAdres("/kys", search));
++  },
++  component: Kys,
++});
+ 
+ type Sekme = "sikayet" | "dof" | "kalibrasyon" | "bakim" | "egitim" | "tedarikci" | "numune";
+ 
+ const renkOf = (d: string): "yesil" | "turuncu" | "kirmizi" | "gri" | "siyah" =>
+   ({ KAPANDI: "siyah", ACIK: "kirmizi", INCELEMEDE: "turuncu", UYGULAMADA: "turuncu", DOGRULAMA_BEKLIYOR: "turuncu", GECERLI: "yesil", YAKLASIYOR: "turuncu", GECMIS: "kirmizi", KULLANIM_DISI: "kirmizi", ONAYLI: "yesil", SARTLI: "turuncu", ASKIDA: "kirmizi", BASARILI: "yesil", SURESI_DOLDU: "kirmizi", TEKRAR_GEREKLI: "kirmizi", ARSIVDE: "yesil", IMHA_EDILDI: "gri" } as const)[d] ?? "gri";
+ 
+-function Kys() {
++export function Kys() {
+   const sik = useQuery({ queryKey: ["kys", "sikayetler"], queryFn: () => api<Sikayet[]>("/kys/sikayetler") });
+   const dof = useQuery({ queryKey: ["kys", "doflar"], queryFn: () => api<Dof[]>("/kys/doflar") });
+   const al = useAletler();
+diff --git a/frontend/src/routes/_panel.makineler.tsx b/frontend/src/routes/_panel.makineler.tsx
+index 50ead1bc..e3b79057 100644
+--- a/frontend/src/routes/_panel.makineler.tsx
++++ b/frontend/src/routes/_panel.makineler.tsx
+@@ -3,7 +3,8 @@
+ // Makinenin plandaki yeri kodundan bulunur (ORnn -> Orgu nn, MSnn -> İSn, MT01 -> MT): fabrika3d/yerlesim.ts.
+ // Makine karti: cinsi ve olcum kurali, su an uretilen urun (calisan isin urunu; urun makineye bagli degil,
+ // is emrinde secilir), bakim / ariza kayitlari (elle girilen), son is emirleri, son 7 gun kullanilabilirlik.
+-import { createFileRoute, Link } from "@tanstack/react-router";
++import { createFileRoute, Link, redirect } from "@tanstack/react-router";
++import { eskiAdres } from "@/lib/menu";
+ import { lazy, Suspense, useMemo, useState } from "react";
+ import { useQuery } from "@tanstack/react-query";
+ import { PageHeader } from "@/components/iso/PageHeader";
+@@ -16,7 +17,13 @@ import { DURUM_STIL, yerBul } from "@/components/fabrika3d/yerlesim";
+ // 3D sahne (three.js) ayri parca olarak yalnizca bu sayfada yuklenir
+ const Fabrika3D = lazy(() => import("@/components/fabrika3d/Fabrika3D"));
+ 
+-export const Route = createFileRoute("/_panel/makineler")({ component: Makineler });
++// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
++export const Route = createFileRoute("/_panel/makineler")({
++  beforeLoad: ({ search }) => {
++    throw redirect(eskiAdres("/makineler", search));
++  },
++  component: Makineler,
++});
+ 
+ type MakineOzet = {
+   id: string; kod: string; ad: string; tip: string; cinsAd: string; ciktiAdi: string; planX: number | null; planY: number | null;
+@@ -27,7 +34,7 @@ type MakineOzet = {
+ 
+ const DURUMLAR: MakineOzet["durum"][] = ["CALISIYOR", "ILK_PARCA", "OLCUM", "DURUYOR", "BOS"];
+ 
+-function Makineler() {
++export function Makineler() {
+   const liste = useQuery({ queryKey: ["panel", "makineler"], queryFn: () => api<MakineOzet[]>("/panel/makineler"), refetchInterval: 20_000 });
+   const [secili, setSecili] = useState<string | null>(null);
+   const yersiz = (liste.data || []).filter((m) => !yerBul(m.kod));
+@@ -124,7 +131,7 @@ function MakineKarti({ kod }: { kod: string }) {
+           </p>
+         </Bolum>
+         <Bolum baslik="Bakım ve arıza kayıtları">
+-          <Tablo<any> satirlar={d.bakimlar} anahtar={(r) => r.id} bos="Kayıt yok. KYS Kayıtları → Bakım / arıza'dan girilir." sutunlar={[
++          <Tablo<any> satirlar={d.bakimlar} anahtar={(r) => r.id} bos="Kayıt yok. Kalite → KYS → Bakım / arıza'dan girilir." sutunlar={[
+             { baslik: "Tarih", hucre: (r) => r.tarih },
+             { baslik: "Tür", hucre: (r) => (r.tur === "ARIZA" ? "Arıza" : "Planlı bakım") },
+             { baslik: "Arıza / yapılan", hucre: (r) => <>{r.ariza && <div className="font-semibold">{tr(r.ariza)}</div>}<div>{tr(r.yapilan)}</div></> },
+diff --git a/frontend/src/routes/_panel.panel.tsx b/frontend/src/routes/_panel.panel.tsx
+index 941a2029..f15f4b22 100644
+--- a/frontend/src/routes/_panel.panel.tsx
++++ b/frontend/src/routes/_panel.panel.tsx
+@@ -1,18 +1,29 @@
+-// Genel bakis: giristen sonra gelinen ilk sayfa. Ozet kartlari, Gorevlerim (bana atanan onaylar), son olaylar.
++// Bugun (Paket 2, eski "Genel Bakis"): giristen sonra gelinen ilk sayfa.
++// Ustte "Yapilacaklar": kullanicinin rolune gore bekleyen isleri, kart kart. Bos kart gosterilmez.
++//   Herkes   : onayini bekleyen kayitlar
++//   Kalite   : makara olcumu, ilk parca, karantina karari, son kontrol (eskiden Kalite Kontrol sayfasinin ustundeydi)
++//   Depo     : uretime hazirlanacak isler, hattan geri alinacaklar, yerine konacak parcalar, sevk edilecekler
++//   Sef      : fark aciklamasi bekleyen isler, duran isler
++//   Operator : makinelerdeki isler, baslamaya hazir isler
++// Altta fabrikanin ozeti (yonetim, kalite, sef), barkodla urun hikayesi ve son olaylar.
++// Bu sayfa hicbir sey kaydetmez; her satir isin yapildigi ekrana goturur.
+ import { createFileRoute, Link } from "@tanstack/react-router";
+ import { useQuery } from "@tanstack/react-query";
+-import { AlertOctagon, ArrowRight, ClipboardCheck, Factory, Inbox, PackageSearch, ShieldAlert, Timer } from "lucide-react";
++import type { ReactNode } from "react";
++import { AlertOctagon, ArrowRight, CheckCircle2, ClipboardCheck, Factory, PackageSearch, ShieldAlert, Timer } from "lucide-react";
+ import { api, hataMesaji } from "@/lib/api";
+-import { useOturum } from "@/lib/oturum";
++import { rolVar, useOturum } from "@/lib/oturum";
+ import { Seritler } from "@/components/marka/Marka";
+ import { BarkodArama } from "@/components/izle/BarkodArama";
+-import { olayAdi, saat, tarihSaat, tr } from "@/lib/sozluk";
+-import { ONAY_FORMU, type Onay } from "@/lib/onay";
+-import { OnayRozeti } from "@/components/iso/StatusBadge";
++import { SoruIsareti } from "@/components/iso/Ipucu";
++import { durumAdi, olayAdi, saat, sayi as sayiYaz, tarihSaat, tr } from "@/lib/sozluk";
++import { ONAY_FORMU, ONAY_ADI, type Onay } from "@/lib/onay";
++import { yeniAdres } from "@/lib/menu";
++import { cn } from "@/lib/utils";
+ 
+ type SonOlay = { id: number; zaman: string; tip: string; barkod: string | null; isEmriNo: string | null; kullanici: string | null; aciklama: string | null };
+ 
+-export const Route = createFileRoute("/_panel/panel")({ component: GenelBakis });
++export const Route = createFileRoute("/_panel/panel")({ component: Bugun });
+ 
+ type Ozet = {
+   bugunUretilen: number;
+@@ -27,6 +38,27 @@ type Ozet = {
+   planlananIsEmri: number;
+   farkAciklamasiBekleyen: number;
+ };
++type KaliteBekleyen = {
++  ilkParca: { no: string; urunKod: string; makineKod: string; baslangic: string }[];
++  karantina: { barkod: string; tip: string; ilkMiktar: number; olcuBirimi: string; isEmriNo: string | null; makineKod: string | null; lotNo: string | null }[];
++  sonKontrol: { lotNo: string; urunKod: string; parca: number; toplam: number }[];
++  parcaKarantina: { barkod: string; miktar: number; olcuBirimi: string; lotNo: string; urunKod: string; kaynak: string | null; musteri: string | null }[];
++  makaraOlcumu: { no: string; urunKod: string; makineKod: string; bekleyenDk: number | null; uyariDk: number; gecikti: boolean }[];
++};
++type HazirlikIsi = {
++  no: string; durum: string; makineKod: string; urunKod: string; onayDurum: string | null; hazir: boolean;
++  kalemler: { ihtiyac: number; teslim: number }[];
++};
++type Hazirlik = { isler: HazirlikIsi[]; iadeBekleyen: { barkod: string; miktar: number; olcuBirimi: string; isEmriNo: string; isEmriDurum: string }[] };
++type DepoParca = { barkod: string; yer: string | null; bolge: string; tasinmali: boolean; malzemeKod: string | null; urunKod: string | null; miktar: number; olcuBirimi: string };
++type Sevkiyat = { no: string; durum: string; musteri: string; birimSayisi: number; toplamMiktar: number; olcuBirimi: string | null; onayDurum: string | null };
++type IsEmri = { no: string; durum: string; makineKod: string; urunKod: string; hedefMiktar: number; uretilen: number; olcuBirimi: string; onayDurum: string | null };
++
++type Oge = { anahtar: string; ust: string; alt: string; git: { to: any; search: any }; acil?: boolean };
++type Kart = { baslik: string; rol: string; aciklama?: string; ogeler: Oge[] };
++
++const ACIK_DURUMLAR = "PLANLANDI,ILK_PARCA_BEKLIYOR,URETIMDE,OLCUM_BEKLIYOR,DURAKLATILDI,TAMAMLANDI_FARK";
++const MAKINEDE = ["ILK_PARCA_BEKLIYOR", "URETIMDE", "OLCUM_BEKLIYOR", "DURAKLATILDI"];
+ 
+ function selamla() {
+   const s = new Date().getHours();
+@@ -36,72 +68,316 @@ function selamla() {
+   return "İyi akşamlar";
+ }
+ 
+-function GenelBakis() {
+-  const oturum = useOturum()!;
+-  const ozet = useQuery({
+-    queryKey: ["panel", "ozet"],
+-    queryFn: () => api<Ozet>("/panel/ozet"),
+-    refetchInterval: 30_000,
++// Isin ne kadari depoda hazirlandi (Depo -> Hareketler -> Is emri hazirligi ile ayni hesap)
++export function hazirlikYuzdesi(x: { kalemler: { ihtiyac: number; teslim: number }[] }) {
++  const ihtiyac = x.kalemler.reduce((t, k) => t + k.ihtiyac, 0);
++  const teslim = x.kalemler.reduce((t, k) => t + Math.min(k.teslim, k.ihtiyac), 0);
++  return ihtiyac > 0 ? Math.min(100, (teslim / ihtiyac) * 100) : 100;
++}
++
++function Bugun() {
++  const o = useOturum()!;
++  const kalite = rolVar(o, "KALITE");
++  const depo = rolVar(o, "DEPO");
++  const sef = rolVar(o, "SEF");
++  const operator = rolVar(o, "OPERATOR");
++  const ozetGorur = rolVar(o, "YONETIM", "DENETCI", "KALITE", "SEF");
++
++  const onaylar = useQuery({ queryKey: ["onaylar", "benim"], queryFn: () => api<Onay[]>("/onaylar?benim=1&durum=BEKLIYOR,ASKIDA"), refetchInterval: 30_000 });
++  const kb = useQuery({ queryKey: ["kalite", "bekleyenler"], queryFn: () => api<KaliteBekleyen>("/kalite/bekleyenler"), refetchInterval: 20_000, enabled: kalite });
++  const hz = useQuery({ queryKey: ["depo", "hazirlik"], queryFn: () => api<Hazirlik>("/depo/hazirlik"), refetchInterval: 30_000, enabled: depo || operator });
++  const dd = useQuery({ queryKey: ["depo", "durum"], queryFn: () => api<{ birimler: DepoParca[] }>("/depo/durum"), refetchInterval: 30_000, enabled: depo });
++  const sv = useQuery({ queryKey: ["sevkiyat", "hazirlaniyor"], queryFn: () => api<Sevkiyat[]>("/sevkiyat?durum=HAZIRLANIYOR"), refetchInterval: 30_000, enabled: depo });
++  const ie = useQuery({ queryKey: ["is-emirleri", "acik"], queryFn: () => api<IsEmri[]>(`/is-emirleri?durum=${ACIK_DURUMLAR}`), refetchInterval: 20_000, enabled: sef || operator });
++  const sorgular = [onaylar, kb, hz, dd, sv, ie];
++  const yukleniyor = sorgular.some((q) => q.fetchStatus === "fetching" && q.isLoading);
++  const hata = sorgular.find((q) => q.isError)?.error;
++
++  const kartlar: Kart[] = [];
++  const isEmriAc = (no: string) => yeniAdres("/tablo/uretim-emri", { ac: no });
++
++  // Herkes: onayini bekleyen kayitlar
++  kartlar.push({
++    baslik: "Onayınızı bekleyenler",
++    rol: "Size atanan",
++    ogeler: (onaylar.data || []).map((x) => {
++      const f = ONAY_FORMU[x.kayitTuru];
++      return {
++        anahtar: `${x.kayitTuru}-${x.kayitNo}`,
++        ust: x.kayitNo,
++        alt: `${f.ad} · ${tr(x.olusturanAd)} gönderdi · ${tarihSaat(x.olusturmaZamani)}${x.durum === "ASKIDA" ? ` · ${ONAY_ADI.ASKIDA}` : ""}`,
++        git: yeniAdres(`/tablo/${f.slug}`, { ac: x.kayitNo }),
++      };
++    }),
+   });
+-  const o = ozet.data;
+-  const sayi = (n?: number) => (n === undefined ? "–" : n.toLocaleString("tr-TR"));
+ 
+-  const kartlar = [
+-    { etiket: "Bugün üretilen", deger: sayi(o?.bugunUretilen), birim: "m", ikon: Factory },
+-    { etiket: "Aktif iş emri", deger: sayi(o?.aktifIsEmri), alt: `${sayi(o?.planlananIsEmri)} planlandı · ${sayi(o?.olcumBekleyen)} makara ölçümü bekliyor`, ikon: Timer, vurgu: !!o?.olcumBekleyen },
+-    { etiket: "Kalite onayı bekleyen", deger: sayi(o?.kaliteBekleyen), ikon: ClipboardCheck, vurgu: !!o?.kaliteBekleyen },
+-    { etiket: "Karantina kararı bekleyen", deger: sayi(o?.kararBekleyen), ikon: ShieldAlert, vurgu: !!o?.kararBekleyen },
+-    { etiket: "Hammadde kontrolü bekleyen", deger: sayi(o?.hammaddeKontrolBekleyen), ikon: PackageSearch },
+-    { etiket: "Blokeli birim", deger: sayi(o?.blokeBirim), alt: `${sayi(o?.blokeLot)} lot`, ikon: AlertOctagon, vurgu: !!o?.blokeBirim },
+-  ];
++  if (kalite && kb.data) {
++    const d = kb.data;
++    kartlar.push({
++      baslik: "Makara ölçümü",
++      rol: "Kalite",
++      aciklama: "Makara (top) değişti; yeni makaranın başından ölçüm bekleniyor. Ölçüm uygun çıkmadan sonraki makara kapatılamaz.",
++      ogeler: d.makaraOlcumu.map((x) => ({
++        anahtar: x.no,
++        ust: `${x.makineKod} · ${x.no}`,
++        alt: `${x.urunKod} · ${x.bekleyenDk !== null ? `${sayiYaz(x.bekleyenDk, 0)} dk'dır bekliyor` : "bekliyor"}${x.gecikti ? ` (sınır ${x.uyariDk} dk)` : ""}`,
++        git: isEmriAc(x.no),
++        acil: x.gecikti,
++      })),
++    });
++    kartlar.push({
++      baslik: "İlk parça kontrolü",
++      rol: "Kalite",
++      ogeler: d.ilkParca.map((x) => ({ anahtar: x.no, ust: `${x.makineKod} · ${x.no}`, alt: `${x.urunKod} · ${tarihSaat(x.baslangic)}'den beri`, git: isEmriAc(x.no) })),
++    });
++    kartlar.push({
++      baslik: "Karantina kararı",
++      rol: "Kalite",
++      ogeler: [
++        ...d.karantina.map((x) => ({
++          anahtar: x.barkod,
++          ust: x.barkod,
++          alt: `${sayiYaz(x.ilkMiktar)} ${x.olcuBirimi}${x.makineKod ? ` · ${x.makineKod}` : ""}${x.isEmriNo ? ` · ${x.isEmriNo}` : ""}`,
++          git: yeniAdres("/tablo/karantina-red", { ac: x.barkod }),
++        })),
++        ...d.parcaKarantina.map((x) => ({
++          anahtar: x.barkod,
++          ust: x.barkod,
++          alt: `${sayiYaz(x.miktar)} ${x.olcuBirimi} · ${x.urunKod} · ${x.kaynak === "MUSTERI_IADESI" ? `müşteri iadesi${x.musteri ? ` (${tr(x.musteri)})` : ""}` : "son kontrolde ayrıldı"}`,
++          git: yeniAdres("/tablo/karantina-red", { ac: x.barkod }),
++        })),
++      ],
++    });
++    kartlar.push({
++      baslik: "Son kontrol",
++      rol: "Kalite",
++      aciklama: "Kesilen parçalar müşteriye gitmeden önce son kontrolü bekliyor.",
++      ogeler: d.sonKontrol.map((x) => ({
++        anahtar: x.lotNo,
++        ust: x.lotNo,
++        alt: `${x.urunKod} · ${x.parca} parça · ${sayiYaz(x.toplam)} m`,
++        git: yeniAdres("/tablo/uretim-lot", { ac: x.lotNo }),
++      })),
++    });
++  }
++
++  if (depo) {
++    kartlar.push({
++      baslik: "Üretime hazırlanacak işler",
++      rol: "Depo",
++      aciklama: "Reçeteye göre gereken hammaddeyi raftan alın, okutup Hazırla deyin. Operatör hazırlanmayan malzemeyi makineye yükleyemez.",
++      ogeler: (hz.data?.isler || [])
++        .filter((x) => !x.hazir)
++        .map((x) => ({
++          anahtar: x.no,
++          ust: `${x.makineKod} · ${x.no}`,
++          alt: `${x.urunKod} · %${sayiYaz(hazirlikYuzdesi(x), 0)} hazır${x.onayDurum !== "ONAYLANDI" ? " · iş emri onay bekliyor" : ""}`,
++          git: { to: "/depo", search: { sekme: "hareketler", islem: "hazirlik" } },
++        })),
++    });
++    kartlar.push({
++      baslik: "Hattan geri alınacaklar",
++      rol: "Depo",
++      aciklama: "İşi biten ya da iptal edilen bir iş için hazırlanmış ama kullanılmamış ambalajlar. Hattan iade ile depoya geri alın.",
++      ogeler: (hz.data?.iadeBekleyen || []).map((x) => ({
++        anahtar: x.barkod,
++        ust: x.barkod,
++        alt: `${sayiYaz(x.miktar)} ${x.olcuBirimi} · ${x.isEmriNo} (${durumAdi(x.isEmriDurum)})`,
++        git: { to: "/depo", search: { sekme: "hareketler", islem: "iade" } },
++      })),
++    });
++    const yerineKonacak = (dd.data?.birimler || []).filter((p) => p.tasinmali || p.bolge === "YERSIZ");
++    kartlar.push({
++      baslik: "Yerine konacak parçalar",
++      rol: "Depo",
++      aciklama: "Karantina kararı alıp hâlâ rafta görünenler karantina alanına; yeri belirsiz olanlar bir rafa konmalı. Rafa yerleştir'de önce parçayı, sonra yeri okutun.",
++      ogeler: yerineKonacak.map((p) => ({
++        anahtar: p.barkod,
++        ust: p.barkod,
++        alt: `${p.malzemeKod || p.urunKod || ""} · ${sayiYaz(p.miktar)} ${p.olcuBirimi} · ${p.tasinmali ? "karantina alanına taşınacak" : "yeri belirsiz"}`,
++        git: { to: "/depo", search: { sekme: "hareketler", islem: "yerlestir" } },
++        acil: p.tasinmali,
++      })),
++    });
++    kartlar.push({
++      baslik: "Sevk edilecekler",
++      rol: "Depo",
++      aciklama: "Kalitenin onayladığı sevkiyatlar. İrsaliye numarasını yazıp sevk edin.",
++      ogeler: (sv.data || [])
++        .filter((x) => x.onayDurum === "ONAYLANDI")
++        .map((x) => ({
++          anahtar: x.no,
++          ust: x.no,
++          alt: `${tr(x.musteri)} · ${x.birimSayisi} parça · ${sayiYaz(x.toplamMiktar)} ${x.olcuBirimi || ""}`,
++          git: { to: "/tablo/sevkiyat", search: { ac: x.no } },
++        })),
++    });
++  }
++
++  if (sef) {
++    const liste = ie.data || [];
++    kartlar.push({
++      baslik: "Fark açıklaması bekleyen işler",
++      rol: "Üretim şefi",
++      aciklama: "Harcanan hammadde reçeteden %3'ten fazla saptı. İş emrini açıp farkın nedenini yazın.",
++      ogeler: liste.filter((x) => x.durum === "TAMAMLANDI_FARK").map((x) => ({ anahtar: x.no, ust: `${x.makineKod} · ${x.no}`, alt: x.urunKod, git: isEmriAc(x.no), acil: true })),
++    });
++    kartlar.push({
++      baslik: "Duran işler",
++      rol: "Üretim şefi",
++      ogeler: liste.filter((x) => x.durum === "DURAKLATILDI").map((x) => ({ anahtar: x.no, ust: `${x.makineKod} · ${x.no}`, alt: `${x.urunKod} · ${sayiYaz(x.uretilen)} / ${sayiYaz(x.hedefMiktar)} ${x.olcuBirimi}`, git: isEmriAc(x.no) })),
++    });
++  }
++
++  if (operator) {
++    const liste = ie.data || [];
++    const hazirlik = new Map((hz.data?.isler || []).map((x) => [x.no, x]));
++    kartlar.push({
++      baslik: "Makinelerdeki işler",
++      rol: "Operatör",
++      ogeler: liste
++        .filter((x) => MAKINEDE.includes(x.durum))
++        .map((x) => ({
++          anahtar: x.no,
++          ust: `${x.makineKod} · ${x.no}`,
++          alt: `${durumAdi(x.durum)} · ${sayiYaz(x.uretilen)} / ${sayiYaz(x.hedefMiktar)} ${x.olcuBirimi}`,
++          git: isEmriAc(x.no),
++          acil: x.durum === "DURAKLATILDI",
++        })),
++    });
++    kartlar.push({
++      baslik: "Başlamaya hazır işler",
++      rol: "Operatör",
++      aciklama: "Onaylanmış, makineye alınmayı bekleyen işler. Hammaddeyi depo hazırlar; hazırlanmayan malzeme makineye yüklenemez.",
++      ogeler: liste
++        .filter((x) => x.durum === "PLANLANDI" && x.onayDurum === "ONAYLANDI")
++        .map((x) => {
++          const h = hazirlik.get(x.no);
++          return {
++            anahtar: x.no,
++            ust: `${x.makineKod} · ${x.no}`,
++            alt: `${x.urunKod} · ${sayiYaz(x.hedefMiktar)} ${x.olcuBirimi} · ${!h || h.hazir ? "depo hazırladı" : `depo hazırlıyor (%${sayiYaz(hazirlikYuzdesi(h), 0)})`}`,
++            git: isEmriAc(x.no),
++          };
++        }),
++    });
++  }
++
++  const dolu = kartlar.filter((k) => k.ogeler.length > 0);
++  const toplam = dolu.reduce((t, k) => t + k.ogeler.length, 0);
+ 
+   return (
+     <div className="animate-belir">
+       <header className="relative overflow-hidden border-b border-tas-200 bg-white px-8 pb-7 pt-9">
+         <Seritler className="absolute -right-6 top-8 w-56" kalinliklar={[10, 5]} bosluk={5} />
+-        <p className="font-display text-sm font-semibold uppercase tracking-[0.18em] text-unity">Genel bakış</p>
++        <p className="font-display text-sm font-semibold uppercase tracking-[0.18em] text-unity">Bugün</p>
+         <h1 className="mt-1 font-display text-4xl font-bold tracking-tight text-murekkep">
+-          {selamla()}, {tr(oturum.kullanici.adSoyad).split(" ")[0]}
++          {selamla()}, {tr(o.kullanici.adSoyad).split(" ")[0]}
+         </h1>
+         <p className="mt-1.5 text-sm text-tas-500">
+-          {tr(oturum.kullanici.firma.unvan)} ·{" "}
++          {tr(o.kullanici.firma.unvan)} ·{" "}
+           {new Date().toLocaleDateString("tr-TR", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
+         </p>
+       </header>
+ 
+-      <div className="space-y-6 p-8">
+-        {ozet.isError && (
+-          <div className="rounded-lg border border-unity/25 bg-unity-acik px-4 py-3 text-sm text-unity-koyu">
+-            {hataMesaji(ozet.error, "Özet yüklenemedi.")}
+-          </div>
+-        )}
+-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+-          {kartlar.map(({ etiket, deger, birim, alt, ikon: Ikon, vurgu }) => (
+-            <div key={etiket} className="relative overflow-hidden rounded-xl border border-tas-200 bg-white p-5">
+-              {vurgu && <span className="absolute left-0 top-0 h-full w-1 bg-unity" />}
+-              <div className="flex items-center justify-between text-sm text-tas-500">
+-                <span>{etiket}</span>
+-                <Ikon className={vurgu ? "h-4 w-4 text-unity" : "h-4 w-4 text-tas-400"} />
+-              </div>
+-              <div className="mt-2 flex items-baseline gap-1.5">
+-                <span className="sayi font-display text-4xl font-bold text-murekkep">
+-                  {ozet.isLoading ? <span className="inline-block h-9 w-16 animate-pulse rounded bg-tas-100" /> : deger}
+-                </span>
+-                {birim && <span className="text-sm text-tas-400">{birim}</span>}
+-              </div>
+-              {alt && <div className="mt-1 text-xs text-tas-400">{alt}</div>}
++      <div className="space-y-8 p-8">
++        <section>
++          <h2 className="mb-3 flex items-center gap-2 font-display text-2xl font-bold text-murekkep">
++            Yapılacaklar
++            {toplam > 0 && <span className="rounded-full bg-unity px-2 text-sm font-bold text-white">{toplam}</span>}
++          </h2>
++          {!!hata && <p className="mb-3 text-sm text-unity">{hataMesaji(hata, "Bekleyen işlerin bir kısmı yüklenemedi.")}</p>}
++          {dolu.length > 0 ? (
++            <div className="grid items-start gap-4 lg:grid-cols-2 2xl:grid-cols-3">
++              {dolu.map((k) => (
++                <IsKarti key={`${k.rol}-${k.baslik}`} kart={k} />
++              ))}
+             </div>
+-          ))}
+-        </div>
+-        <OlcumBekleyenler />
+-        <Gorevlerim />
++          ) : yukleniyor ? (
++            <div className="h-24 animate-pulse rounded-xl bg-tas-100" />
++          ) : (
++            <div className="flex items-center gap-3 rounded-xl border border-tas-200 bg-white px-5 py-6 text-sm text-tas-500">
++              <CheckCircle2 className="h-5 w-5 text-uygun" /> Bekleyen işiniz yok.
++            </div>
++          )}
++        </section>
++
++        {ozetGorur && <FabrikaOzeti />}
+         <SonOlaylar />
+       </div>
+     </div>
+   );
+ }
+ 
+-function SonOlaylar() {
++function IsKarti({ kart }: { kart: Kart }) {
++  const acil = kart.ogeler.some((x) => x.acil);
++  return (
++    <section className={cn("overflow-hidden rounded-xl border bg-white", acil ? "border-unity/50" : "border-tas-200")}>
++      <div className="flex items-center justify-between gap-3 border-b border-tas-100 px-4 py-3">
++        <h3 className="flex items-center gap-2 font-semibold text-murekkep">
++          {kart.baslik}
++          <span className="rounded-full bg-unity px-2 text-xs font-bold text-white">{kart.ogeler.length}</span>
++          <SoruIsareti metin={kart.aciklama} />
++        </h3>
++        <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wider text-tas-400">{kart.rol}</span>
++      </div>
++      <ul className="max-h-72 divide-y divide-tas-100 overflow-y-auto">
++        {kart.ogeler.map((x) => (
++          <li key={x.anahtar}>
++            <Link to={x.git.to} search={x.git.search} className="group flex items-center gap-3 px-4 py-2.5 hover:bg-tas-50">
++              <span className="min-w-0 flex-1">
++                <span className="block font-mono text-xs font-semibold text-murekkep">{x.ust}</span>
++                <span className={cn("block truncate text-xs", x.acil ? "font-semibold text-unity" : "text-tas-500")}>{x.alt}</span>
++              </span>
++              <ArrowRight className="h-4 w-4 shrink-0 text-tas-300 transition group-hover:translate-x-0.5 group-hover:text-unity" />
++            </Link>
++          </li>
++        ))}
++      </ul>
++    </section>
++  );
++}
++
++// Fabrikanin anlik ozeti (yonetim, kalite, sef). Kutuya tiklayinca ilgili ekran acilir.
++function FabrikaOzeti() {
++  const ozet = useQuery({ queryKey: ["panel", "ozet"], queryFn: () => api<Ozet>("/panel/ozet"), refetchInterval: 30_000 });
++  const o = ozet.data;
++  const sayi = (n?: number) => (n === undefined ? "–" : n.toLocaleString("tr-TR"));
++  const kutular: { etiket: string; deger: string; birim?: string; alt?: string; ikon: typeof Factory; vurgu?: boolean; git: { to: any; search: any } }[] = [
++    { etiket: "Bugün üretilen", deger: sayi(o?.bugunUretilen), birim: "m", ikon: Factory, git: yeniAdres("/tablo/uretim-lot") },
++    { etiket: "Aktif iş emri", deger: sayi(o?.aktifIsEmri), alt: `${sayi(o?.planlananIsEmri)} planlandı · ${sayi(o?.olcumBekleyen)} makara ölçümü bekliyor`, ikon: Timer, vurgu: !!o?.olcumBekleyen, git: yeniAdres("/tablo/uretim-emri") },
++    { etiket: "Kalite onayı bekleyen", deger: sayi(o?.kaliteBekleyen), ikon: ClipboardCheck, vurgu: !!o?.kaliteBekleyen, git: yeniAdres("/tablo/kalite-kontrol") },
++    { etiket: "Karantina kararı bekleyen", deger: sayi(o?.kararBekleyen), ikon: ShieldAlert, vurgu: !!o?.kararBekleyen, git: yeniAdres("/tablo/karantina-red") },
++    { etiket: "Hammadde kontrolü bekleyen", deger: sayi(o?.hammaddeKontrolBekleyen), ikon: PackageSearch, git: yeniAdres("/tablo/hammadde") },
++    { etiket: "Blokeli birim", deger: sayi(o?.blokeBirim), alt: `${sayi(o?.blokeLot)} lot`, ikon: AlertOctagon, vurgu: !!o?.blokeBirim, git: yeniAdres("/geri-cagirma") },
++  ];
++  return (
++    <section>
++      <h2 className="mb-3 font-display text-2xl font-bold text-murekkep">Fabrikada durum</h2>
++      {ozet.isError && <p className="mb-3 text-sm text-unity">{hataMesaji(ozet.error, "Özet yüklenemedi.")}</p>}
++      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
++        {kutular.map(({ etiket, deger, birim, alt, ikon: Ikon, vurgu, git }) => (
++          <Link key={etiket} to={git.to} search={git.search} className="relative overflow-hidden rounded-xl border border-tas-200 bg-white p-5 transition hover:border-tas-300 hover:shadow-sm">
++            {vurgu && <span className="absolute left-0 top-0 h-full w-1 bg-unity" />}
++            <div className="flex items-center justify-between text-sm text-tas-500">
++              <span>{etiket}</span>
++              <Ikon className={vurgu ? "h-4 w-4 text-unity" : "h-4 w-4 text-tas-400"} />
++            </div>
++            <div className="mt-2 flex items-baseline gap-1.5">
++              <span className="sayi font-display text-4xl font-bold text-murekkep">
++                {ozet.isLoading ? <span className="inline-block h-9 w-16 animate-pulse rounded bg-tas-100" /> : deger}
++              </span>
++              {birim && <span className="text-sm text-tas-400">{birim}</span>}
++            </div>
++            {alt && <div className="mt-1 text-xs text-tas-400">{alt}</div>}
++          </Link>
++        ))}
++      </div>
++    </section>
++  );
++}
++
++function SonOlaylar(): ReactNode {
+   const s = useQuery({ queryKey: ["panel", "olaylar", 12], queryFn: () => api<SonOlay[]>("/panel/olaylar?limit=12"), refetchInterval: 30_000 });
+   return (
+     <div className="grid items-start gap-6 xl:grid-cols-[1fr_1.4fr]">
+@@ -133,97 +409,3 @@ function SonOlaylar() {
+     </div>
+   );
+ }
+-
+-// Makara degisti, yeni makaranin olcumu bekleniyor (makine cinsi kurali). Gecikenler kirmizi.
+-function OlcumBekleyenler() {
+-  const q = useQuery({
+-    queryKey: ["kalite", "bekleyenler"],
+-    queryFn: () => api<{ makaraOlcumu: { no: string; urunKod: string; makineKod: string; bekleyenDk: number | null; uyariDk: number; gecikti: boolean }[] }>("/kalite/bekleyenler"),
+-    refetchInterval: 20_000,
+-  });
+-  const liste = q.data?.makaraOlcumu || [];
+-  if (!liste.length) return null;
+-  const geciken = liste.filter((x) => x.gecikti).length;
+-  return (
+-    <section className={geciken ? "overflow-hidden rounded-xl border-2 border-unity/60 bg-white" : "overflow-hidden rounded-xl border border-tas-200 bg-white"}>
+-      <div className="flex items-center justify-between border-b border-tas-100 px-5 py-3">
+-        <h2 className="flex items-center gap-2 font-display text-xl font-bold text-murekkep">
+-          Makara ölçümü bekleyen makineler
+-          <span className="rounded-full bg-unity px-2 text-sm font-bold text-white">{liste.length}</span>
+-        </h2>
+-        <span className="text-xs text-tas-400">{geciken ? `${geciken} tanesi süreyi aştı` : "Yeni makara takıldı; ölçüm uygun çıkmadan sonraki makara kapatılamaz"}</span>
+-      </div>
+-      <ul className="divide-y divide-tas-100">
+-        {liste.map((x) => (
+-          <li key={x.no}>
+-            <Link to={"/tablo/uretim-emri" as any} search={{ ac: x.no } as any} className="group flex items-center gap-4 px-5 py-3 text-sm transition hover:bg-tas-50">
+-              <span className="w-14 shrink-0 font-mono text-xs font-bold text-murekkep">{x.makineKod}</span>
+-              <span className="min-w-0 flex-1">
+-                <span className="font-mono text-xs font-semibold text-murekkep">{x.no}</span>
+-                <span className="ml-2 text-tas-500">{x.urunKod}</span>
+-              </span>
+-              <span className={x.gecikti ? "text-xs font-bold text-unity" : "text-xs text-tas-500"}>
+-                {x.bekleyenDk !== null ? `${x.bekleyenDk.toLocaleString("tr-TR")} dk` : "bekliyor"}
+-                {x.gecikti ? ` (sınır ${x.uyariDk} dk)` : ""}
+-              </span>
+-              <ArrowRight className="h-4 w-4 text-tas-300 transition group-hover:translate-x-0.5 group-hover:text-unity" />
+-            </Link>
+-          </li>
+-        ))}
+-      </ul>
+-    </section>
+-  );
+-}
+-
+-// Bana atanmis, karar bekleyen onaylar (eski Genel Bakis'taki "Gorevlerim")
+-function Gorevlerim() {
+-  const g = useQuery({
+-    queryKey: ["onaylar", "benim"],
+-    queryFn: () => api<Onay[]>("/onaylar?benim=1&durum=BEKLIYOR,ASKIDA"),
+-    refetchInterval: 30_000,
+-  });
+-  const liste = g.data || [];
+-  const toplam = liste.length;
+-  return (
+-    <section className="overflow-hidden rounded-xl border border-tas-200 bg-white">
+-      <div className="flex items-center justify-between border-b border-tas-100 px-5 py-3">
+-        <h2 className="flex items-center gap-2 font-display text-xl font-bold text-murekkep">
+-          Görevlerim
+-          {toplam > 0 && <span className="rounded-full bg-unity px-2 text-sm font-bold text-white">{toplam}</span>}
+-        </h2>
+-        <span className="text-xs text-tas-400">Onayınızı bekleyen kayıtlar</span>
+-      </div>
+-      {g.isError && <p className="px-5 py-4 text-sm text-unity">{hataMesaji(g.error, "Görevler yüklenemedi.")}</p>}
+-      {!g.isLoading && !g.isError && !toplam && (
+-        <div className="flex items-center gap-3 px-5 py-6 text-sm text-tas-400">
+-          <Inbox className="h-5 w-5" /> Onayınızı bekleyen kayıt yok.
+-        </div>
+-      )}
+-      <ul className="divide-y divide-tas-100">
+-        {liste.map((o) => {
+-          const form = ONAY_FORMU[o.kayitTuru];
+-          return (
+-            <li key={o.id}>
+-              <Link
+-                to={`/tablo/${form.slug}` as any}
+-                search={{ ac: o.kayitNo } as any}
+-                className="group flex items-center gap-4 px-5 py-3 text-sm transition hover:bg-tas-50"
+-              >
+-                <span className="w-12 shrink-0 font-mono text-xs font-bold text-unity">{form.kod}</span>
+-                <span className="min-w-0 flex-1">
+-                  <span className="font-mono text-xs font-semibold text-murekkep">{o.kayitNo}</span>
+-                  <span className="ml-2 text-tas-500">{form.ad}</span>
+-                  <span className="block text-[11px] text-tas-400">
+-                    {tr(o.olusturanAd)} gönderdi · {tarihSaat(o.olusturmaZamani)}
+-                  </span>
+-                </span>
+-                <OnayRozeti durum={o.durum} />
+-                <ArrowRight className="h-4 w-4 text-tas-300 transition group-hover:translate-x-0.5 group-hover:text-unity" />
+-              </Link>
+-            </li>
+-          );
+-        })}
+-      </ul>
+-    </section>
+-  );
+-}
+diff --git a/frontend/src/routes/_panel.raporlar.tsx b/frontend/src/routes/_panel.raporlar.tsx
+new file mode 100644
+index 00000000..709fad0b
+--- /dev/null
++++ b/frontend/src/routes/_panel.raporlar.tsx
+@@ -0,0 +1,21 @@
++// Raporlar (Paket 2): performans gostergeleri ve uretim ozeti. Kayit girilmez, yalnizca okunur.
++import { createFileRoute } from "@tanstack/react-router";
++import { AlanSayfasi } from "@/components/iso/AlanSayfasi";
++import { KpiPaneli } from "./_panel.kpi";
++import { UretimOzeti } from "./_panel.yonetim-paneli";
++
++export const Route = createFileRoute("/_panel/raporlar")({ component: Raporlar });
++
++function Raporlar() {
++  return (
++    <AlanSayfasi
++      yol="/raporlar"
++      baslik="Raporlar"
++      aciklama="Kalite hedefleri ve üretimin dökümü. Her sayı kayıtlardan hesaplanır."
++      icerikler={[
++        { k: "performans", icerik: () => <KpiPaneli /> },
++        { k: "uretim-ozeti", icerik: () => <UretimOzeti /> },
++      ]}
++    />
++  );
++}
+diff --git a/frontend/src/routes/_panel.sevkiyat.tsx b/frontend/src/routes/_panel.sevkiyat.tsx
+index b86a0594..7bf1672d 100644
+--- a/frontend/src/routes/_panel.sevkiyat.tsx
++++ b/frontend/src/routes/_panel.sevkiyat.tsx
+@@ -77,7 +77,7 @@ function Sevkiyat() {
+ 
+   return (
+     <div className="animate-belir">
+-      <PageHeader eyebrow={table.code} title={table.title} description={table.description} />
++      <PageHeader eyebrow="Sevkiyat" title={table.title} description={table.description} />
+       <div className="p-8">
+         <KayitTablosu
+           table={table}
+@@ -125,7 +125,7 @@ function YeniSevkiyat({ kapat, acildi }: { kapat: () => void; acildi: (no: strin
+   return (
+     <Dialog open onOpenChange={(o) => !o && kapat()}>
+       <DialogContent className="max-w-2xl p-0">
+-        <PencereBasligi ust="F-06 · Sevkiyat" baslik="Yeni sevkiyat" aciklama="Açtıktan sonra parçaları barkodla okutarak eklersiniz. Onaylanan sevkiyat sevk edilir." />
++        <PencereBasligi ust="Sevkiyat" baslik="Yeni sevkiyat" aciklama="Açtıktan sonra parçaları barkodla okutarak eklersiniz. Onaylanan sevkiyat sevk edilir." />
+         <form
+           onSubmit={(e) => {
+             e.preventDefault();
+@@ -235,7 +235,7 @@ function SevkAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: SevkSa
+     <Dialog open onOpenChange={(o) => !o && kapat()}>
+       <DialogContent className="max-h-[94vh] max-w-6xl overflow-y-auto p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
+         <PencereBasligi
+-          ust="F-06 · Sevkiyat"
++          ust="Sevkiyat"
+           baslik={no}
+           mono
+           ustuCizili={d?.sevkiyat.durum === "IPTAL"}
+diff --git a/frontend/src/routes/_panel.surec.tsx b/frontend/src/routes/_panel.surec.tsx
+index 0b93f76c..0481c68b 100644
+--- a/frontend/src/routes/_panel.surec.tsx
++++ b/frontend/src/routes/_panel.surec.tsx
+@@ -1,7 +1,8 @@
+ // Surec akislari (ISO 9001 4.4): her senaryoda kim, hangi ekranda, hangi dugmeye basar, ne yapar ve sistem neyi durdurur.
+ // Yeni personel kendi rolunu secip yalnizca kendi adimlarini one cikarabilir. Her adimdaki ekran adina tiklayinca o ekran acilir.
+ // Demo verisi yukluyse her senaryonun altinda "demoda gormek icin" baglantisi vardir (firma ayarlarindaki demo.ornekler).
+-import { createFileRoute, Link } from "@tanstack/react-router";
++import { createFileRoute, Link, redirect } from "@tanstack/react-router";
++import { eskiAdres } from "@/lib/menu";
+ import { useState } from "react";
+ import { ArrowDown, ExternalLink, Lock, PlayCircle } from "lucide-react";
+ import { PageHeader } from "@/components/iso/PageHeader";
+@@ -9,7 +10,13 @@ import { cn } from "@/lib/utils";
+ import { useOturum } from "@/lib/oturum";
+ import { useTanimlar } from "@/lib/tanimlar";
+ 
+-export const Route = createFileRoute("/_panel/surec")({ component: Surec });
++// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
++export const Route = createFileRoute("/_panel/surec")({
++  beforeLoad: ({ search }) => {
++    throw redirect(eskiAdres("/surec", search));
++  },
++  component: Surec,
++});
+ 
+ type RolAd = "Depo" | "Operatör" | "Üretim şefi" | "Kalite" | "Yönetim" | "Sistem" | "Bakım";
+ type Adim = {
+@@ -52,22 +59,22 @@ const AKISLAR: Akis[] = [
+     demoAciklama: "Sorunsuz bir işin bütün hikâyesi",
+     adimlar: [
+       { rol: "Depo", ekran: "Depo → Mal kabul", yol: "/depo?sekme=mal-kabul", dugme: "Yeni mal kabul", ne: "Gelen kamyonu tek seferde girer: tedarikçi, irsaliye ve fatura no, belgeler (fatura, irsaliye, sertifika). Her hammadde ayrı kalemdir; tek tek paket, palet üzerinde paketler ya da bütün palet olarak girilir ve rafı seçilir. Palete ve her pakete etiket çıkar; etiketleri yapıştırır.", durdurur: "Askıya alınmış tedarikçiden mal kabul edilemez.", kod: "TEDARIKCI_ASKIDA" },
+-      { rol: "Kalite", ekran: "Genel Bakış → bana atanan onaylar", yol: "/panel", ne: "Malzemeyi kontrol eder: kabul, karantina ya da ret.", durdurur: "Malı kabul eden depocu kendi kaydını onaylayamaz (dört göz kuralı)." },
+-      { rol: "Üretim şefi", ekran: "Üretim Emri (F-02)", yol: "/tablo/uretim-emri", dugme: "Yeni Kayıt", ne: "Makineyi ve üretilecek ürünü seçer (her ürün her makinede üretilebilir), kaç metre üretileceğini girer ve onaylayacak kaliteciyi seçer. Ürünün reçetesi bu işe kopyalanır; gerekirse yalnızca bu iş için değiştirilir (gerekçeyle). Sistem ne kadar hammadde gerektiğini (varsa fire payıyla) hemen hesaplar.", durdurur: "Depoda yeterli onaylı hammadde yoksa (başka işlere ayrılan düşüldükten sonra) iş emri açılamaz. Ürünün reçetesi ya da kontrol planı eksikse de açılamaz.", kod: "STOK_YETERSIZ" },
+-      { rol: "Kalite", ekran: "Genel Bakış → bana atanan onaylar", yol: "/panel", ne: "İş emrini onaylar.", durdurur: "Onaylanmamış iş emri başlatılamaz. Onaydan sonra miktar ya da makine değişirse onay sıfırlanır.", kod: "ONAY_BEKLIYOR" },
++      { rol: "Kalite", ekran: "Bugün → Onayınızı bekleyenler", yol: "/panel", ne: "Malzemeyi kontrol eder: kabul, karantina ya da ret.", durdurur: "Malı kabul eden depocu kendi kaydını onaylayamaz (dört göz kuralı)." },
++      { rol: "Üretim şefi", ekran: "Üretim → İş emirleri", yol: "/uretim?sekme=is-emirleri", dugme: "Yeni Kayıt", ne: "Makineyi ve üretilecek ürünü seçer (her ürün her makinede üretilebilir), kaç metre üretileceğini girer ve onaylayacak kaliteciyi seçer. Ürünün reçetesi bu işe kopyalanır; gerekirse yalnızca bu iş için değiştirilir (gerekçeyle). Sistem ne kadar hammadde gerektiğini (varsa fire payıyla) hemen hesaplar.", durdurur: "Depoda yeterli onaylı hammadde yoksa (başka işlere ayrılan düşüldükten sonra) iş emri açılamaz. Ürünün reçetesi ya da kontrol planı eksikse de açılamaz.", kod: "STOK_YETERSIZ" },
++      { rol: "Kalite", ekran: "Bugün → Onayınızı bekleyenler", yol: "/panel", ne: "İş emrini onaylar.", durdurur: "Onaylanmamış iş emri başlatılamaz. Onaydan sonra miktar ya da makine değişirse onay sıfırlanır.", kod: "ONAY_BEKLIYOR" },
+       { rol: "Depo", ekran: "Depo → Hareketler → İş emri hazırlığı", yol: "/depo?sekme=hareketler&islem=hazirlik", dugme: "Hazırla", ne: "Açılan iş önüne düşer: reçeteye göre ne kadar hammadde gerektiği ve hangi raftan alınacağı yazar. Ambalajları raftan alır, okutur ve makine yanına koyar; stoktan düşer. Bobinin bir kısmı alınırsa sistem bobini böler, alınan kısma yeni etiket çıkar.", durdurur: "Kalitenin kabul etmediği malzeme hazırlanamaz; reçetede olmayan malzeme bu işe hazırlanamaz.", kod: "ONAYSIZ_MALZEME" },
+-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emrini aç", yol: "/tablo/uretim-emri", dugme: "Başlat, sonra Hammadde okut", ne: "İşi başlatır, depo tarafından hazırlanıp makine yanına konan bobinleri okutup makineye takar.", durdurur: "Depo bu iş için hazırlamadığı bobin makineye yüklenemez; makinede başka bir iş çalışıyorsa ikinci iş başlatılamaz.", kod: "DEPO_HAZIRLAMADI" },
+-      { rol: "Kalite", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "İlk parça kontrolü", ne: "Makineden çıkan ilk ürünü kontrol planındaki değerlerle ölçer. Uygunsa seri üretim başlar; değilse ayar düzeltilip tekrar ölçülür. İlk parça sadece işin başında istenir.", durdurur: "Kalibrasyonu geçmiş aletle ölçüm girilemez.", kod: "KALIBRASYON_GECMIS" },
+-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Karantinaya ayır", ne: "Sorunlu kısım çıkarsa keser, hata kodunu ve metresini yazıp karantina etiketi yapıştırır. Makine cinsinde 'süreye göre' seçildiyse en geç o kadar dakikada bir proses ölçümü de girer.", durdurur: "Süreye göre ölçüm gecikmişse makara (top) kapatılamaz.", kod: "PROSES_OLCUM_GECIKTI" },
+-      { rol: "Operatör", ekran: "Üretim Lot (F-03) ya da Üretim Emri (F-02)", yol: "/tablo/uretim-lot", dugme: "Makara bitti", ne: "Dolan makaranın (topun) metresini yazar; sistem lot numarası verir, etiketini çıkarır. Yeni makarayı takar.", durdurur: "Makinedeki hammadde sonradan karantinaya alındıysa makara kapatılamaz.", kod: "HAMMADDE_ONAYSIZ" },
+-      { rol: "Kalite", ekran: "Kalite Kontrol (F-05) → bekleyen işler → Makara ölçümü", yol: "/tablo/kalite-kontrol", dugme: "Yeni makara ölçümü", ne: "Makine cinsinde 'makara değişiminde' seçildiyse iş kaliteye paslanır: kalite yeni makaranın başından ölçer. Uygunsa üretim sürer; sınır dışıysa iş durur, ayar düzeltilip yeniden ölçülür. Her makaranın ölçümü ayrıdır; ölçüm makaranın etiketine ve Ürün Hikâyesi'ne yazılır.", durdurur: "Yeni makara ölçülmeden bir sonraki makara kapatılamaz. Kalite belirlenen sürede ölçmezse makine kırmızı yanar.", kod: "MAKARA_OLCUMU_BEKLIYOR" },
+-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "İşi bitir", ne: "Artan malzemeyi tartıp yazar, depoya geri gönderir. Sistem harcanan hammaddeyi reçeteyle karşılaştırır: fark %3'ü geçerse şeften açıklama ister." },
+-      { rol: "Kalite", ekran: "Üretim Lot (F-03)", yol: "/tablo/uretim-lot", dugme: "Numune al", ne: "Topun kendisinden şahit numune alır ve numune dolabına koyar. Yıllar sonra şikâyet gelirse bu numuneye bakılır.", durdurur: "Numune alınmadan top kesilemez.", kod: "NUMUNE_YOK" },
+-      { rol: "Operatör", ekran: "Üretim Lot (F-03)", yol: "/tablo/uretim-lot", dugme: "Kes ve etiket bas", ne: "Topu müşterinin istediği boylarda keser (örneğin 100'er metre). Her parça aynı lotun -01, -02 diye numaralanan bir parçası olur.", durdurur: "Parçaların toplamı topu aşamaz; ölçüm sınır dışıysa top kesilmez, karantinaya gider.", kod: "KESIM_FAZLA" },
+-      { rol: "Kalite", ekran: "Kalite Kontrol (F-05)", yol: "/tablo/kalite-kontrol", dugme: "Son kontrol", ne: "Parçaları müşteriye gitmeden son kez kontrol eder: serbest, karantina ya da ret.", durdurur: "Bloke edilmiş parça serbest bırakılamaz.", kod: "BLOKE" },
+-      { rol: "Depo", ekran: "Sevkiyat (F-06)", yol: "/tablo/sevkiyat", dugme: "Yeni sevkiyat", ne: "Müşteriyi seçer, gönderilecek parçaları tek tek okutur ve kaliteye onaya gönderir.", durdurur: "Serbest bırakılmamış, karantinadaki ya da bloke parça okutulamaz." },
+-      { rol: "Kalite", ekran: "Genel Bakış → bana atanan onaylar", yol: "/panel", ne: "Yükü onaylar.", durdurur: "Onaydan sonra yüke parça eklenirse onay sıfırlanır.", kod: "ONAY_BEKLIYOR" },
+-      { rol: "Depo", ekran: "Sevkiyat (F-06)", yol: "/tablo/sevkiyat", dugme: "Sevk et", ne: "İrsaliye numarasını yazıp sevk eder. Artık Ürün Hikâyesi'nde bu parçanın hangi müşteriye gittiği görünür." },
++      { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emrini aç", yol: "/uretim?sekme=is-emirleri", dugme: "Başlat, sonra Hammadde okut", ne: "İşi başlatır, depo tarafından hazırlanıp makine yanına konan bobinleri okutup makineye takar.", durdurur: "Depo bu iş için hazırlamadığı bobin makineye yüklenemez; makinede başka bir iş çalışıyorsa ikinci iş başlatılamaz.", kod: "DEPO_HAZIRLAMADI" },
++      { rol: "Kalite", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "İlk parça kontrolü", ne: "Makineden çıkan ilk ürünü kontrol planındaki değerlerle ölçer. Uygunsa seri üretim başlar; değilse ayar düzeltilip tekrar ölçülür. İlk parça sadece işin başında istenir.", durdurur: "Kalibrasyonu geçmiş aletle ölçüm girilemez.", kod: "KALIBRASYON_GECMIS" },
++      { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "Karantinaya ayır", ne: "Sorunlu kısım çıkarsa keser, hata kodunu ve metresini yazıp karantina etiketi yapıştırır. Makine cinsinde 'süreye göre' seçildiyse en geç o kadar dakikada bir proses ölçümü de girer.", durdurur: "Süreye göre ölçüm gecikmişse makara (top) kapatılamaz.", kod: "PROSES_OLCUM_GECIKTI" },
++      { rol: "Operatör", ekran: "Üretim → Toplar ve kesim (ya da İş emirleri)", yol: "/uretim?sekme=toplar", dugme: "Makara bitti", ne: "Dolan makaranın (topun) metresini yazar; sistem lot numarası verir, etiketini çıkarır. Yeni makarayı takar.", durdurur: "Makinedeki hammadde sonradan karantinaya alındıysa makara kapatılamaz.", kod: "HAMMADDE_ONAYSIZ" },
++      { rol: "Kalite", ekran: "Bugün → Makara ölçümü", yol: "/panel", dugme: "Yeni makara ölçümü", ne: "Makine cinsinde 'makara değişiminde' seçildiyse iş kaliteye paslanır: kalite yeni makaranın başından ölçer. Uygunsa üretim sürer; sınır dışıysa iş durur, ayar düzeltilip yeniden ölçülür. Her makaranın ölçümü ayrıdır; ölçüm makaranın etiketine ve Ürün Hikâyesi'ne yazılır.", durdurur: "Yeni makara ölçülmeden bir sonraki makara kapatılamaz. Kalite belirlenen sürede ölçmezse makine kırmızı yanar.", kod: "MAKARA_OLCUMU_BEKLIYOR" },
++      { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "İşi bitir", ne: "Artan malzemeyi tartıp yazar, depoya geri gönderir. Sistem harcanan hammaddeyi reçeteyle karşılaştırır: fark %3'ü geçerse şeften açıklama ister." },
++      { rol: "Kalite", ekran: "Üretim → Toplar ve kesim", yol: "/uretim?sekme=toplar", dugme: "Numune al", ne: "Topun kendisinden şahit numune alır ve numune dolabına koyar. Yıllar sonra şikâyet gelirse bu numuneye bakılır.", durdurur: "Numune alınmadan top kesilemez.", kod: "NUMUNE_YOK" },
++      { rol: "Operatör", ekran: "Üretim → Toplar ve kesim", yol: "/uretim?sekme=toplar", dugme: "Kes ve etiket bas", ne: "Topu müşterinin istediği boylarda keser (örneğin 100'er metre). Her parça aynı lotun -01, -02 diye numaralanan bir parçası olur.", durdurur: "Parçaların toplamı topu aşamaz; ölçüm sınır dışıysa top kesilmez, karantinaya gider.", kod: "KESIM_FAZLA" },
++      { rol: "Kalite", ekran: "Kalite → Son kontrol", yol: "/kalite?sekme=son-kontrol", dugme: "Son kontrol", ne: "Parçaları müşteriye gitmeden son kez kontrol eder: serbest, karantina ya da ret.", durdurur: "Bloke edilmiş parça serbest bırakılamaz.", kod: "BLOKE" },
++      { rol: "Depo", ekran: "Sevkiyat", yol: "/tablo/sevkiyat", dugme: "Yeni sevkiyat", ne: "Müşteriyi seçer, gönderilecek parçaları tek tek okutur ve kaliteye onaya gönderir.", durdurur: "Serbest bırakılmamış, karantinadaki ya da bloke parça okutulamaz." },
++      { rol: "Kalite", ekran: "Bugün → Onayınızı bekleyenler", yol: "/panel", ne: "Yükü onaylar.", durdurur: "Onaydan sonra yüke parça eklenirse onay sıfırlanır.", kod: "ONAY_BEKLIYOR" },
++      { rol: "Depo", ekran: "Sevkiyat", yol: "/tablo/sevkiyat", dugme: "Sevk et", ne: "İrsaliye numarasını yazıp sevk eder. Artık Ürün Hikâyesi'nde bu parçanın hangi müşteriye gittiği görünür." },
+     ],
+   },
+   {
+@@ -81,7 +88,7 @@ const AKISLAR: Akis[] = [
+       { rol: "Depo", ekran: "Depo → Mal kabul", yol: "/depo?sekme=mal-kabul", dugme: "Yeni mal kabul", ne: "Malzemeyi normal şekilde kabul eder ve kaliteye onaya gönderir." },
+       { rol: "Kalite", ekran: "Depo → Mal kabul", yol: "/depo?sekme=mal-kabul", ne: "Ölçer; sertifikayla uyuşmuyorsa ret ya da karantina der ve nedenini yazar." },
+       { rol: "Sistem", ne: "Bu partinin bütün ambalajları kilitlenir.", durdurur: "Reddedilen ya da karantinadaki malzeme depodan çekilemez, makineye okutulamaz.", kod: "ONAYSIZ_MALZEME" },
+-      { rol: "Kalite", ekran: "KYS Kayıtları → Tedarikçi", yol: "/kys", ne: "Dönem sonunda tedarikçiyi değerlendirir. Kalite puanını elle girmez: sistem o dönemde gelen partilerden kaçının ilk seferde kabul edildiğine bakarak hesaplar. 60 puanın altı askıya alınır." },
++      { rol: "Kalite", ekran: "Kalite → KYS → Tedarikçi değerlendirme", yol: "/kalite?sekme=kys", ne: "Dönem sonunda tedarikçiyi değerlendirir. Kalite puanını elle girmez: sistem o dönemde gelen partilerden kaçının ilk seferde kabul edildiğine bakarak hesaplar. 60 puanın altı askıya alınır." },
+     ],
+   },
+   {
+@@ -92,12 +99,12 @@ const AKISLAR: Akis[] = [
+     demo: "ariza",
+     demoAciklama: "Arıza kayıtları ve makine kartı",
+     adimlar: [
+-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Duraklat", ne: "İşi duraklatır, nedenini yazar (örneğin \"tahrik kayışı koptu\"). Makineler ekranında makine turuncu görünür." },
+-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Karantinaya ayır", ne: "Arıza sırasında çıkan şüpheli ürünü keser, karantina etiketi yapıştırır." },
++      { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "Duraklat", ne: "İşi duraklatır, nedenini yazar (örneğin \"tahrik kayışı koptu\"). Makineler ekranında makine turuncu görünür." },
++      { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "Karantinaya ayır", ne: "Arıza sırasında çıkan şüpheli ürünü keser, karantina etiketi yapıştırır." },
+       { rol: "Bakım", ne: "Arızayı giderir." },
+-      { rol: "Üretim şefi", ekran: "KYS Kayıtları → Bakım / arıza", yol: "/kys", ne: "Makineyi, tarihi, arızayı, yapılan işi, kullanılan parçayı ve makinenin kaç dakika durduğunu girer. Kayıt sonradan değiştirilemez." },
+-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Devam et", ne: "İş kaldığı yerden sürer; ilk parça yeniden istenmez." },
+-      { rol: "Yönetim", ekran: "Performans (KPI)", yol: "/kpi", ne: "Makine kullanılabilirliği arıza dakikaları kadar düşer. Makine kartında son 7 günün bakım ve arızaları görünür." },
++      { rol: "Üretim şefi", ekran: "Kalite → KYS → Bakım / arıza", yol: "/kalite?sekme=kys", ne: "Makineyi, tarihi, arızayı, yapılan işi, kullanılan parçayı ve makinenin kaç dakika durduğunu girer. Kayıt sonradan değiştirilemez." },
++      { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "Devam et", ne: "İş kaldığı yerden sürer; ilk parça yeniden istenmez." },
++      { rol: "Yönetim", ekran: "Raporlar → Performans", yol: "/raporlar?sekme=performans", ne: "Makine kullanılabilirliği arıza dakikaları kadar düşer. Makine kartında son 7 günün bakım ve arızaları görünür." },
+     ],
+   },
+   {
+@@ -108,10 +115,10 @@ const AKISLAR: Akis[] = [
+     demo: "proses",
+     demoAciklama: "Ölçü kaçtığı için kendiliğinden duran iş",
+     adimlar: [
+-      { rol: "Kalite", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Yeni makara ölçümü / Proses ölçümü", ne: "Ölçümü girer; bir değer sınır dışı (örneğin dış çap 10,5 mm, sınır 10,3). Makara kuralında ölçümü makine cinsinde seçilen kişi (yalnızca kalite ya da kalite veya operatör) yapar." },
++      { rol: "Kalite", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "Yeni makara ölçümü / Proses ölçümü", ne: "Ölçümü girer; bir değer sınır dışı (örneğin dış çap 10,5 mm, sınır 10,3). Makara kuralında ölçümü makine cinsinde seçilen kişi (yalnızca kalite ya da kalite veya operatör) yapar." },
+       { rol: "Sistem", ne: "İş emri kendiliğinden duraklatılır. Son uygun ölçümden bu yana üretilenler şüpheli olarak bildirilir." },
+-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Karantinaya ayır", ne: "Şüpheli kısmı keser ve karantinaya ayırır." },
+-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Devam et", ne: "Ayarı düzeltir ve işi sürdürür. Makara kuralında iş yeniden kaliteye paslanır ve kalite tekrar ölçer; süre kuralında operatör yeni bir proses ölçümü yapar.", durdurur: "Uygun bir ölçüm girilmeden makara (top) kapatılamaz.", kod: "PROSES_UYGUN_DEGIL" },
++      { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "Karantinaya ayır", ne: "Şüpheli kısmı keser ve karantinaya ayırır." },
++      { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "Devam et", ne: "Ayarı düzeltir ve işi sürdürür. Makara kuralında iş yeniden kaliteye paslanır ve kalite tekrar ölçer; süre kuralında operatör yeni bir proses ölçümü yapar.", durdurur: "Uygun bir ölçüm girilmeden makara (top) kapatılamaz.", kod: "PROSES_UYGUN_DEGIL" },
+     ],
+   },
+   {
+@@ -122,10 +129,10 @@ const AKISLAR: Akis[] = [
+     demo: "karantina",
+     demoAciklama: "Üç farklı karar ve bir bekleyen",
+     adimlar: [
+-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Karantinaya ayır", ne: "Sorunlu kısmı keser, hata kodunu ve metresini yazar, karantina etiketini yapıştırır." },
++      { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "Karantinaya ayır", ne: "Sorunlu kısmı keser, hata kodunu ve metresini yazar, karantina etiketini yapıştırır." },
+       { rol: "Depo", ekran: "Depo → Hareketler → Rafa yerleştir", yol: "/depo?sekme=hareketler&islem=yerlestir", ne: "Karantina etiketli ürünü karantina alanına koyar.", durdurur: "Karar bekleyen ürün normal rafa konamaz." },
+-      { rol: "Kalite", ekran: "Karantina / Red (F-04)", yol: "/tablo/karantina-red", dugme: "Karar ver", ne: "Dört karardan birini verir: olumlu (tekrar ölçüldü, sorun yok; ürün yeni numara alır), yeniden işleme, şartlı kabul (müşteri onayıyla; not zorunlu) ya da hurda (not zorunlu)." },
+-      { rol: "Kalite", ekran: "Karantina / Red (F-04) → alttaki tablo", yol: "/tablo/karantina-red", dugme: "Serbest / Reddet", ne: "Son kontrolde ya da müşteri iadesinde karantinaya alınan bitmiş parçalar alttaki tabloda durur; bunlar için karar serbest ya da ret." },
++      { rol: "Kalite", ekran: "Kalite → Karantina", yol: "/kalite?sekme=karantina", dugme: "Karar ver", ne: "Dört karardan birini verir: olumlu (tekrar ölçüldü, sorun yok; ürün yeni numara alır), yeniden işleme, şartlı kabul (müşteri onayıyla; not zorunlu) ya da hurda (not zorunlu)." },
++      { rol: "Kalite", ekran: "Kalite → Karantina → alttaki tablo", yol: "/kalite?sekme=karantina", dugme: "Serbest / Reddet", ne: "Son kontrolde ya da müşteri iadesinde karantinaya alınan bitmiş parçalar alttaki tabloda durur; bunlar için karar serbest ya da ret." },
+     ],
+   },
+   {
+@@ -136,13 +143,13 @@ const AKISLAR: Akis[] = [
+     demo: "iade",
+     demoAciklama: "Müşteriye gidip iade edilen makara",
+     adimlar: [
+-      { rol: "Kalite", ekran: "KYS Kayıtları → Şikâyet", yol: "/kys", ne: "Şikâyeti açar: müşteri, sevkiyat ve lot seçilir. Ürün Hikâyesi'nden parçanın hammaddesine, makinesine, operatörüne kadar bakılır.", durdurur: "Seçilen sevkiyat o müşteriye gitmemişse şikâyet açılamaz.", kod: "BASKA_MUSTERI" },
+-      { rol: "Depo", ekran: "KYS Kayıtları → Şikâyet → iade", yol: "/kys", ne: "Geri gelen parçaları okutur; parçalar kendiliğinden karantinaya düşer.", durdurur: "Sevk edilmemiş parça iade alınamaz." },
+-      { rol: "Kalite", ekran: "Karantina / Red (F-04) → alttaki tablo", yol: "/tablo/karantina-red", ne: "İade parçaya karar verir: serbest ya da ret (hurda).", durdurur: "Şikâyet açıkken o lotun şahit numunesi imha edilemez; delil olarak saklanır.", kod: "NUMUNE_DELIL" },
+-      { rol: "Kalite", ekran: "KYS Kayıtları → Şikâyet", yol: "/kys", dugme: "DÖF aç", ne: "Sorumlu kişiyi ve bitiş tarihini seçer." },
+-      { rol: "Üretim şefi", ekran: "KYS Kayıtları → DÖF", yol: "/kys", ne: "Kök nedeni ve yapılacak faaliyeti yazar, uygular ve \"tamamladım\" der.", durdurur: "Kök neden yazılmadan tamamlanamaz.", kod: "KOK_NEDEN_YOK" },
+-      { rol: "Kalite", ekran: "KYS Kayıtları → DÖF", yol: "/kys", ne: "Faaliyetin işe yarayıp yaramadığını doğrular. İşe yaramadıysa DÖF uygulamaya geri döner.", durdurur: "DÖF'ün sorumlusu kendi DÖF'ünü doğrulayamaz (dört göz kuralı)." },
+-      { rol: "Kalite", ekran: "KYS Kayıtları → Şikâyet", yol: "/kys", dugme: "Kapat", ne: "Şikâyeti kapatır. Haklı değilse gerekçe yazılarak kapatılır.", durdurur: "DÖF kapanmadan ya da iade parçalara karar verilmeden haklı şikâyet kapanmaz.", kod: "DOF_ACIK" },
++      { rol: "Kalite", ekran: "Kalite → KYS → Şikâyet", yol: "/kalite?sekme=kys", ne: "Şikâyeti açar: müşteri, sevkiyat ve lot seçilir. Ürün Hikâyesi'nden parçanın hammaddesine, makinesine, operatörüne kadar bakılır.", durdurur: "Seçilen sevkiyat o müşteriye gitmemişse şikâyet açılamaz.", kod: "BASKA_MUSTERI" },
++      { rol: "Depo", ekran: "Kalite → KYS → Şikâyet → iade", yol: "/kalite?sekme=kys", ne: "Geri gelen parçaları okutur; parçalar kendiliğinden karantinaya düşer.", durdurur: "Sevk edilmemiş parça iade alınamaz." },
++      { rol: "Kalite", ekran: "Kalite → Karantina → alttaki tablo", yol: "/kalite?sekme=karantina", ne: "İade parçaya karar verir: serbest ya da ret (hurda).", durdurur: "Şikâyet açıkken o lotun şahit numunesi imha edilemez; delil olarak saklanır.", kod: "NUMUNE_DELIL" },
++      { rol: "Kalite", ekran: "Kalite → KYS → Şikâyet", yol: "/kalite?sekme=kys", dugme: "DÖF aç", ne: "Sorumlu kişiyi ve bitiş tarihini seçer." },
++      { rol: "Üretim şefi", ekran: "Kalite → KYS → DÖF", yol: "/kalite?sekme=kys", ne: "Kök nedeni ve yapılacak faaliyeti yazar, uygular ve \"tamamladım\" der.", durdurur: "Kök neden yazılmadan tamamlanamaz.", kod: "KOK_NEDEN_YOK" },
++      { rol: "Kalite", ekran: "Kalite → KYS → DÖF", yol: "/kalite?sekme=kys", ne: "Faaliyetin işe yarayıp yaramadığını doğrular. İşe yaramadıysa DÖF uygulamaya geri döner.", durdurur: "DÖF'ün sorumlusu kendi DÖF'ünü doğrulayamaz (dört göz kuralı)." },
++      { rol: "Kalite", ekran: "Kalite → KYS → Şikâyet", yol: "/kalite?sekme=kys", dugme: "Kapat", ne: "Şikâyeti kapatır. Haklı değilse gerekçe yazılarak kapatılır.", durdurur: "DÖF kapanmadan ya da iade parçalara karar verilmeden haklı şikâyet kapanmaz.", kod: "DOF_ACIK" },
+     ],
+   },
+   {
+@@ -153,11 +160,11 @@ const AKISLAR: Akis[] = [
+     demo: "geriCagirma",
+     demoAciklama: "Şüpheli çıkan bir Teknofil partisi",
+     adimlar: [
+-      { rol: "Kalite", ekran: "Geri Çağırma", yol: "/geri-cagirma", dugme: "Etkilenenleri bul", ne: "Hammadde partisini ya da makine + saat aralığını girer. Sistem o partiden yapılan bütün parçaları listeler: hangileri depoda, hangileri hangi müşteriye gitmiş." },
+-      { rol: "Kalite", ekran: "Geri Çağırma", yol: "/geri-cagirma", dugme: "Bloke et", ne: "Depodaki parçaları bloke eder, nedenini yazar. Müşteriye gitmiş olanlar için müşteriler aranır." },
++      { rol: "Kalite", ekran: "Kalite → Geri çağırma", yol: "/kalite?sekme=geri-cagirma", dugme: "Etkilenenleri bul", ne: "Hammadde partisini ya da makine + saat aralığını girer. Sistem o partiden yapılan bütün parçaları listeler: hangileri depoda, hangileri hangi müşteriye gitmiş." },
++      { rol: "Kalite", ekran: "Kalite → Geri çağırma", yol: "/kalite?sekme=geri-cagirma", dugme: "Bloke et", ne: "Depodaki parçaları bloke eder, nedenini yazar. Müşteriye gitmiş olanlar için müşteriler aranır." },
+       { rol: "Sistem", ne: "Bloke parçalar Ürün Hikâyesi'nde ve depoda turuncu \"BLOKE\" etiketiyle görünür.", durdurur: "Bloke parça sevkiyata okutulamaz, serbest bırakılamaz.", kod: "BLOKE" },
+       { rol: "Kalite", ekran: "Depo → Mal kabul", yol: "/depo?sekme=mal-kabul", ne: "Partinin depoda kalan ambalajlarını karantinaya alır; artık üretime çekilemezler." },
+-      { rol: "Kalite", ekran: "Geri Çağırma", yol: "/geri-cagirma", ne: "İnceleme bitince blokeyi gerekçesini yazarak kaldırır ya da parçaları hurdaya ayırır." },
++      { rol: "Kalite", ekran: "Kalite → Geri çağırma", yol: "/kalite?sekme=geri-cagirma", ne: "İnceleme bitince blokeyi gerekçesini yazarak kaldırır ya da parçaları hurdaya ayırır." },
+     ],
+   },
+   {
+@@ -168,15 +175,15 @@ const AKISLAR: Akis[] = [
+     demo: "kalibrasyon",
+     demoAciklama: "Kullanım dışı kalan şerit metre",
+     adimlar: [
+-      { rol: "Kalite", ekran: "KYS Kayıtları → Kalibrasyon", yol: "/kys", ne: "Kalibrasyon sonucunu \"uygun değil\" diye girer, açıklamasını yazar." },
++      { rol: "Kalite", ekran: "Kalite → KYS → Kalibrasyon", yol: "/kalite?sekme=kys", ne: "Kalibrasyon sonucunu \"uygun değil\" diye girer, açıklamasını yazar." },
+       { rol: "Sistem", ne: "Alet kullanım dışı olur. Son uygun kalibrasyondan bu yana bu aletle yapılmış ölçümler ve ilgili iş emirleri listelenir." },
+-      { rol: "Kalite", ekran: "Geri Çağırma", yol: "/geri-cagirma", ne: "Gerekirse etkilenen üretimi bloke eder ve DÖF açar." },
++      { rol: "Kalite", ekran: "Kalite → Geri çağırma", yol: "/kalite?sekme=geri-cagirma", ne: "Gerekirse etkilenen üretimi bloke eder ve DÖF açar." },
+       { rol: "Sistem", ne: "Bu aletle yeni ölçüm girilmeye çalışılırsa reddedilir.", kod: "ALET_KULLANIM_DISI" },
+     ],
+   },
+ ];
+ 
+-function Surec() {
++export function Surec() {
+   const o = useOturum();
+   const t = useTanimlar();
+   const ornekler: Record<string, string> = ((t.data as any)?.firma?.ayarlar?.demo?.ornekler as Record<string, string>) || {};
+@@ -188,7 +195,7 @@ function Surec() {
+   return (
+     <div>
+       <PageHeader
+-        eyebrow="KYS"
++        eyebrow="Yardım"
+         title="Süreç Akışları"
+         description="Her senaryoda kim, hangi ekranda, hangi düğmeye basar ve sistem neyi neden durdurur. Yeni başlayan biri kendi rolünü seçip yalnızca kendi adımlarını öne çıkarabilir."
+       />
+diff --git a/frontend/src/routes/_panel.tanimlar.tsx b/frontend/src/routes/_panel.tanimlar.tsx
+index f83c8534..394d180b 100644
+--- a/frontend/src/routes/_panel.tanimlar.tsx
++++ b/frontend/src/routes/_panel.tanimlar.tsx
+@@ -3,7 +3,8 @@
+ // is emrinde secilir (17 Aralik 2026). Aciklamalar sayfada durmaz: "?" ve alti noktali yazinin uzerine gelince gorunur.
+ // HICBIR TANIM SILINMEZ. Yonetici "Pasife al" der: secim listelerinden duser, eski kayitlarda gorunmeye devam eder.
+ // Her degisiklik kim/ne zaman/gerekce ile degisiklik izine yazilir. Degistirme yetkisi yalnizca yoneticide.
+-import { createFileRoute } from "@tanstack/react-router";
++import { createFileRoute, redirect } from "@tanstack/react-router";
++import { eskiAdres } from "@/lib/menu";
+ import { useMemo, useState } from "react";
+ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+ import { Ban, IdCard, KeyRound, Loader2, Lock, Pencil, Plus, Printer, RefreshCw, RotateCcw, Search } from "lucide-react";
+@@ -23,7 +24,13 @@ import { Terminaller } from "@/components/tanimlar/Terminaller";
+ import { Receteler } from "@/components/tanimlar/Receteler";
+ import { personelKartlariniYazdir, type PersonelKarti } from "@/components/barkod/etiketBaski";
+ 
+-export const Route = createFileRoute("/_panel/tanimlar")({ component: TanimlarSayfasi });
++// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
++export const Route = createFileRoute("/_panel/tanimlar")({
++  beforeLoad: ({ search }) => {
++    throw redirect(eskiAdres("/tablo/tanimlar", search));
++  },
++  component: TanimlarSayfasi,
++});
+ 
+ type AlanTanimi = {
+   ad: string; // API alan adi
+@@ -172,15 +179,19 @@ function alanAciklamasi(a: AlanTanimi) {
+ 
+ type Satir = Record<string, any> & { id: string; aktif?: boolean };
+ 
+-function TanimlarSayfasi() {
++// bolum: Ayarlar sayfasinin sekmesi. "tanimlar": secim listeleri (ve terminaller); "kullanicilar" ve "firma" kendi sekmelerinde.
++export function TanimlarSayfasi({ bolum = "tanimlar" }: { bolum?: "tanimlar" | "kullanicilar" | "firma" } = {}) {
+   const oturum = useOturum();
+   const yonetici = rolVar(oturum, "ADMIN");
+   const sef = rolVar(oturum, "SEF");
+   const [secili, setSecili] = useState("makine-cinsleri");
+ 
++  if (bolum === "kullanicilar") return <div className="p-8"><Kullanicilar /></div>;
++  if (bolum === "firma") return <div className="p-8"><FirmaAyarlari /></div>;
++
+   const sekmeler = [
+     ...TURLER.map((t) => ({ id: t.id, ad: t.ad })),
+-    ...(yonetici ? [{ id: "kullanicilar", ad: "Kullanıcılar" }, { id: "terminaller", ad: "Terminaller" }, { id: "firma", ad: "Firma ayarları" }] : []),
++    ...(yonetici ? [{ id: "terminaller", ad: "Terminaller" }] : []),
+     // Uretim sefi terminal sekmesinde yalnizca "Sorunlu okutmalar"i gorur
+     ...(!yonetici && sef ? [{ id: "terminaller", ad: "Terminal okutmaları" }] : []),
+   ];
+@@ -210,16 +221,12 @@ function TanimlarSayfasi() {
+         </nav>
+         <div className="min-w-0">
+           {!yonetici && (
+-            <div className="mb-4 flex items-center gap-2 rounded-lg border border-tas-200 bg-white px-4 py-2.5 text-sm text-tas-500">
+-              <Lock className="h-4 w-4" /> Tanımları yalnızca yönetici değiştirebilir. Siz yalnızca görüntüleyebilirsiniz.
+-            </div>
++            <p className="mb-3 flex items-center gap-1.5 text-xs text-tas-500">
++              <Lock className="h-3.5 w-3.5" /> Yalnızca görüntüleyebilirsiniz; tanımları yönetici değiştirir.
++            </p>
+           )}
+-          {secili === "kullanicilar" ? (
+-            <Kullanicilar />
+-          ) : secili === "terminaller" ? (
++          {secili === "terminaller" ? (
+             <Terminaller yonetici={yonetici} />
+-          ) : secili === "firma" ? (
+-            <FirmaAyarlari />
+           ) : secili === "receteler" ? (
+             <Receteler yonetici={yonetici} />
+           ) : (
+diff --git a/frontend/src/routes/_panel.tsx b/frontend/src/routes/_panel.tsx
+index b59a82a7..32abaa34 100644
+--- a/frontend/src/routes/_panel.tsx
++++ b/frontend/src/routes/_panel.tsx
+@@ -3,30 +3,21 @@ import { createFileRoute, Link, Outlet, useNavigate, useRouterState } from "@tan
+ import { useEffect, useState } from "react";
+ import {
+   BarChart3,
+-  BookOpen,
+   Factory,
+-  Gauge,
++  Settings,
+   ShieldCheck,
+-  Undo2,
++  Sun,
+   Warehouse,
+-  Workflow,
+   ChevronLeft,
+-  ClipboardCheck,
+-  ClipboardList,
+   GitBranch,
+-  Layers,
+-  LayoutDashboard,
+   LogOut,
+   Menu,
+-  PackagePlus,
+-  ShieldAlert,
+   Truck,
+   type LucideIcon,
+ } from "lucide-react";
+ import { oturumKapat, ROL_ADLARI, useOturum } from "@/lib/oturum";
+ import { cn } from "@/lib/utils";
+ import { tr } from "@/lib/sozluk";
+-import { TABLES } from "@/lib/iso-data";
+ import { UnityLogo } from "@/components/marka/Marka";
+ import { sayfaGorur } from "@/lib/menu";
+ 
+@@ -34,20 +25,6 @@ export const Route = createFileRoute("/_panel")({ component: PanelKabugu });
+ 
+ const ACIK_ANAHTAR = "unity.menuAcik";
+ 
+-// Hammadde girisi (mal kabul) Depo sayfasinda; Formlar basliginda diger formlar kalir
+-const FORMLAR = TABLES.filter((t) => t.slug !== "hammadde");
+-
+-// ISO formlarinin menu ikonlari (kodlar ve basliklar lib/iso-data.ts TABLES'tan gelir)
+-const FORM_IKON: Record<string, LucideIcon> = {
+-  "yonetim-paneli": BarChart3,
+-  hammadde: PackagePlus,
+-  "uretim-emri": ClipboardList,
+-  "uretim-lot": Layers,
+-  "karantina-red": ShieldAlert,
+-  "kalite-kontrol": ClipboardCheck,
+-  sevkiyat: Truck,
+-};
+-
+ function PanelKabugu() {
+   const oturum = useOturum();
+   const nav = useNavigate();
+@@ -96,11 +73,11 @@ function PanelKabugu() {
+ 
+   // Rol bazli menu: kullanici yalnizca kendi rolunun sayfalarini gorur
+   const gorur = (y: string) => sayfaGorur(k.roller, y);
+-  const baglanti = (yol: string, Ikon: LucideIcon, etiket: string, tam = true, kod?: string) => gorur(yol) && (
++  const baglanti = (yol: string, Ikon: LucideIcon, etiket: string, tam = true) => gorur(yol) && (
+     <Link
+       key={yol}
+       to={yol as any}
+-      title={kod ? `${kod} · ${etiket}` : etiket}
++      title={etiket}
+       className={cn(
+         "group relative flex items-center rounded-lg py-2.5 text-sm text-white/60 transition hover:bg-white/[0.06] hover:text-white",
+         acik ? "gap-3 px-3" : "justify-center px-0",
+@@ -110,19 +87,11 @@ function PanelKabugu() {
+     >
+       <span className="isaret egik absolute -left-1 top-1/2 h-5 w-[3px] -translate-y-1/2 bg-unity opacity-0 transition" />
+       <Ikon className="h-[18px] w-[18px] shrink-0" />
+-      {acik && kod && (
+-        <span className="w-9 shrink-0 font-mono text-[11px] font-semibold text-unity">{kod}</span>
+-      )}
+       {acik && <span className="truncate">{etiket}</span>}
+     </Link>
+   );
+ 
+-  const Baslik = ({ children }: { children: string }) =>
+-    acik ? (
+-      <div className="px-3 pb-2 pt-6 text-[10px] font-bold uppercase tracking-[0.16em] text-white/30">{children}</div>
+-    ) : (
+-      <div className="mx-3 my-4 border-t border-white/10" />
+-    );
++  const Ayrac = () => <div className="mx-3 my-3 border-t border-white/10" />;
+ 
+   return (
+     <div className="flex min-h-dvh bg-kagit">
+@@ -150,29 +119,17 @@ function PanelKabugu() {
+         </div>
+ 
+         <nav className="relative flex-1 overflow-y-auto overflow-x-hidden px-3 pb-4">
+-          {baglanti("/panel", LayoutDashboard, "Genel Bakış")}
++          {/* Paket 2: menu is alanina gore 8 madde; her alan tek sayfa, icinde sekmeler (lib/menu.ts ALANLAR) */}
++          {baglanti("/panel", Sun, "Bugün")}
+           {baglanti("/izle", GitBranch, "Ürün Hikâyesi", false)}
+-          {baglanti("/makineler", Factory, "Makineler")}
+-          {baglanti("/kpi", Gauge, "Performans (KPI)")}
+-
+-          {FORMLAR.some((t) => gorur(`/tablo/${t.slug}`)) && <Baslik>Formlar</Baslik>}
+-          {FORMLAR.map((t) =>
+-            baglanti(`/tablo/${t.slug}`, FORM_IKON[t.slug] ?? ClipboardList, t.title, true, t.code),
+-          )}
+-
+-          {/* Depo (Depo Paket 1): gorunum, mal kabul, hareketler ve belgeler tek sayfada (sekmeler) */}
+-          {gorur("/depo") && <Baslik>Depo</Baslik>}
++          <Ayrac />
+           {baglanti("/depo", Warehouse, "Depo")}
+-
+-          {gorur("/geri-cagirma") && <Baslik>İşlemler</Baslik>}
+-          {baglanti("/geri-cagirma", Undo2, "Geri Çağırma")}
+-
+-          <Baslik>Kalite Sistemi</Baslik>
+-          {baglanti("/kys", ShieldCheck, "KYS Kayıtları")}
+-          {baglanti("/surec", Workflow, "Süreç Akışları")}
+-
+-          {gorur("/tablo/tanimlar") && <Baslik>Ayarlar</Baslik>}
+-          {baglanti("/tablo/tanimlar", BookOpen, "Tanımlar")}
++          {baglanti("/uretim", Factory, "Üretim")}
++          {baglanti("/kalite", ShieldCheck, "Kalite")}
++          {baglanti("/tablo/sevkiyat", Truck, "Sevkiyat")}
++          <Ayrac />
++          {baglanti("/raporlar", BarChart3, "Raporlar")}
++          {baglanti("/ayarlar", Settings, "Ayarlar")}
+         </nav>
+ 
+         <div className={cn("relative border-t border-white/10 p-3", !acik && "flex flex-col items-center gap-2")}>
+@@ -221,7 +178,7 @@ function PanelKabugu() {
+               <div className="font-display text-xl font-bold text-murekkep">Bu sayfa sizin rolünüz için değil</div>
+               <p className="mt-2 text-sm text-tas-500">Sol menüde yalnızca kendi işinizle ilgili sayfalar görünür.</p>
+               <Link to="/panel" className="mt-4 inline-block text-sm font-semibold text-unity underline">
+-                Genel Bakış'a dön
++                Bugün sayfasına dön
+               </Link>
+             </div>
+           </div>
+diff --git a/frontend/src/routes/_panel.uretim-emri.tsx b/frontend/src/routes/_panel.uretim-emri.tsx
+index bc0adb1e..dc6fcc32 100644
+--- a/frontend/src/routes/_panel.uretim-emri.tsx
++++ b/frontend/src/routes/_panel.uretim-emri.tsx
+@@ -6,7 +6,8 @@
+ // Makara kurali (makine cinsi): makara bitince is "Olcum bekliyor" olur ve kaliteye paslanir; yeni makaranin
+ // basindan olcum uygun cikmadan sonraki makara kapatilamaz. Makineden cikanin adi (Top / Makara / Bobin) makineden gelir.
+ // Kayit silinmez; yalnizca baslamamis is emri gerekceyle iptal edilir.
+-import { createFileRoute } from "@tanstack/react-router";
++import { createFileRoute, redirect, useSearch } from "@tanstack/react-router";
++import { eskiAdres } from "@/lib/menu";
+ import { useEffect, useMemo, useRef, useState } from "react";
+ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+ import { Activity, AlertTriangle, Ban, CheckCircle2, ChevronDown, CornerDownRight, Flag, Pause, Play, Plus, Loader2, ScanBarcode, ShieldAlert, Ruler, XCircle } from "lucide-react";
+@@ -35,7 +36,13 @@ import { EtiketBasDugmesi, EtiketRozeti, type EtiketDurumu } from "@/components/
+ import { SoruIsareti } from "@/components/iso/Ipucu";
+ import { FireAlani, ReceteTablosu, ayniRecete, gramlar, receteHatasi, sayiOku, yaz, type ReceteSatiri } from "@/components/recete/ReceteDuzenleyici";
+ 
+-export const Route = createFileRoute("/_panel/uretim-emri")({ component: UretimEmri });
++// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
++export const Route = createFileRoute("/_panel/uretim-emri")({
++  beforeLoad: ({ search }) => {
++    throw redirect(eskiAdres("/tablo/uretim-emri", search));
++  },
++  component: UretimEmri,
++});
+ 
+ type IsEmriSatiri = {
+   no: string; durum: string; hedefMiktar: number; planlananTarih: string | null; siparisNo: string | null; aciklama: string | null;
+@@ -63,11 +70,11 @@ function IsEmriDurumu({ durum }: { durum: string }) {
+   return <span className={cn("inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold", DURUM_RENGI[durum])}>{durumAdi(durum)}</span>;
+ }
+ 
+-function UretimEmri() {
++export function UretimEmri() {
+   const table = getTable("uretim-emri")!;
+   const oturum = useOturum();
+   const sef = rolVar(oturum, "SEF");
+-  const arama = Route.useSearch() as { ac?: string };
++  const arama = useSearch({ strict: false }) as { ac?: string };
+   const [yeni, setYeni] = useState(false);
+   const [secili, setSecili] = useState<string | null>(arama.ac || null);
+   const [iptalNo, setIptalNo] = useState<string | null>(null);
+@@ -114,7 +121,7 @@ function UretimEmri() {
+ 
+   return (
+     <div className="animate-belir">
+-      <PageHeader eyebrow={table.code} title={table.title} description={table.description} />
++      <PageHeader title={table.title} description={table.description} />
+       <div className="p-8">
+         <KayitTablosu
+           table={table}
+@@ -412,7 +419,7 @@ function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string)
+   return (
+     <Dialog open onOpenChange={(o) => !o && !m.isPending && kapat()}>
+       <DialogContent className="max-h-[92vh] max-w-3xl overflow-y-auto p-0">
+-        <PencereBasligi ust="F-02 · Üretim Emri" baslik="Yeni iş emri" aciklama="İş emri onaylandıktan sonra üretime alınabilir." />
++        <PencereBasligi ust="Üretim · İş emri" baslik="Yeni iş emri" aciklama="İş emri onaylandıktan sonra üretime alınabilir." />
+         <form
+           onSubmit={(e) => {
+             e.preventDefault();
+@@ -633,7 +640,7 @@ function IsEmriReceteDegistir({ no, d, onayli, kapat }: { no: string; d: Ayrinti
+     <Dialog open onOpenChange={(o) => !o && !m.isPending && kapat()}>
+       <DialogContent className="max-h-[92vh] max-w-3xl overflow-y-auto p-0">
+         <PencereBasligi
+-          ust="F-02 · Üretim emri"
++          ust="Üretim · İş emri"
+           baslik={`${no} reçetesi`}
+           mono
+           aciklama={`Yalnızca bu işin reçetesi değişir; ürünün reçetesi (Tanımlar) değişmez.${onayli ? " İş emri onaylı: kaydedince onay sıfırlanır, yeniden onay gerekir." : ""}`}
+@@ -714,7 +721,7 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
+     <Dialog open onOpenChange={(o) => !o && kapat()}>
+       <DialogContent className="max-h-[94vh] max-w-6xl overflow-y-auto p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
+         <PencereBasligi
+-          ust="F-02 · Üretim emri"
++          ust="Üretim · İş emri"
+           baslik={no}
+           mono
+           ustuCizili={durum === "IPTAL"}
+@@ -793,7 +800,7 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
+               )}
+               {durum === "DURAKLATILDI" && (
+                 <div className="rounded-lg border border-dikkat/30 bg-dikkat-acik px-4 py-3 text-sm text-dikkat">
+-                  İş duraklatıldı. Devam etmek için sağ üstteki <b>Devam et</b>. Arıza ya da bakım olduysa KYS Kayıtları → Bakım / arıza'ya kaydedin.
++                  İş duraklatıldı. Devam etmek için sağ üstteki <b>Devam et</b>. Arıza ya da bakım olduysa Kalite → KYS → Bakım / arıza'ya kaydedin.
+                 </div>
+               )}
+               {islem && (
+@@ -1206,7 +1213,7 @@ function IslemPaneli({ islem, no, d, bitti }: { islem: Exclude<Islem, null>; no:
+       {islem === "duraklat" && (
+         <>
+           <div className="font-display text-lg font-bold text-murekkep">Duraklat</div>
+-          <p className="text-sm text-tas-500">İş durur; Devam et ile kaldığı yerden sürer (ilk parça yeniden istenmez; bekleyen {adK} ölçümü varsa yine istenir). Arıza ya da bakım olduysa KYS Kayıtları → Bakım / arıza'ya kaydedin.</p>
++          <p className="text-sm text-tas-500">İş durur; Devam et ile kaldığı yerden sürer (ilk parça yeniden istenmez; bekleyen {adK} ölçümü varsa yine istenir). Arıza ya da bakım olduysa Kalite → KYS → Bakım / arıza'ya kaydedin.</p>
+           <Alan etiket="Açıklama (isteğe bağlı)">
+             <input className={girdi} autoFocus value={v.gerekce || ""} onChange={(e) => setV({ ...v, gerekce: e.target.value })} placeholder="Mola, malzeme bekleniyor, arıza…" />
+           </Alan>
+diff --git a/frontend/src/routes/_panel.uretim-lot.tsx b/frontend/src/routes/_panel.uretim-lot.tsx
+index 296a0bb6..c22db92f 100644
+--- a/frontend/src/routes/_panel.uretim-lot.tsx
++++ b/frontend/src/routes/_panel.uretim-lot.tsx
+@@ -3,7 +3,8 @@
+ // Metraj/kesim (tire 1, tire 2...), sahit numune ve son kontrol buradan yapilir.
+ // Miktar dokumu: Toplam = top metraji + karantinaya ayrilan; Uygun + Karantina (karar bekleyen) + Red/Hurda.
+ // Sira: topu bitir -> SAHIT NUMUNE (toptan kesilir) -> kesim (metraj olcumu) -> son kontrol.
+-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
++import { createFileRoute, Link, useNavigate, redirect, useSearch } from "@tanstack/react-router";
++import { eskiAdres } from "@/lib/menu";
+ import { useEffect, useMemo, useState } from "react";
+ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+ import { Archive, ClipboardCheck, Flag, Loader2, Printer, Scissors } from "lucide-react";
+@@ -25,9 +26,15 @@ import { cn } from "@/lib/utils";
+ import { lotHesap, vardiya, type LotSatiri } from "@/lib/lot";
+ import { EtiketBasDugmesi } from "@/components/barkod/EtiketBasma";
+ 
+-export const Route = createFileRoute("/_panel/uretim-lot")({ component: UretimLot });
++// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
++export const Route = createFileRoute("/_panel/uretim-lot")({
++  beforeLoad: ({ search }) => {
++    throw redirect(eskiAdres("/tablo/uretim-lot", search));
++  },
++  component: UretimLot,
++});
+ 
+-function UretimLot() {
++export function UretimLot() {
+   const table = getTable("uretim-lot")!;
+   const oturum = useOturum();
+   const kalite = rolVar(oturum, "KALITE");
+@@ -36,7 +43,7 @@ function UretimLot() {
+   const uretici = rolVar(oturum, "OPERATOR", "SEF");
+   const [makaraBitti, setMakaraBitti] = useState(false);
+   const nav = useNavigate();
+-  const arama = Route.useSearch() as { ac?: string };
++  const arama = useSearch({ strict: false }) as { ac?: string };
+   const [secili, setSecili] = useState<{ no: string; islem?: Panel } | null>(arama.ac ? { no: arama.ac } : null);
+   useEffect(() => {
+     if (arama.ac) setSecili({ no: arama.ac });
+@@ -79,7 +86,7 @@ function UretimLot() {
+ 
+   return (
+     <div className="animate-belir">
+-      <PageHeader eyebrow={table.code} title={table.title} description={table.description} />
++      <PageHeader title={table.title} description={table.description} />
+       <div className="p-8">
+         <KayitTablosu
+           table={table}
+@@ -87,7 +94,7 @@ function UretimLot() {
+           onayTuru="URETIM_LOT"
+           yukleniyor={liste.isLoading}
+           hata={liste.isError ? hataMesaji(liste.error, "Liste yüklenemedi.") : null}
+-          bosMesaj="Henüz üretim lotu yok. Makara (top) dolunca sağ üstteki “Makara bitti” ile ya da F-02 Üretim Emri'nden oluşur."
++          bosMesaj="Henüz üretim lotu yok. Makara (top) dolunca sağ üstteki “Makara bitti” ile ya da İş emirleri sekmesinden oluşur."
+           araclar={
+             uretici && (
+               <Button onClick={() => setMakaraBitti(true)} className="h-10 gap-2 bg-unity px-4 font-semibold hover:bg-unity-koyu">
+@@ -174,7 +181,7 @@ function MakaraBitti({ kapat }: { kapat: () => void }) {
+   return (
+     <Dialog open onOpenChange={(o) => !o && !m.isPending && kapat()}>
+       <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto p-0">
+-        <PencereBasligi ust="F-03 · Üretim Lot" baslik="Makara bitti" aciklama="Dolan makaranın (topun) metresini yazın. Lot numarası verilir ve etiket basılır; makara kuralında iş kaliteye paslanır." />
++        <PencereBasligi ust="Üretim · Toplar" baslik="Makara bitti" aciklama="Dolan makaranın (topun) metresini yazın. Lot numarası verilir ve etiket basılır; makara kuralında iş kaliteye paslanır." />
+         <form
+           onSubmit={(e) => {
+             e.preventDefault();
+@@ -254,7 +261,7 @@ function LotAyrinti({ no, ilkIslem, kapat }: { no: string; ilkIslem?: Panel; kap
+     <Dialog open onOpenChange={(o) => !o && kapat()}>
+       <DialogContent className="max-h-[94vh] max-w-6xl overflow-y-auto p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
+         <PencereBasligi
+-          ust="F-03 · Üretim lotu"
++          ust="Üretim · Top"
+           baslik={no}
+           mono
+           aciklama={
+@@ -294,7 +301,7 @@ function LotAyrinti({ no, ilkIslem, kapat }: { no: string; ilkIslem?: Panel; kap
+               {l.topDurum === "KARANTINA" && (
+                 <div className="rounded-lg bg-sorun-acik px-3 py-2 text-sm text-unity-koyu">
+                   Metraj ölçümü tolerans dışı çıktı, top karantinada. Kararı kalite verir:{" "}
+-                  <Link to={"/tablo/karantina-red" as any} className="font-semibold underline">F-04 Karantina / Red</Link>
++                  <Link to={"/tablo/karantina-red" as any} className="font-semibold underline">Kalite → Karantina</Link>
+                   {" "}(tekrar ölç ve kes · şartlı kabul · hurda).
+                 </div>
+               )}
+diff --git a/frontend/src/routes/_panel.uretim.tsx b/frontend/src/routes/_panel.uretim.tsx
+new file mode 100644
+index 00000000..e36068a6
+--- /dev/null
++++ b/frontend/src/routes/_panel.uretim.tsx
+@@ -0,0 +1,24 @@
++// Uretim (Paket 2): makineler, is emirleri, toplar ve kesim tek sayfada.
++// Sekmeler eski sayfalardir: Makineler (/makineler), Uretim Emri (/tablo/uretim-emri), Uretim Lot (/tablo/uretim-lot).
++import { createFileRoute } from "@tanstack/react-router";
++import { AlanSayfasi } from "@/components/iso/AlanSayfasi";
++import { Makineler } from "./_panel.makineler";
++import { UretimEmri } from "./_panel.uretim-emri";
++import { UretimLot } from "./_panel.uretim-lot";
++
++export const Route = createFileRoute("/_panel/uretim")({ component: Uretim });
++
++function Uretim() {
++  return (
++    <AlanSayfasi
++      yol="/uretim"
++      baslik="Üretim"
++      aciklama="Makinelerin durumu, iş emirleri, makineden çıkan toplar ve kesim."
++      icerikler={[
++        { k: "makineler", icerik: () => <Makineler /> },
++        { k: "is-emirleri", icerik: () => <UretimEmri /> },
++        { k: "toplar", icerik: () => <UretimLot /> },
++      ]}
++    />
++  );
++}
+diff --git a/frontend/src/routes/_panel.yonetim-paneli.tsx b/frontend/src/routes/_panel.yonetim-paneli.tsx
+index e993819a..04dacd11 100644
+--- a/frontend/src/routes/_panel.yonetim-paneli.tsx
++++ b/frontend/src/routes/_panel.yonetim-paneli.tsx
+@@ -1,6 +1,7 @@
+ // YP Uretim Ozeti: her uretim lotunun miktar dokumu ve donem toplamlari (rapor; kayit girilmez).
+ // Rakamlar F-03 ile ayni hesaptan gelir. Satira tiklayinca lotun F-03 kaydi acilir.
+-import { createFileRoute, useNavigate } from "@tanstack/react-router";
++import { createFileRoute, useNavigate, redirect } from "@tanstack/react-router";
++import { eskiAdres } from "@/lib/menu";
+ import { useMemo, useState } from "react";
+ import { useQuery } from "@tanstack/react-query";
+ import { PageHeader } from "@/components/iso/PageHeader";
+@@ -12,7 +13,13 @@ import { lotHesap, type LotSatiri } from "@/lib/lot";
+ import { sayi } from "@/lib/sozluk";
+ import { cn } from "@/lib/utils";
+ 
+-export const Route = createFileRoute("/_panel/yonetim-paneli")({ component: UretimOzeti });
++// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
++export const Route = createFileRoute("/_panel/yonetim-paneli")({
++  beforeLoad: ({ search }) => {
++    throw redirect(eskiAdres("/tablo/yonetim-paneli", search));
++  },
++  component: UretimOzeti,
++});
+ 
+ type Donem = "bugun" | "hafta" | "ay" | "hepsi";
+ const DONEMLER: [Donem, string][] = [["bugun", "Bugün"], ["hafta", "Son 7 gün"], ["ay", "Son 30 gün"], ["hepsi", "Tümü"]];
+@@ -25,7 +32,7 @@ function baslangic(d: Donem) {
+   return 0;
+ }
+ 
+-function UretimOzeti() {
++export function UretimOzeti() {
+   const table = getTable("yonetim-paneli")!;
+   const nav = useNavigate();
+   const [donem, setDonem] = useState<Donem>("hafta");
+@@ -78,7 +85,7 @@ function UretimOzeti() {
+ 
+   return (
+     <div className="animate-belir">
+-      <PageHeader eyebrow={table.code} title={table.title} description={table.description}>
++      <PageHeader title={table.title} description={table.description}>
+         <div className="flex rounded-lg bg-tas-100 p-1">
+           {DONEMLER.map(([k, e]) => (
+             <button key={k} onClick={() => setDonem(k)} className={cn("rounded-md px-3 py-1.5 text-sm transition", donem === k ? "bg-white font-semibold text-murekkep shadow-sm" : "text-tas-500 hover:text-murekkep")}>
+diff --git a/sunucu/PAKET2_SADELESTIRME_KURULUM.md b/sunucu/PAKET2_SADELESTIRME_KURULUM.md
+new file mode 100644
+index 00000000..d09188dc
+--- /dev/null
++++ b/sunucu/PAKET2_SADELESTIRME_KURULUM.md
+@@ -0,0 +1,196 @@
++# Paket 2: Sadeleştirme (18 Aralık 2026)
++
++Patch: `iso-kys-paket2-sadelestirme.patch`. Sunucudaki bugünkü kodun üzerine hazırlandı: `79de7eb3` + Tanımlar A/B + Depo Görünümü + Depo Paket 1 (hepsi commitlenmemiş).
++
++- **Veritabanı DEĞİŞMEZ:** yeni tablo, kolon ya da migrasyon yok.
++- **Kural DEĞİŞMEZ:** her ekranın içi ve her düğme eskisi gibi çalışır; yalnızca yerleri ve başlıkları değişir.
++
++## Ne değişiyor?
++
++**Menü 8 maddeye iner.** Her alan tek bir sayfadır, içinde sekmeler vardır:
++
++| Menü | Sekmeler | Eski adı |
++|---|---|---|
++| Bugün | – | Genel Bakış |
++| Ürün Hikâyesi | – | aynı |
++| Depo | Görünüm · Mal kabul · Hareketler · Belgeler | Paket 1 ile geldi |
++| Üretim | Makineler · İş emirleri · Toplar ve kesim | Makineler, F-02 Üretim Emri, F-03 Üretim Lot |
++| Kalite | Karantina · Son kontrol · Geri çağırma · KYS | F-04, F-05, Geri Çağırma, KYS Kayıtları |
++| Sevkiyat | – | F-06 Sevkiyat |
++| Raporlar | Performans · Üretim özeti | Performans (KPI), YP Üretim Özeti |
++| Ayarlar | Tanımlar · Kullanıcılar · Firma · Yardım | Tanımlar, Süreç Akışları |
++
++- **Rol:** herkes yalnızca kendi rolünün sekmelerini görür; roller eskisiyle aynıdır. Tek sekmesi kalan sayfada sekme çubuğu çıkmaz. Örneğin operatörün Ayarlar'ında yalnızca Yardım vardır.
++- **Kullanıcılar ve Firma:** eskiden Tanımlar'ın içindeydiler, şimdi kendi sekmelerindeler. İçerikleri aynıdır ve yalnızca yönetici görür. Tanımlar'daki bütün listeler olduğu gibi durur; Terminaller de dahil.
++- **KYS:** iç sekmeleri (Şikâyet, DÖF, Kalibrasyon…) hap görünümündedir. Depo → Hareketler'deki iç sekmeler de böyledir.
++
++**Bugün sayfası.** "Yapılacaklar" bölümü, rolünüze göre bekleyen işleri kart kart gösterir. Satıra tıklayınca işin yapıldığı ekran açılır. Boş kart gösterilmez.
++- **Herkes:** onayınızı bekleyen kayıtlar. Eski "Görevlerim" bölümü budur.
++- **Kalite:** makara ölçümü, ilk parça kontrolü, karantina kararı, son kontrol. Bunlar eskiden Kalite Kontrol sayfasının üstündeydi; artık yalnızca Bugün'de.
++- **Depo:**
++  - üretime hazırlanacak işler
++  - hattan geri alınacaklar
++  - yerine konacak parçalar (karantina alanına taşınacaklar ve yeri belirsizler)
++  - sevk edilecek, onaylı sevkiyatlar
++- **Üretim şefi:** fark açıklaması bekleyen işler, duran işler.
++- **Operatör:** makinelerdeki işler, başlamaya hazır işler (depo hazırladı mı?).
++
++Altta "Fabrikada durum" kutuları (yönetim, kalite, şef görür; kutuya tıklayınca ilgili ekran açılır), barkodla ürün hikâyesi ve son olaylar yer alır.
++
++**Form kodları:** F-01 … F-06 ve YP menüden, sayfa başlıklarından ve pencere başlıklarından kalktı. Ekranda artık ekran adı yazar (ör. "Üretim · İş emri"). Kodlar ISO doküman listesinde durur; sistemde yalnızca iç bağlantı olarak kalır.
++
++**Daha az uyarı:**
++- Depo Görünüm'deki "Örnek depo yerleşimi" kutusu tek satıra indi; açıklaması "?" işaretinde.
++- "Taşınmalı" ve "yeri belirsiz" uyarıları tek satırda birleşti; listesi Bugün'de.
++- Bugün kartlarının açıklamaları "?" işaretinde.
++- Tanımlar'daki "yalnızca görüntüleyebilirsiniz" kutusu tek satıra indi.
++
++**Eski adresler çalışır.** Yer imleri ve sistemdeki bağlantılar yeni sekmeye yönlenir; açılacak kayıt (ör. `?ac=IE-…`) korunur:
++- `/makineler`, `/tablo/uretim-emri`, `/tablo/uretim-lot` → Üretim
++- `/tablo/karantina-red`, `/tablo/kalite-kontrol`, `/geri-cagirma`, `/kys` → Kalite
++- `/kpi`, `/tablo/yonetim-paneli` → Raporlar
++- `/tablo/tanimlar`, `/surec` → Ayarlar
++
++**Arka taraf:** bir hata mesajındaki "F-04" yazısı "Kalite > Karantina" oldu (`backend/src/services/karantina.js`). Başka değişiklik yok.
++
++**Test:** testlerin hepsi eskisi gibi geçer: depo 124, akış 449, karantina 142, terminal işlem 118, reçete 88, demo 15/15.
++
++---
++
++## Kurulum, test, canlıya alma, geri alma
++
++Adımları sırayla çalıştırın. Her adımın beklenen çıktısı yazılı; beklenmeyen bir şey çıkarsa durun ve çıktıyı gönderin.
++Komutlar yalnızca `/opt/iso-kys` ve `/opt/iso-kys/sunucu` içinde çalışır. Başka projelere dokunmaz.
++
++### 1. Patch'i gönder (MAC'TE, yeni bir Terminal penceresinde)
++```
++scp ~/Downloads/iso-kys-paket2-sadelestirme.patch root@178.105.208.113:/opt/iso-kys/
++```
++Beklenen: `100%` ile biten satır.
++
++### 2. Yedekler (SUNUCUDA)
++```
++cd /opt/iso-kys/sunucu
++ZAMAN=$(date +%Y%m%d_%H%M); echo $ZAMAN
++docker compose exec -T yedek sh -c "pg_dump -Fc -f /yedekler/paket2_oncesi_$ZAMAN.dump && pg_restore --list /yedekler/paket2_oncesi_$ZAMAN.dump >/dev/null" && echo "VERITABANI YEDEGI TAMAM"
++cd /opt/iso-kys && git status --short > sunucu/yedekler/kod_durumu_paket2_$ZAMAN.txt && git diff > sunucu/yedekler/kod_farki_paket2_$ZAMAN.patch && git log -1 --format=%h && echo "KOD DURUMU KAYDEDILDI"
++docker tag iso-kys-api:latest iso-kys-api:paket2-oncesi && docker tag iso-kys-web:latest iso-kys-web:paket2-oncesi && echo "IMAJ YEDEGI TAMAM"
++```
++Beklenen, sırayla:
++- tarih
++- `VERITABANI YEDEGI TAMAM`
++- `79de7eb3`
++- `KOD DURUMU KAYDEDILDI`
++- `IMAJ YEDEGI TAMAM`
++
++### 3. Patch'i uygula (SUNUCUDA)
++```
++cd /opt/iso-kys
++git apply --check iso-kys-paket2-sadelestirme.patch && echo "PATCH UYGULANABILIR"
++```
++Beklenen: `PATCH UYGULANABILIR`. Hata çıkarsa durun ve çıktıyı gönderin. Çıktıysa:
++```
++git apply iso-kys-paket2-sadelestirme.patch && echo "PATCH UYGULANDI"
++```
++
++### 4. Derle (SUNUCUDA, birkaç dakika). Canlı sistem bu adımda DEĞİŞMEZ.
++```
++cd /opt/iso-kys/sunucu
++docker compose build api web
++```
++Beklenen: sonda `iso-kys-api Built` ve `iso-kys-web Built` görünür, kırmızı `ERROR` olmaz.
++
++### 5. Test: canlıdan ayrı, geçici veritabanında (SUNUCUDA)
++İki geçici konteyner açılır: `iso-kys-test-db` ve `iso-kys-test-api`. Kendi ağlarında çalışırlar, dışarıya port açmazlar, canlı veritabanına dokunmazlar.
++```
++cd /opt/iso-kys/sunucu
++docker network create iso-kys-test-ag
++docker run -d --name iso-kys-test-db --network iso-kys-test-ag -e POSTGRES_USER=iso -e POSTGRES_PASSWORD=test1234 -e POSTGRES_DB=iso_db -e TZ=Europe/Istanbul postgres:16-alpine -c timezone=Europe/Istanbul
++docker run -d --name iso-kys-test-api --network iso-kys-test-ag -e NODE_ENV=test -e TZ=Europe/Istanbul -e DATABASE_URL=postgres://iso:test1234@iso-kys-test-db:5432/iso_db -e JWT_SECRET=gecici-test-anahtari-yalnizca-deneme-0123456789 iso-kys-api:latest sh -c "until node src/db/migrate.js --sifirla; do sleep 3; done && node src/db/seed.js && exec node src/server.js"
++sleep 30; docker logs --tail 3 iso-kys-test-api
++```
++Beklenen: son satırda `API calisiyor: ...`. Görmezseniz 20 saniye bekleyip son komutu tekrar çalıştırın.
++
++Testler. Her satır veritabanını sıfırlayıp boş haliyle başlar:
++```
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/depo-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/akis-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/karantina-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/terminal-islem-testi.js" | grep SONUC
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/recete-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/demo-sifirla.js --evet" | grep Matematik
++```
++Beklenen, sırayla:
++- `Sonuc: 124 basarili, 0 basarisiz`
++- `Sonuc: 449 basarili, 0 basarisiz`
++- `Sonuc: 142 basarili, 0 basarisiz`
++- `SONUC: 118 gecti, 0 kaldi`
++- `Sonuc: 88 basarili, 0 basarisiz`
++- `Matematik kontrolleri: 15 / 15 dogru`
++
++Geçici konteynerleri silin (yalnızca bu üç isim silinir):
++```
++docker rm -f -v iso-kys-test-api iso-kys-test-db && docker network rm iso-kys-test-ag && echo "TEST ORTAMI SILINDI"
++```
++Test geçmediyse canlıya almayın. Aşağıdaki "Geri alma → b) Kodu geri al" adımını çalıştırın ve çıktıyı gönderin.
++
++### 6. Canlıya al (SUNUCUDA)
++```
++cd /opt/iso-kys/sunucu
++docker compose up -d --no-deps api web
++sleep 25; docker compose ps --format 'table {{.Service}}\t{{.Status}}'
++docker compose logs --tail 20 api | grep -E "API calisiyor|HATA"
++```
++Beklenen:
++- `api` ve `web` `Up ...` görünür; api birazdan `healthy` olur.
++- `db` ve `yedek` eski süreleriyle çalışmaya devam eder.
++- Logda `API calisiyor` var, `HATA` yok.
++
++### 7. Ekranda kontrol (TARAYICIDA, Cmd + Shift + R ile yenileyin)
++Kendi hesabınızla (bütün roller):
++- **Menü:** Bugün, Ürün Hikâyesi | Depo, Üretim, Kalite, Sevkiyat | Raporlar, Ayarlar. Hiçbir yerde F-01 … F-06 yazmaz.
++- **Bugün:**
++  - Üstte "Yapılacaklar" ve yanında toplam sayı var. Altında kartlar sıralanır; ilki "Onayınızı bekleyenler".
++  - Her kartın sağ üstünde kimin işi olduğu yazar (KALİTE, DEPO…).
++  - Altta "Fabrikada durum" kutuları; kutuya tıklayınca ilgili ekran açılır.
++- **Üretim:** üç sekme var. Makineler 3D açılır. "İş emirleri"nde bir satıra tıklayınca iş emri penceresi açılır; pencerenin üstünde "ÜRETİM · İŞ EMRİ" yazar.
++- **Kalite:**
++  - Dört sekme var. Karantina listesi ve altında "Karantinadaki mamul parçalar".
++  - "Son kontrol"ün üstünde artık bekleyen işler kutuları yok; onlar Bugün'de.
++  - KYS'nin iç sekmeleri hap görünümünde.
++- **Raporlar:** Performans'ta tarih seçimi sağ üstte. Üretim özeti'nde dönem seçimi sağ üstte.
++- **Ayarlar:** Tanımlar (soldaki liste eskisi gibi; Terminaller dahil), Kullanıcılar, Firma (kurallar ve vardiyalar), Yardım (Süreç Akışları).
++- **Depo → Görünüm:** üstte tek satır "Örnek depo yerleşimi (?)" yazar.
++- **Eski adres denemesi:** adres çubuğuna `178.105.208.113/kys` yazın; Kalite → KYS açılmalı.
++
++Mümkünse bir de başka rollerle bakın:
++- **Depocu (Ayşe):** menüde Bugün, Ürün Hikâyesi, Depo, Sevkiyat ve Ayarlar var. Bugün'de "Üretime hazırlanacak işler" ve "Yerine konacak parçalar" görünür.
++- **Operatör (Ahmet):** Bugün'de "Makinelerdeki işler" görünür. Kalite'de yalnızca Karantina vardır (sekme çubuğu çıkmaz).
++- **Şef (Mehmet):** Bugün'de "Duran işler" ve "Fabrikada durum" görünür.
++
++### 8. GitHub
++Şimdilik yapılmaz; bütün işler bitince birlikte gönderilecek. `kur.sh` çalıştırılmaz.
++
++---
++
++## Geri alma (beğenmezseniz)
++
++Veritabanı değişmediği için veri geri yüklemek **gerekmez**. Bu sürümde girilen bütün kayıtlar eski sürümde aynen görünür.
++
++**a) Eski ekranlara dön** (hızlı, 1 dakika):
++```
++cd /opt/iso-kys/sunucu
++docker tag iso-kys-api:paket2-oncesi iso-kys-api:latest
++docker tag iso-kys-web:paket2-oncesi iso-kys-web:latest
++docker compose up -d --no-deps --force-recreate api web
++```
++Beklenen: `api` ve `web` yeniden başlar. Cmd + Shift + R ile yenileyince eski menü (Genel Bakış, Formlar…) döner.
++
++**b) Kodu geri al** (dosyalar da eski haline döner):
++```
++cd /opt/iso-kys && git apply -R iso-kys-paket2-sadelestirme.patch && echo "KOD GERI ALINDI"
++```
++Beklenen: `KOD GERI ALINDI`. Yalnızca bu patch'in değişikliklerini geri çeker; Tanımlar A/B, Depo Görünümü ve Depo Paket 1 kalır.
++Kontrol: `git status --short | wc -l` sayısı, 2. adımda kaydedilen `sunucu/yedekler/kod_durumu_paket2_*.txt` dosyasının satır sayısına (`wc -l < dosya`) eşit olmalı.
++
++a) ve b) birlikte yapılırsa sistem kurulumdan önceki haline döner.

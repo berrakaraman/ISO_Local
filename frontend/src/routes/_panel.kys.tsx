@@ -2,10 +2,12 @@
 // musteri sikayeti + iade, DOF, olcum aletleri ve kalibrasyon, bakim / ariza kaydi, egitim, tedarikci degerlendirme, numune arsivi.
 // Kurallar backend'de: DOF kapanmadan sikayet kapanmaz, sorumlu kendi DOF'unu kapatamaz, kalibrasyonu gecmis aletle olcum yapilmaz,
 // tedarikci puani lotlardan hesaplanir; bakim / ariza elle, tek seferde kaydedilir.
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
+import { eskiAdres } from "@/lib/menu";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { PageHeader } from "@/components/iso/PageHeader";
+import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
 import { Alan, BarkodLink, Bolum, DurumRozeti, girdi } from "@/components/iso/FormParcalari";
 import { IslemFormu, Sekmeler, Tablo, nokta, sayiMi, useIslem } from "@/components/iso/Islem";
 import { Button } from "@/components/ui/button";
@@ -19,14 +21,20 @@ import {
 } from "@/lib/kys";
 import { barkodAyikla } from "@/components/izle/BarkodArama";
 
-export const Route = createFileRoute("/_panel/kys")({ component: Kys });
+// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
+export const Route = createFileRoute("/_panel/kys")({
+  beforeLoad: ({ search }) => {
+    throw redirect(eskiAdres("/kys", search));
+  },
+  component: Kys,
+});
 
 type Sekme = "sikayet" | "dof" | "kalibrasyon" | "bakim" | "egitim" | "tedarikci" | "numune";
 
 const renkOf = (d: string): "yesil" | "turuncu" | "kirmizi" | "gri" | "siyah" =>
   ({ KAPANDI: "siyah", ACIK: "kirmizi", INCELEMEDE: "turuncu", UYGULAMADA: "turuncu", DOGRULAMA_BEKLIYOR: "turuncu", GECERLI: "yesil", YAKLASIYOR: "turuncu", GECMIS: "kirmizi", KULLANIM_DISI: "kirmizi", ONAYLI: "yesil", SARTLI: "turuncu", ASKIDA: "kirmizi", BASARILI: "yesil", SURESI_DOLDU: "kirmizi", TEKRAR_GEREKLI: "kirmizi", ARSIVDE: "yesil", IMHA_EDILDI: "gri" } as const)[d] ?? "gri";
 
-function Kys() {
+export function Kys() {
   const sik = useQuery({ queryKey: ["kys", "sikayetler"], queryFn: () => api<Sikayet[]>("/kys/sikayetler") });
   const dof = useQuery({ queryKey: ["kys", "doflar"], queryFn: () => api<Dof[]>("/kys/doflar") });
   const al = useAletler();
@@ -317,7 +325,10 @@ function Kalibrasyon({ liste, yukleniyor }: { liste?: Alet[]; yukleniyor: boolea
   });
   return (
     <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
-      <Bolum baslik="Ölçüm aletleri">
+      <Bolum
+        baslik="Ölçüm aletleri"
+        sag={!!liste?.length && <EtiketDugmesi satir kodlar={liste.map((a) => a.kod)} yazi="Etiketleri bas" baslik={`Ölçüm aletleri: ${liste.length} etiket`} />}
+      >
         <Tablo
           yukleniyor={yukleniyor}
           satirlar={liste}
@@ -331,6 +342,7 @@ function Kalibrasyon({ liste, yukleniyor }: { liste?: Alet[]; yukleniyor: boolea
             { baslik: "Sonraki", hucre: (r) => <>{r.sonrakiKalibrasyon || "—"}{r.kalanGun !== null && <div className="text-[11px] text-tas-400">{r.kalanGun >= 0 ? `${r.kalanGun} gün kaldı` : `${-r.kalanGun} gün geçti`}</div>}</> },
             { baslik: "Durum", hucre: (r) => <DurumRozeti renk={renkOf(r.kalibrasyonDurumu)}>{{ GECERLI: "Geçerli", YAKLASIYOR: "Yaklaşıyor", GECMIS: "Geçmiş", KULLANIM_DISI: "Kullanım dışı" }[r.kalibrasyonDurumu]}</DurumRozeti> },
             { baslik: "Ölçüm", sag: true, hucre: (r) => r.olcumSayisi },
+            { baslik: "", hucre: (r) => <EtiketDugmesi satir kodlar={[r.kod]} baslik={`${r.kod} kalibrasyon etiketi`} /> },
           ]}
         />
       </Bolum>

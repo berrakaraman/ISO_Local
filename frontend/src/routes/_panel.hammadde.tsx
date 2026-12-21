@@ -1,17 +1,23 @@
-// F-01 Hammadde Giris: gercek mal kabul + giris kontrolu (onay akisi) + etiket + urun hikayesi.
+// Depo -> Mal kabul (eski "F-01 Hammadde Giris"; 18 Aralik 2026'dan beri Depo sayfasinin sekmesi).
+// Liste: her satir bir hammadde lotu (teslimattaki bir kalem). Giris kontrolu (onay akisi), etiket, urun hikayesi,
+// teslimat bilgisi ve belgeler lot ayrintisinda. Yeni kayit: components/depo/TeslimatFormu (teslimat / palet / paket).
 // Kayit silinmez; iptal edilir (gerekce zorunlu). Her satirda kim kaydetti, kim onayladi gorunur.
-import { createFileRoute, Link } from "@tanstack/react-router";
+// Eski adres /tablo/hammadde Depo -> Mal kabul'e yonlenir (onay gorevleri, Surec Akislari baglantilari bozulmaz).
+import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Ban, Check, FileCheck2, GitBranch, Loader2, Plus, Printer, Tag } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/iso/PageHeader";
+import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
 import { KayitTablosu, type KayitSatiri } from "@/components/iso/KayitTablosu";
 import { OnayIslemleri } from "@/components/iso/OnayIslemleri";
 import { OnayRozeti } from "@/components/iso/StatusBadge";
 import { IptalPenceresi } from "@/components/iso/IptalPenceresi";
 import { KayitGecmisi, type GecmisSatiri } from "@/components/iso/KayitGecmisi";
 import { EtiketOnizleme } from "@/components/barkod/Etiket";
+import { TeslimatFormu } from "@/components/depo/TeslimatFormu";
+import { LotBelgeBolumu } from "@/components/depo/Belgeler";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { getTable } from "@/lib/iso-data";
@@ -21,7 +27,11 @@ import { useKisiler, type OnayDurum } from "@/lib/onay";
 import { durumAdi, sayi, tarihSaat, tr } from "@/lib/sozluk";
 import { cn } from "@/lib/utils";
 
-export const Route = createFileRoute("/_panel/hammadde")({ component: HammaddeGiris });
+export const Route = createFileRoute("/_panel/hammadde")({
+  beforeLoad: ({ search }) => {
+    throw redirect({ to: "/depo" as any, search: { sekme: "mal-kabul", ...((search as any)?.ac ? { ac: (search as any).ac } : {}) } as any, replace: true });
+  },
+});
 
 type LotSatiri = {
   id: string;
@@ -84,11 +94,11 @@ const onayOzeti = (l: LotSatiri) =>
       }
     : null;
 
-function HammaddeGiris() {
+export function MalKabulListesi({ ac }: { ac?: string }) {
   const table = getTable("hammadde")!;
   const oturum = useOturum();
   const yazabilir = rolVar(oturum, "DEPO", "KALITE");
-  const arama = Route.useSearch() as { ac?: string };
+  const arama = { ac };
 
   const [yeniAcik, setYeniAcik] = useState(false);
   const [secili, setSecili] = useState<string | null>(arama.ac || null);
@@ -137,8 +147,7 @@ function HammaddeGiris() {
 
   return (
     <div className="animate-belir">
-      <PageHeader eyebrow={table.code} title={table.title} description={table.description} />
-      <div className="p-8">
+      <div>
         <KayitTablosu
           table={table}
           satirlar={satirlar}
@@ -147,17 +156,18 @@ function HammaddeGiris() {
           hata={lotlar.isError ? hataMesaji(lotlar.error, "Liste yüklenemedi.") : null}
           onSatir={(s) => setSecili(s.anahtar)}
           onIptal={yazabilir ? (s) => setIptalNo(s.anahtar) : undefined}
+          ekIslem={(s) => !s.iptal && <EtiketDugmesi satir kaynak={`/etiketler/lot/${encodeURIComponent(s.anahtar)}`} yazi="Etiketler" baslik={`${s.anahtar} etiketleri`} />}
           araclar={
             yazabilir && (
               <Button onClick={() => setYeniAcik(true)} className="h-10 gap-2 bg-unity px-4 font-semibold hover:bg-unity-koyu">
-                <Plus className="h-4 w-4" /> Yeni Kayıt
+                <Plus className="h-4 w-4" /> Yeni mal kabul
               </Button>
             )
           }
         />
       </div>
 
-      <YeniKabul acik={yeniAcik} kapat={() => setYeniAcik(false)} />
+      <TeslimatFormu acik={yeniAcik} kapat={() => setYeniAcik(false)} />
       <LotAyrinti
         lot={seciliLot}
         kayitNo={secili}
@@ -168,264 +178,6 @@ function HammaddeGiris() {
         <IptalPenceresi kayitNo={iptalNo} yol={`/hammadde/lotlar/${iptalNo}/iptal`} acik={!!iptalNo} kapat={() => setIptalNo(null)} />
       )}
     </div>
-  );
-}
-
-// ---------------------------------------------------------------------------------
-// Yeni mal kabul
-// ---------------------------------------------------------------------------------
-const girdi =
-  "h-10 w-full rounded-lg border border-tas-300 bg-white px-3 text-sm text-murekkep outline-none transition placeholder:text-tas-400 focus:border-unity focus:ring-2 focus:ring-unity/15 disabled:bg-tas-50";
-
-function Alan({ etiket, ipucu, children, genis }: { etiket: string; ipucu?: string; children: ReactNode; genis?: boolean }) {
-  return (
-    <label className={cn("block space-y-1.5", genis && "sm:col-span-2")}>
-      <span className="text-xs font-semibold uppercase tracking-wider text-tas-500">{etiket}</span>
-      {children}
-      {ipucu && <span className="block text-[11px] text-tas-400">{ipucu}</span>}
-    </label>
-  );
-}
-
-type KabulCevabi = { lot: { no: string }; birimler: { barkod: string; ilkMiktar: number; olcuBirimi: string }[] };
-
-function YeniKabul({ acik, kapat }: { acik: boolean; kapat: () => void }) {
-  const qc = useQueryClient();
-  const tanim = useQuery({ queryKey: ["tanimlar"], queryFn: () => api<Tanimlar>("/tanimlar"), enabled: acik });
-  const kisiler = useKisiler("KALITE");
-
-  const bos = { malzemeId: "", tedarikciId: "", tedarikciLot: "", depoYeri: "", coaVar: true, aciklama: "", atananId: "" };
-  const [f, setF] = useState(bos);
-  const [adet, setAdet] = useState(1);
-  const [standart, setStandart] = useState("");
-  const [miktarlar, setMiktarlar] = useState<string[]>([""]);
-  const [sonuc, setSonuc] = useState<KabulCevabi | null>(null);
-  const [etiketBarkod, setEtiketBarkod] = useState<string | null>(null);
-
-  const malzeme = tanim.data?.malzemeler.find((m) => m.id === f.malzemeId);
-  const birim = malzeme?.olcuBirimi || "kg";
-  const toplam = miktarlar.reduce((a, x) => a + (Number(String(x).replace(",", ".")) || 0), 0);
-
-  // Ambalaj sayisi ya da standart miktar degisince listeyi yeniden doldur
-  const adetDegis = (n: number) => {
-    const yeni = Math.max(1, Math.min(200, Math.floor(n) || 1));
-    setAdet(yeni);
-    setMiktarlar((eski) => Array.from({ length: yeni }, (_, i) => eski[i] ?? standart));
-  };
-  const standartDegis = (v: string) => {
-    setStandart(v);
-    setMiktarlar(Array.from({ length: adet }, () => v));
-  };
-
-  const sifirla = () => {
-    setF(bos);
-    setAdet(1);
-    setStandart("");
-    setMiktarlar([""]);
-    setSonuc(null);
-    setEtiketBarkod(null);
-  };
-
-  const kaydet = useMutation({
-    mutationFn: () =>
-      api<KabulCevabi>("/hammadde/kabul", {
-        govde: {
-          malzemeId: f.malzemeId,
-          tedarikciId: f.tedarikciId,
-          tedarikciLot: f.tedarikciLot.trim(),
-          coaVar: f.coaVar,
-          depoYeri: f.depoYeri || undefined,
-          aciklama: f.aciklama.trim() || undefined,
-          atananId: f.atananId,
-          ambalajlar: miktarlar.map((x) => String(x).replace(",", ".")),
-        },
-      }),
-    onSuccess: (c) => {
-      setSonuc(c);
-      setEtiketBarkod(c.birimler[0]?.barkod || null);
-      toast.success(`${c.lot.no} kaydedildi, ${c.birimler.length} etiket hazır.`);
-      qc.invalidateQueries();
-    },
-    onError: (e) => toast.error(hataMesaji(e, "Kayıt yapılamadı.")),
-  });
-
-  const eksik =
-    !f.malzemeId || !f.tedarikciId || !f.tedarikciLot.trim() || !f.atananId || miktarlar.some((x) => !(Number(String(x).replace(",", ".")) > 0));
-
-  const kapatVeSifirla = () => {
-    if (kaydet.isPending) return;
-    kapat();
-    setTimeout(sifirla, 200);
-  };
-
-  return (
-    <Dialog open={acik} onOpenChange={(o) => !o && kapatVeSifirla()}>
-      <DialogContent className="max-h-[92vh] max-w-3xl overflow-y-auto p-0">
-        <div className="relative overflow-hidden border-b border-tas-200 px-6 pb-4 pt-5">
-          <DialogHeader>
-            <div className="font-display text-xs font-semibold uppercase tracking-[0.18em] text-unity">F-01 · Hammadde Giriş</div>
-            <DialogTitle className="font-display text-3xl font-bold italic text-murekkep">
-              {sonuc ? `${sonuc.lot.no} kaydedildi` : "Yeni mal kabul"}
-            </DialogTitle>
-            <DialogDescription>
-              {sonuc
-                ? "Etiketleri basıp her ambalaja yapıştırın. Giriş kontrolü onayı seçtiğiniz kişiye gönderildi."
-                : "Her ambalaja ayrı barkod verilir. Kayıt, giriş kontrolü için seçtiğiniz kalite sorumlusuna onaya gider."}
-            </DialogDescription>
-          </DialogHeader>
-        </div>
-
-        {!sonuc ? (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!eksik) kaydet.mutate();
-            }}
-            className="grid gap-4 px-6 pb-6 sm:grid-cols-2"
-          >
-            {tanim.isError && (
-              <p className="text-sm text-unity sm:col-span-2">{hataMesaji(tanim.error, "Tanımlar yüklenemedi.")}</p>
-            )}
-            <Alan etiket="Hammadde">
-              <select className={girdi} value={f.malzemeId} onChange={(e) => setF({ ...f, malzemeId: e.target.value })} required>
-                <option value="">Seçiniz</option>
-                {tanim.data?.malzemeler.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.kod} — {tr(m.ad)}
-                  </option>
-                ))}
-              </select>
-            </Alan>
-            <Alan etiket="Tedarikçi">
-              <select className={girdi} value={f.tedarikciId} onChange={(e) => setF({ ...f, tedarikciId: e.target.value })} required>
-                <option value="">Seçiniz</option>
-                {tanim.data?.tedarikciler.map((t) => (
-                  <option key={t.id} value={t.id} disabled={t.onayDurumu === "ASKIDA"}>
-                    {tr(t.unvan)}
-                    {t.onayDurumu === "ASKIDA" ? " (askıda, kabul yapılamaz)" : t.onayDurumu === "SARTLI" ? " (şartlı)" : ""}
-                  </option>
-                ))}
-              </select>
-            </Alan>
-            <Alan etiket="Tedarikçi lot no" ipucu="Tedarikçinin ambalaj üzerindeki parti numarası">
-              <input className={girdi} value={f.tedarikciLot} onChange={(e) => setF({ ...f, tedarikciLot: e.target.value })} required />
-            </Alan>
-            <Alan etiket="Depo yeri">
-              <select className={girdi} value={f.depoYeri} onChange={(e) => setF({ ...f, depoYeri: e.target.value })}>
-                <option value="">Belirtilmedi</option>
-                {tanim.data?.["depo-yerleri"]
-                  .filter((y) => y.tip === "RAF")
-                  .map((y) => (
-                    <option key={y.kod} value={y.kod}>
-                      {y.kod}
-                      {y.ad ? ` — ${tr(y.ad)}` : ""}
-                    </option>
-                  ))}
-              </select>
-            </Alan>
-
-            <div className="rounded-xl border border-tas-200 bg-tas-50 p-4 sm:col-span-2">
-              <div className="grid gap-4 sm:grid-cols-3">
-                <Alan etiket="Ambalaj sayısı">
-                  <input className={girdi} type="number" min={1} max={200} value={adet} onChange={(e) => adetDegis(Number(e.target.value))} />
-                </Alan>
-                <Alan etiket={`Ambalaj başı (${birim})`} ipucu="Hepsine aynı miktarı yazar">
-                  <input className={girdi} inputMode="decimal" value={standart} onChange={(e) => standartDegis(e.target.value)} placeholder="25" />
-                </Alan>
-                <div className="flex flex-col justify-end pb-1">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-tas-500">Toplam giriş</span>
-                  <span className="sayi font-display text-3xl font-bold text-murekkep">
-                    {sayi(toplam)} <span className="text-base text-tas-400">{birim}</span>
-                  </span>
-                </div>
-              </div>
-              {adet > 1 && (
-                <div className="mt-3">
-                  <span className="text-[11px] text-tas-400">Tartıda farklı çıkan ambalajı düzeltin:</span>
-                  <div className="mt-1.5 grid grid-cols-4 gap-2 sm:grid-cols-8">
-                    {miktarlar.map((m, i) => (
-                      <label key={i} className="block">
-                        <span className="font-mono text-[10px] text-tas-400">-{String(i + 1).padStart(2, "0")}</span>
-                        <input
-                          className={cn(girdi, "h-8 px-2 text-right text-xs")}
-                          inputMode="decimal"
-                          value={m}
-                          onChange={(e) => setMiktarlar(miktarlar.map((x, j) => (j === i ? e.target.value : x)))}
-                        />
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <label className="flex items-center gap-2.5 text-sm text-murekkep sm:col-span-2">
-              <input type="checkbox" className="h-4 w-4 accent-[#ed1c24]" checked={f.coaVar} onChange={(e) => setF({ ...f, coaVar: e.target.checked })} />
-              Analiz sertifikası (CoA) geldi
-            </label>
-            <Alan etiket="Açıklama" genis>
-              <input className={girdi} value={f.aciklama} onChange={(e) => setF({ ...f, aciklama: e.target.value })} placeholder="İsteğe bağlı" />
-            </Alan>
-
-            <div className="border-t border-tas-200 pt-4 sm:col-span-2">
-              <Alan etiket="Giriş kontrolünü onaylayacak sorumlu" ipucu="Yalnızca kalite yetkisi olan kişiler listelenir">
-                <select className={girdi} value={f.atananId} onChange={(e) => setF({ ...f, atananId: e.target.value })} required>
-                  <option value="">Seçiniz</option>
-                  {kisiler.data?.map((k) => (
-                    <option key={k.id} value={k.id}>
-                      {tr(k.adSoyad)}
-                    </option>
-                  ))}
-                </select>
-              </Alan>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 sm:col-span-2">
-              <Button type="button" variant="outline" onClick={kapatVeSifirla}>
-                Vazgeç
-              </Button>
-              <Button type="submit" disabled={eksik || kaydet.isPending} className="gap-2 bg-unity font-semibold hover:bg-unity-koyu">
-                {kaydet.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Tag className="h-4 w-4" />}
-                Kaydet ve etiketleri oluştur
-              </Button>
-            </div>
-          </form>
-        ) : (
-          <div className="space-y-4 px-6 pb-6">
-            <div className="flex flex-wrap gap-1.5">
-              {sonuc.birimler.map((b) => (
-                <button
-                  key={b.barkod}
-                  onClick={() => setEtiketBarkod(b.barkod)}
-                  className={cn(
-                    "rounded-md border px-2.5 py-1 font-mono text-xs font-semibold transition",
-                    etiketBarkod === b.barkod ? "border-murekkep bg-murekkep text-white" : "border-tas-200 text-tas-600 hover:border-unity hover:text-unity",
-                  )}
-                >
-                  {b.barkod} · {sayi(b.ilkMiktar)} {b.olcuBirimi}
-                </button>
-              ))}
-            </div>
-            {etiketBarkod && <EtiketOnizleme barkod={etiketBarkod} />}
-            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-tas-200 pt-4">
-              <Link
-                to="/izle/$barkod"
-                params={{ barkod: sonuc.lot.no }}
-                className="flex h-9 items-center gap-1.5 rounded-md border border-tas-300 px-3 text-sm font-semibold text-murekkep hover:border-unity hover:text-unity"
-              >
-                <GitBranch className="h-4 w-4" /> Ürün hikâyesi
-              </Link>
-              <Button variant="outline" onClick={sifirla} className="gap-1.5">
-                <Plus className="h-4 w-4" /> Yeni kayıt daha
-              </Button>
-              <Button onClick={kapatVeSifirla} className="gap-1.5">
-                <Check className="h-4 w-4" /> Tamam
-              </Button>
-            </div>
-          </div>
-        )}
-      </DialogContent>
-    </Dialog>
   );
 }
 
@@ -466,7 +218,7 @@ function LotAyrinti({
       <DialogContent className="max-h-[92vh] max-w-4xl overflow-y-auto p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
         <div className="border-b border-tas-200 px-6 pb-4 pt-5">
           <DialogHeader>
-            <div className="font-display text-xs font-semibold uppercase tracking-[0.18em] text-unity">F-01 · Hammadde lotu</div>
+            <div className="font-display text-xs font-semibold uppercase tracking-[0.18em] text-unity">Mal kabul · Hammadde lotu</div>
             <DialogTitle className={cn("font-mono text-2xl font-bold text-murekkep", iptal && "line-through decoration-unity")}>{no}</DialogTitle>
             <DialogDescription>
               {lot ? `${lot.malzemeKod} ${tr(lot.malzemeAd)} · ${tr(lot.tedarikci)} · tedarikçi lot ${lot.tedarikciLot}` : "Yükleniyor…"}
@@ -481,6 +233,15 @@ function LotAyrinti({
               >
                 <GitBranch className="h-4 w-4" /> Akış diyagramı ve bakiye
               </Link>
+              {!iptal && <EtiketDugmesi kaynak={`/etiketler/lot/${encodeURIComponent(no)}`} yazi="Bütün etiketleri bas" baslik={`${no}: palet ve ambalaj etiketleri`} />}
+              {!iptal && (lot.durum === "RET" || lot.durum === "KARANTINA") && (
+                <EtiketDugmesi
+                  durum
+                  kaynak={`/etiketler/lot/${encodeURIComponent(no)}`}
+                  yazi={lot.durum === "RET" ? "Ret etiketleri" : "Karantina etiketleri"}
+                  baslik={`${no}: ${lot.durum === "RET" ? "RET - İADE EDİLECEK" : "KARANTİNA"} etiketleri`}
+                />
+              )}
               {!iptal && iptalEt && (
                 <Button variant="outline" onClick={() => iptalEt(no)} className="gap-1.5 text-unity hover:text-unity-koyu">
                   <Ban className="h-4 w-4" /> İptal et
@@ -614,6 +375,8 @@ function LotAyrinti({
                   <p className="text-sm text-tas-400">Bu kayıt onaya gönderilmemiş (eski kayıt).</p>
                 )}
               </section>
+
+              <LotBelgeBolumu lotNo={no} />
 
               <section className="rounded-xl border border-tas-200 p-4">
                 <h3 className="mb-3 font-display text-lg font-bold text-murekkep">Kim ne yaptı</h3>

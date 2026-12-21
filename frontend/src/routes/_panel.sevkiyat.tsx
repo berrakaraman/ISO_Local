@@ -4,7 +4,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, Loader2, Plus, ScanBarcode, Truck, X } from "lucide-react";
+import { Ban, FileText, Loader2, Plus, ScanBarcode, Truck, X } from "lucide-react";
+import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
+import { cekiListesiniYazdir } from "@/components/barkod/etiketBaski";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/iso/PageHeader";
 import { KayitTablosu, type KayitSatiri } from "@/components/iso/KayitTablosu";
@@ -77,7 +79,7 @@ function Sevkiyat() {
 
   return (
     <div className="animate-belir">
-      <PageHeader eyebrow={table.code} title={table.title} description={table.description} />
+      <PageHeader eyebrow="Sevkiyat" title={table.title} description={table.description} />
       <div className="p-8">
         <KayitTablosu
           table={table}
@@ -125,7 +127,7 @@ function YeniSevkiyat({ kapat, acildi }: { kapat: () => void; acildi: (no: strin
   return (
     <Dialog open onOpenChange={(o) => !o && kapat()}>
       <DialogContent className="max-w-2xl p-0">
-        <PencereBasligi ust="F-06 · Sevkiyat" baslik="Yeni sevkiyat" aciklama="Açtıktan sonra parçaları barkodla okutarak eklersiniz. Onaylanan sevkiyat sevk edilir." />
+        <PencereBasligi ust="Sevkiyat" baslik="Yeni sevkiyat" aciklama="Açtıktan sonra parçaları barkodla okutarak eklersiniz. Onaylanan sevkiyat sevk edilir." />
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -177,7 +179,7 @@ function YeniSevkiyat({ kapat, acildi }: { kapat: () => void; acildi: (no: strin
 }
 
 type Ayrinti = {
-  sevkiyat: { no: string; durum: string; musteri: string; siparisNo: string | null; irsaliyeNo: string | null };
+  sevkiyat: { no: string; durum: string; musteri: string; siparisNo: string | null; irsaliyeNo: string | null; olusturmaZamani: string; onayZamani: string | null };
   satirlar: { id: number; miktar: number; zaman: string; barkod: string; olcuBirimi: string; durum: string; lotNo: string; urunKod: string }[];
 };
 
@@ -231,11 +233,32 @@ function SevkAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: SevkSa
 
   const toplam = d?.satirlar.reduce((x, s) => x + s.miktar, 0) || 0;
 
+  // Irsaliyeye eklenecek A4 ceki listesi (istenirse basilir)
+  const cekiListesi = () => {
+    if (!d) return;
+    const birim = d.satirlar[0]?.olcuBirimi || "";
+    try {
+      cekiListesiniYazdir({
+        firma: tr(oturum?.kullanici.firma.unvan || ""),
+        no,
+        musteri: tr(d.sevkiyat.musteri),
+        irsaliyeNo: d.sevkiyat.irsaliyeNo || null,
+        siparisNo: d.sevkiyat.siparisNo || null,
+        tarih: tarihSaat(d.sevkiyat.durum === "SEVK_EDILDI" ? d.sevkiyat.onayZamani || d.sevkiyat.olusturmaZamani : d.sevkiyat.olusturmaZamani),
+        durum: durumAdi(d.sevkiyat.durum),
+        satirlar: d.satirlar.map((x) => ({ barkod: x.barkod, urun: x.urunKod, lot: x.lotNo, miktar: `${sayi(x.miktar)} ${x.olcuBirimi}` })),
+        toplam: `${sayi(toplam)} ${birim}`,
+      });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Yazdırma başlatılamadı.");
+    }
+  };
+
   return (
     <Dialog open onOpenChange={(o) => !o && kapat()}>
       <DialogContent className="max-h-[94vh] max-w-6xl overflow-y-auto p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
         <PencereBasligi
-          ust="F-06 · Sevkiyat"
+          ust="Sevkiyat"
           baslik={no}
           mono
           ustuCizili={d?.sevkiyat.durum === "IPTAL"}
@@ -243,6 +266,12 @@ function SevkAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: SevkSa
         >
           {d && <DurumRozeti renk={DURUM_RENK[d.sevkiyat.durum] || "gri"}>{durumAdi(d.sevkiyat.durum)}</DurumRozeti>}
           {!!d?.satirlar.length && <AkisDugmesi barkod={no} />}
+          {d && d.sevkiyat.durum !== "IPTAL" && <EtiketDugmesi kodlar={[no]} yazi="Sevkiyat etiketi" baslik={`${no} sevkiyat etiketi`} />}
+          {d && d.sevkiyat.durum !== "IPTAL" && d.satirlar.length > 0 && (
+            <Button variant="outline" className="gap-1.5" onClick={() => cekiListesi()} title="İrsaliyeye eklenecek A4 liste: her parçanın barkodu, ürünü, lotu ve boyu">
+              <FileText className="h-4 w-4" /> Çeki listesi (A4)
+            </Button>
+          )}
           {hazir && iptalEt && (
             <Button variant="outline" onClick={() => iptalEt(no)} className="gap-1.5 text-unity">
               <Ban className="h-4 w-4" /> İptal et

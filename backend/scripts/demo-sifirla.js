@@ -74,6 +74,14 @@ async function main() {
     const r = await sql(`SELECT ${alan} AS d FROM ${tablo} WHERE firma_id = $1`, [firma.id]);
     for (const x of r) if (!degerler.includes(x.d)) fazlalar.push(`${tablo}: ${x.d}`);
   }
+  // Ornek urunlerin recetesi Tanimlar'dan degistirildiyse (Rev 2, 3...) bu da elle girilmis tanimdir
+  if ((await sql("SELECT to_regclass('recete_surum') AS t"))[0].t) {
+    const rv = await sql(
+      "SELECT u.kod, s.surum_no FROM recete_surum s JOIN urun u ON u.id = s.urun_id WHERE s.firma_id = $1 AND s.surum_no > 1 ORDER BY u.kod, s.surum_no",
+      [firma.id],
+    );
+    for (const x of rv) fazlalar.push(`recete: ${x.kod} Rev ${x.surum_no}`);
+  }
   for (const [ad, rol] of Object.entries(GEREKLI)) {
     const k = kisiler.find((x) => x.kullanici_adi === ad);
     if (!k) dur(`'${ad}' kullanicisi yok; demo bu kisiyle kayit girer. Hicbir sey yapilmadi.`);

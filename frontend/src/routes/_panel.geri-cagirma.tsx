@@ -1,11 +1,13 @@
 // Geri cagirma (sunum sayfa 12): supheli uretimi bul -> etkilenen parcalari bloke et -> sevk edilenlerin musterilerini gor.
 // Iki yol: (1) makine + zaman araligi (ornek: proses olcumu tolerans disi cikti), (2) hammadde lotundan ileri izleme.
 // Bloke edilen parca kesilemez, sevk edilemez, serbest birakilamaz; bloke kalite tarafindan gerekceyle kaldirilir.
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
+import { eskiAdres } from "@/lib/menu";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Lock, Search, Unlock } from "lucide-react";
 import { PageHeader } from "@/components/iso/PageHeader";
+import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
 import { Alan, BarkodLink, Bolum, DurumRozeti, girdi } from "@/components/iso/FormParcalari";
 import { IslemFormu, Tablo, useIslem } from "@/components/iso/Islem";
 import { Button } from "@/components/ui/button";
@@ -15,7 +17,13 @@ import { rolVar, useOturum } from "@/lib/oturum";
 import { BIRIM_TIPI, durumAdi, sayi, tarihSaat, tr } from "@/lib/sozluk";
 import { barkodAyikla } from "@/components/izle/BarkodArama";
 
-export const Route = createFileRoute("/_panel/geri-cagirma")({ component: GeriCagirma });
+// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
+export const Route = createFileRoute("/_panel/geri-cagirma")({
+  beforeLoad: ({ search }) => {
+    throw redirect(eskiAdres("/geri-cagirma", search));
+  },
+  component: GeriCagirma,
+});
 
 type Etkilenen = {
   barkod: string; tip: string; miktar: number; olcuBirimi: string; durum: string; bloke: boolean; lotNo: string | null;
@@ -23,7 +31,7 @@ type Etkilenen = {
 };
 const KAPALI = ["BOLUNDU", "HURDA", "RET", "IPTAL", "TUKENDI", "IMHA_EDILDI"];
 
-function GeriCagirma() {
+export function GeriCagirma() {
   const o = useOturum();
   const kalite = rolVar(o, "KALITE");
   const t = useTanimlar();
@@ -192,6 +200,10 @@ function GeriCagirma() {
               { baslik: "Neden", hucre: (r) => tr(r.neden) },
               { baslik: "Açan", hucre: (r) => tr(r.acanAd) },
               { baslik: "Parça", sag: true, hucre: (r) => r.birimSayisi },
+              {
+                baslik: "Etiket",
+                hucre: (r) => <EtiketDugmesi satir durum kaynak={`/etiketler/bloke/${r.id}`} yazi="Bloke etiketleri" baslik="BLOKE etiketleri: depodaki parçaların üstüne" />,
+              },
               {
                 baslik: "",
                 hucre: (r) =>

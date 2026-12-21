@@ -1,12 +1,14 @@
-// F-05 Kalite Kontrol: ilk parca ve metraj (proses) olcumleri + son kontrol kararlari; kim yapti.
-// Ustte "Kalitenin bekleyen isleri": tiklayinca ilgili formda kayit acilir ve islem orada yapilir.
+// Kalite -> Son kontrol (eski "F-05 Kalite Kontrol"): ilk parca ve metraj (proses) olcumleri + son kontrol kararlari; kim yapti.
+// Kalitenin bekleyen isleri Paket 2'den beri "Bugun" sayfasinda (routes/_panel.panel.tsx).
 // Bloke: secilen barkodlar kilitlenir (sevk edilemez, kullanilamaz); kaldirma gerekceyle yapilir.
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
+import { eskiAdres } from "@/lib/menu";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Loader2, Lock, LockOpen, ShieldBan } from "lucide-react";
+import { Loader2, Lock, LockOpen, ShieldBan } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/iso/PageHeader";
+import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
 import { KayitTablosu, type KayitSatiri } from "@/components/iso/KayitTablosu";
 import { Alan, PencereBasligi, girdi } from "@/components/iso/FormParcalari";
 import { Button } from "@/components/ui/button";
@@ -19,25 +21,23 @@ import { sayi, tarihSaat, tr } from "@/lib/sozluk";
 import { barkodAyikla } from "@/components/izle/BarkodArama";
 import { cn } from "@/lib/utils";
 
-export const Route = createFileRoute("/_panel/kalite-kontrol")({ component: KaliteKontrol });
+// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
+export const Route = createFileRoute("/_panel/kalite-kontrol")({
+  beforeLoad: ({ search }) => {
+    throw redirect(eskiAdres("/tablo/kalite-kontrol", search));
+  },
+  component: KaliteKontrol,
+});
 
 type Kontrol = {
   anahtar: string; zaman: string; tur: string; parametre: string | null; altSinir: number | null; ustSinir: number | null; nominal: number | null;
   olcuBirimi: string | null; deger: string | null; sonuc: string; denemeNo: number | null; isEmriNo: string | null; makineKod: string | null;
   urunKod: string | null; lotNo: string | null; barkod: string | null; kontrolEden: string | null; aciklama: string | null;
 };
-type Bekleyenler = {
-  ilkParca: { no: string; urunKod: string; makineKod: string; baslangic: string }[];
-  karantina: { barkod: string; ilkMiktar: number; olcuBirimi: string; isEmriNo: string; makineKod: string }[];
-  sonKontrol: { lotNo: string; urunKod: string; parca: number; toplam: number }[];
-  hammaddeKontrol: { lotNo: string; malzemeKod: string; tedarikci: string }[];
-  makaraOlcumu: { no: string; urunKod: string; makineKod: string; ciktiAdi: string; bekleyenDk: number | null; uyariDk: number; gecikti: boolean }[];
-};
-
 const TUR: Record<string, string> = { ILK_PARCA: "İlk parça", METRAJ: "Proses (metraj)", PROSES: "Proses", SON_KONTROL: "Son kontrol" };
 const KARAR: Record<string, string> = { UYGUN: "Uygun", UYGUN_DEGIL: "Uygun Değil", SARTLI: "Karantina" };
 
-function KaliteKontrol() {
+export function KaliteKontrol() {
   const table = getTable("kalite-kontrol")!;
   const oturum = useOturum();
   const kalite = rolVar(oturum, "KALITE");
@@ -77,9 +77,8 @@ function KaliteKontrol() {
 
   return (
     <div className="animate-belir">
-      <PageHeader eyebrow={table.code} title={table.title} description={table.description} />
+      <PageHeader title={table.title} description={table.description} />
       <div className="space-y-6 p-8">
-        <Bekleyenler />
         <KayitTablosu
           table={table}
           satirlar={satirlar}
@@ -87,7 +86,7 @@ function KaliteKontrol() {
           onaySutunlariYok
           yukleniyor={liste.isLoading}
           hata={liste.isError ? hataMesaji(liste.error, "Liste yüklenemedi.") : null}
-          bosMesaj="Henüz ölçüm yok. İlk parça kontrolü F-02'de, metraj ölçümü F-03'te kesimle birlikte girilir."
+          bosMesaj="Henüz ölçüm yok. İlk parça kontrolü İş emirleri'nde, metraj ölçümü Toplar ve kesim'de kesimle birlikte girilir."
           araclar={
             <Button variant="outline" onClick={() => setBloke(true)} className="h-10 gap-2 font-semibold">
               <ShieldBan className="h-4 w-4 text-unity" /> Bloke işlemleri
@@ -96,55 +95,6 @@ function KaliteKontrol() {
         />
       </div>
       {bloke && <BlokePenceresi yazabilir={kalite} kapat={() => setBloke(false)} />}
-    </div>
-  );
-}
-
-function Bekleyenler() {
-  const b = useQuery({ queryKey: ["kalite", "bekleyenler"], queryFn: () => api<Bekleyenler>("/kalite/bekleyenler"), refetchInterval: 20_000 });
-  const kolon = (baslik: string, sayiDegeri: number, ogeler: { anahtar: string; ust: string; alt: string; yol: string; acil?: boolean }[]) => (
-    <div className="min-w-0 rounded-xl border border-tas-200 bg-white">
-      <div className="flex items-center justify-between border-b border-tas-100 px-4 py-2.5">
-        <span className="text-sm font-semibold text-murekkep">{baslik}</span>
-        <span className={cn("rounded-full px-2 text-xs font-bold", sayiDegeri ? "bg-unity text-white" : "bg-tas-100 text-tas-500")}>{sayiDegeri}</span>
-      </div>
-      <ul className="max-h-48 divide-y divide-tas-100 overflow-y-auto">
-        {ogeler.map((o) => (
-          <li key={o.anahtar}>
-            <Link to={o.yol as any} search={{ ac: o.anahtar } as any} className="group flex items-center gap-2 px-4 py-2 hover:bg-tas-50">
-              <span className="min-w-0 flex-1">
-                <span className="block font-mono text-xs font-semibold text-murekkep">{o.ust}</span>
-                <span className={cn("block truncate text-[11px]", o.acil ? "font-semibold text-unity" : "text-tas-400")}>{o.alt}</span>
-              </span>
-              <ArrowRight className="h-3.5 w-3.5 text-tas-300 group-hover:text-unity" />
-            </Link>
-          </li>
-        ))}
-        {!ogeler.length && <li className="px-4 py-3 text-xs text-tas-400">Bekleyen yok</li>}
-      </ul>
-    </div>
-  );
-  const d = b.data;
-  return (
-    <div>
-      <h2 className="mb-3 font-display text-xl font-bold text-murekkep">Kalitenin bekleyen işleri</h2>
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
-        {kolon(
-          "Makara ölçümü (yeni makara)",
-          d?.makaraOlcumu?.length ?? 0,
-          (d?.makaraOlcumu || []).map((x) => ({
-            anahtar: x.no,
-            ust: `${x.makineKod} · ${x.no}`,
-            alt: `${x.urunKod} · ${x.bekleyenDk !== null ? `${sayi(x.bekleyenDk, 0)} dk'dır bekliyor` : "bekliyor"}${x.gecikti ? " — GECİKTİ" : ""}`,
-            yol: "/tablo/uretim-emri",
-            acil: x.gecikti,
-          })),
-        )}
-        {kolon("Hammadde giriş kontrolü", d?.hammaddeKontrol.length ?? 0, (d?.hammaddeKontrol || []).map((x) => ({ anahtar: x.lotNo, ust: x.lotNo, alt: `${x.malzemeKod} · ${tr(x.tedarikci)}`, yol: "/tablo/hammadde" })))}
-        {kolon("İlk parça onayı", d?.ilkParca.length ?? 0, (d?.ilkParca || []).map((x) => ({ anahtar: x.no, ust: x.no, alt: `${x.urunKod} · ${x.makineKod} · ${tarihSaat(x.baslangic)}`, yol: "/tablo/uretim-emri" })))}
-        {kolon("Son kontrol", d?.sonKontrol.length ?? 0, (d?.sonKontrol || []).map((x) => ({ anahtar: x.lotNo, ust: x.lotNo, alt: `${x.urunKod} · ${x.parca} parça · ${sayi(x.toplam)} m`, yol: "/tablo/uretim-lot" })))}
-        {kolon("Karantina kararı", d?.karantina.length ?? 0, (d?.karantina || []).map((x) => ({ anahtar: x.barkod, ust: x.barkod, alt: `${sayi(x.ilkMiktar)} ${x.olcuBirimi} · ${x.isEmriNo} · ${x.makineKod}`, yol: "/tablo/karantina-red" })))}
-      </div>
     </div>
   );
 }
@@ -185,7 +135,7 @@ function BlokePenceresi({ yazabilir, kapat }: { yazabilir: boolean; kapat: () =>
   return (
     <Dialog open onOpenChange={(o) => !o && kapat()}>
       <DialogContent className="max-h-[92vh] max-w-4xl overflow-y-auto p-0">
-        <PencereBasligi ust="F-05 · Kalite Kontrol" baslik="Bloke işlemleri" aciklama="Bloke edilen parça kullanılamaz ve sevk edilemez. Bloke kayıtları silinmez; kaldırma gerekçesiyle kapanır." />
+        <PencereBasligi ust="Kalite · Son kontrol" baslik="Bloke işlemleri" aciklama="Bloke edilen parça kullanılamaz ve sevk edilemez. Bloke kayıtları silinmez; kaldırma gerekçesiyle kapanır." />
         <div className="grid gap-6 px-6 pb-6 md:grid-cols-[1fr_1.2fr]">
           {yazabilir ? (
             <div className="space-y-3">
@@ -213,7 +163,10 @@ function BlokePenceresi({ yazabilir, kapat }: { yazabilir: boolean; kapat: () =>
                     {b.kapanmaZamani ? (
                       <span className="rounded-full bg-tas-100 px-2 py-0.5 text-[11px] font-semibold text-tas-500">Kaldırıldı</span>
                     ) : (
-                      <span className="rounded-full bg-sorun-acik px-2 py-0.5 text-[11px] font-semibold text-unity-koyu">Açık · {b.birimSayisi} barkod</span>
+                      <span className="flex items-center gap-2">
+                        <span className="rounded-full bg-sorun-acik px-2 py-0.5 text-[11px] font-semibold text-unity-koyu">Açık · {b.birimSayisi} barkod</span>
+                        <EtiketDugmesi satir durum kaynak={`/etiketler/bloke/${b.id}`} yazi="Etiketler" baslik="BLOKE etiketleri: depodaki parçaların üstüne" />
+                      </span>
                     )}
                   </div>
                   <div className="text-xs text-tas-500">

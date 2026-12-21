@@ -74,8 +74,10 @@ function zplUret(b, kopyaNo = 1) {
         satirlar: [
           `Tedarikci: ${b.tedarikci || "-"}`,
           `Tedarikci lot: ${b.tedarikci_lot || "-"}`,
-          `Miktar: ${b.ilk_miktar} ${b.olcu_birimi}`,
+          `Miktar: ${b.ilk_miktar} ${b.olcu_birimi}${b.ek?.ambalajTuru ? ` (${b.ek.ambalajTuru})` : ""}`,
           `Kabul: ${tarih(b.olusturma_zamani)}`,
+          // Depo Paket 1: paletle geldiyse paletin barkodu
+          b.palet_barkod ? `Palet: ${b.palet_barkod}` : null,
         ],
       });
     case "FG_LOT":
@@ -141,6 +143,7 @@ async function etiketVerisi(client, firmaId, birimId) {
             k.sicil_no AS operator_sicil,
             (SELECT count(*) FROM birim x WHERE x.lot_id = b.lot_id AND x.tip = 'FG' AND x.durum <> 'IPTAL') AS lot_parca_sayisi,
             (SELECT kb.barkod FROM birim kb WHERE kb.id = b.kaynak_birim_id) AS kaynak_barkod,
+            (SELECT p.barkod FROM palet p WHERE p.id = b.palet_id) AS palet_barkod,
             -- Makara (top) etiketinde bu makaranin son uygun olcumu (makaranin baslangici ile kapanisi arasi).
             -- Ayni olcu (ornek: dis cap) ilk parcada ve proseste ayri karakteristiktir, ada gore en son deger alinir.
             CASE WHEN b.tip = 'FG_LOT' THEN (

@@ -183,7 +183,7 @@ async function geriAlmaKontrol(c, b) {
       if (fg.durum === D.SIPARISE_AYRILDI || fg.sevkiyat_no) return sonuc(false, { ...bilgi, neden: `${fg.barkod} sevkiyata okutulmus (${fg.sevkiyat_no || "-"}). Once sevkiyattan cikarin.` });
       if (fg.cocuk > 0 || fg.durum === D.BOLUNDU) return sonuc(false, { ...bilgi, neden: `${fg.barkod} yeniden kesilmis / bolunmus. Karar geri alinamaz.` });
       if (fg.bloke) return sonuc(false, { ...bilgi, neden: `${fg.barkod} bloke. Once kalite blokeyi kaldirmali.` });
-      if ([D.KARANTINA, D.RET, D.HURDA].includes(fg.durum)) return sonuc(false, { ...bilgi, neden: `${fg.barkod} son kontrolde karantinaya alinmis ya da reddedilmis. Karari F-04 altindaki mamul parcalar bolumunden verilir.` });
+      if ([D.KARANTINA, D.RET, D.HURDA].includes(fg.durum)) return sonuc(false, { ...bilgi, neden: `${fg.barkod} son kontrolde karantinaya alinmis ya da reddedilmis. Karari Kalite > Karantina sayfasinin altindaki mamul parcalar bolumunden verilir.` });
       if (![D.SERBEST, D.DEPODA].includes(fg.durum)) return sonuc(false, { ...bilgi, neden: `${fg.barkod} su an geri alinamaz (durum: ${fg.durum}).` });
       if (!esit(fg.miktar, fg.ilk_miktar)) return sonuc(false, { ...bilgi, neden: `${fg.barkod} parcasindan kullanim olmus. Karar geri alinamaz.` });
       return sonuc(true, {

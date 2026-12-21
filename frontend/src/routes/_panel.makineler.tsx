@@ -1,32 +1,33 @@
 // Makineler: fabrikanin 3D plani (components/fabrika3d). Her makinede o an calisan is emri ve durum gorunur.
 // Makineye sistemden hukmedilmez; durum is emrinden gelir (uretimde / ilk parca bekliyor / olcum bekliyor / duraklatildi / bos).
 // Makinenin plandaki yeri kodundan bulunur (ORnn -> Orgu nn, MSnn -> İSn, MT01 -> MT): fabrika3d/yerlesim.ts.
-// Makine karti: cinsi ve olcum kurali, urettigi urun (sef "Urunu degistir" ile degistirir), su anki is,
-// bakim / ariza kayitlari (elle girilen), son is emirleri, son 7 gun kullanilabilirlik.
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { lazy, Suspense, useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Pencil } from "lucide-react";
-import { toast } from "sonner";
+// Makine karti: cinsi ve olcum kurali, su an uretilen urun (calisan isin urunu; urun makineye bagli degil,
+// is emrinde secilir), bakim / ariza kayitlari (elle girilen), son is emirleri, son 7 gun kullanilabilirlik.
+import { createFileRoute, Link, redirect, useSearch } from "@tanstack/react-router";
+import { eskiAdres } from "@/lib/menu";
+import { lazy, Suspense, useMemo, useState, useEffect } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { PageHeader } from "@/components/iso/PageHeader";
-import { Alan, BilgiKutulari, Bolum, PencereBasligi, Yukleniyor, girdi } from "@/components/iso/FormParcalari";
+import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
+import { BilgiKutulari, Bolum, Yukleniyor } from "@/components/iso/FormParcalari";
 import { Tablo } from "@/components/iso/Islem";
-import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { api, hataMesaji } from "@/lib/api";
-import { rolVar, useOturum } from "@/lib/oturum";
-import { useTanimlar } from "@/lib/tanimlar";
+import { api } from "@/lib/api";
 import { OLCUM_KURALI, OLCUMU_YAPAN, durumAdi, sayi, tr } from "@/lib/sozluk";
 import { DURUM_STIL, yerBul } from "@/components/fabrika3d/yerlesim";
 
 // 3D sahne (three.js) ayri parca olarak yalnizca bu sayfada yuklenir
 const Fabrika3D = lazy(() => import("@/components/fabrika3d/Fabrika3D"));
 
-export const Route = createFileRoute("/_panel/makineler")({ component: Makineler });
+// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
+export const Route = createFileRoute("/_panel/makineler")({
+  beforeLoad: ({ search }) => {
+    throw redirect(eskiAdres("/makineler", search));
+  },
+  component: Makineler,
+});
 
 type MakineOzet = {
   id: string; kod: string; ad: string; tip: string; cinsAd: string; ciktiAdi: string; planX: number | null; planY: number | null;
-  makineUrunKod: string | null; makineUrunAd: string | null;
   isEmriNo: string | null; isEmriDurumu: string | null; hedefMiktar: number | null; urunKod: string | null; urunAd: string | null;
   uretilen: number; bugunKarantina: number; durum: "CALISIYOR" | "ILK_PARCA" | "OLCUM" | "DURUYOR" | "BOS";
   olcumBekleyenDk: number | null; olcumGecikti: boolean;
@@ -34,9 +35,14 @@ type MakineOzet = {
 
 const DURUMLAR: MakineOzet["durum"][] = ["CALISIYOR", "ILK_PARCA", "OLCUM", "DURUYOR", "BOS"];
 
-function Makineler() {
+export function Makineler() {
   const liste = useQuery({ queryKey: ["panel", "makineler"], queryFn: () => api<MakineOzet[]>("/panel/makineler"), refetchInterval: 20_000 });
-  const [secili, setSecili] = useState<string | null>(null);
+  // ac: makine etiketindeki QR okutulunca (ya da baglantiyla) o makinenin karti acik gelir
+  const arama = useSearch({ strict: false }) as { ac?: string };
+  const [secili, setSecili] = useState<string | null>(arama.ac || null);
+  useEffect(() => {
+    if (arama.ac) setSecili(arama.ac);
+  }, [arama.ac]);
   const yersiz = (liste.data || []).filter((m) => !yerBul(m.kod));
   // 3D sahneye giden veri (react-query ayni veriyi ayni nesneyle dondurdugu icin sahne bosuna yenilenmez)
   const sahneVerisi = useMemo(
@@ -45,7 +51,7 @@ function Makineler() {
         kod: m.kod, ad: m.ad, cinsAd: m.cinsAd,
         durum: m.olcumGecikti ? "OLCUM_GECIKTI" : m.durum,
         isEmriNo: m.isEmriNo, urunKod: m.urunKod, uretilen: m.uretilen, hedefMiktar: m.hedefMiktar,
-        makineUrunKod: m.makineUrunKod, olcumBekleyenDk: m.olcumBekleyenDk,
+        olcumBekleyenDk: m.olcumBekleyenDk,
       })),
     [liste.data],
   );
@@ -91,9 +97,6 @@ function Makineler() {
 }
 
 function MakineKarti({ kod }: { kod: string }) {
-  const oturum = useOturum();
-  const degistirebilir = rolVar(oturum, "SEF");
-  const [urunDegistir, setUrunDegistir] = useState(false);
   const k = useQuery({ queryKey: ["panel", "makine", kod], queryFn: () => api<any>(`/panel/makineler/${kod}`), refetchInterval: 20_000 });
   if (!k.data) return <Yukleniyor />;
   const d = k.data;
@@ -109,37 +112,40 @@ function MakineKarti({ kod }: { kod: string }) {
   return (
     <div className="grid gap-6 lg:grid-cols-[1.3fr_1fr]">
       <div className="space-y-5">
-        <Bolum baslik={<><span className="font-mono">{m.kod}</span> · {tr(m.ad)}</>} sag={<span className="text-xs text-tas-500">{tr(m.cinsAd)}</span>}>
+        <Bolum
+          baslik={<><span className="font-mono">{m.kod}</span> · {tr(m.ad)}</>}
+          sag={
+            <span className="flex items-center gap-3 text-xs text-tas-500">
+              {tr(m.cinsAd)}
+              <EtiketDugmesi satir kodlar={[m.kod]} yazi="Makine etiketi" baslik={`${m.kod} makine etiketi`} />
+            </span>
+          }
+        >
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-tas-200 bg-tas-50 px-4 py-3 text-sm">
             <div>
-              <div className="text-[11px] uppercase tracking-wider text-tas-400">Ürettiği ürün</div>
-              <b className="text-murekkep">{m.urunKod ? `${m.urunKod} ${tr(m.urunAd)}` : "Ürün atanmamış (iş emri açılamaz)"}</b>
+              <div className="text-[11px] uppercase tracking-wider text-tas-400">Şu an üretilen</div>
+              <b className="text-murekkep">{d.isEmri ? `${d.isEmri.urunKod} ${tr(d.isEmri.urunAd)}` : "Makinede iş yok"}</b>
               <div className="mt-1 text-xs text-tas-500">
                 Makineden çıkan: <b>{tr(m.ciktiAdi)}</b> · kesilen parça: <b>{tr(m.parcaAdi)}</b> · proses ölçümü: <b>{kural}</b>
                 {kuralAyrinti.length > 0 && <> ({kuralAyrinti.join(", ")})</>}
               </div>
             </div>
-            {degistirebilir && (
-              <Button variant="outline" size="sm" onClick={() => setUrunDegistir(true)} className="gap-1.5" disabled={!!d.isEmri} title={d.isEmri ? "Makinede iş varken ürün değiştirilemez" : undefined}>
-                <Pencil className="h-3.5 w-3.5" /> Ürünü değiştir
-              </Button>
-            )}
           </div>
           <BilgiKutulari
             kutular={[
               ["Şu anki iş", d.isEmri ? <Link to={"/tablo/uretim-emri" as any} search={{ ac: d.isEmri.no } as any} className="hover:text-unity">{`${d.isEmri.no} (${durumAdi(d.isEmri.durum)})`}</Link> : "—"],
-              ["İşin ürünü", d.isEmri ? `${d.isEmri.urunKod} ${tr(d.isEmri.urunAd)}` : "—"],
+              ["Bu işte karantina", d.isEmri ? `${sayi(d.isEmri.karantina)}` : "—"],
               ["Üretilen / hedef", d.isEmri ? `${sayi(d.isEmri.uretilen, 0)} / ${sayi(d.isEmri.hedefMiktar, 0)}` : "—"],
               ["7 gün kullanılabilirlik", s7.deger === null ? "–" : `%${sayi(s7.deger)}`],
             ]}
           />
           <p className="mt-3 text-[11px] text-tas-400">
             Son 7 gün: planlı {sayi(s7.planliDk, 0)} dk − planlı bakım {sayi(s7.planliDurusDk, 0)} dk − arıza {sayi(s7.plansizDurusDk, 0)} dk (bakım / arıza kayıtlarından).
-            Cins, adlar ve ölçüm kuralı Tanımlar → Makineler / Makine cinsleri'nden değişir.
+            Cins, adlar ve ölçüm kuralı Tanımlar → Makineler / Makine cinsleri'nden değişir. Hangi ürünün üretileceği iş emrinde seçilir.
           </p>
         </Bolum>
         <Bolum baslik="Bakım ve arıza kayıtları">
-          <Tablo<any> satirlar={d.bakimlar} anahtar={(r) => r.id} bos="Kayıt yok. KYS Kayıtları → Bakım / arıza'dan girilir." sutunlar={[
+          <Tablo<any> satirlar={d.bakimlar} anahtar={(r) => r.id} bos="Kayıt yok. Kalite → KYS → Bakım / arıza'dan girilir." sutunlar={[
             { baslik: "Tarih", hucre: (r) => r.tarih },
             { baslik: "Tür", hucre: (r) => (r.tur === "ARIZA" ? "Arıza" : "Planlı bakım") },
             { baslik: "Arıza / yapılan", hucre: (r) => <>{r.ariza && <div className="font-semibold">{tr(r.ariza)}</div>}<div>{tr(r.yapilan)}</div></> },
@@ -155,62 +161,6 @@ function MakineKarti({ kod }: { kod: string }) {
           { baslik: "Durum", hucre: (r) => durumAdi(r.durum) },
         ]} />
       </Bolum>
-      {urunDegistir && <UrunDegistir makine={m} kapat={() => setUrunDegistir(false)} />}
     </div>
-  );
-}
-
-// Makinenin urununu degistir (sef / yonetici). Acilmis is emirleri kendi urunleriyle kalir.
-function UrunDegistir({ makine, kapat }: { makine: any; kapat: () => void }) {
-  const qc = useQueryClient();
-  const t = useTanimlar();
-  const [urunId, setUrunId] = useState("");
-  const [gerekce, setGerekce] = useState("");
-  const m = useMutation({
-    mutationFn: () => api<any>(`/tanimlar/makineler/${makine.kod}/urun`, { govde: { urunId, gerekce: gerekce.trim() } }),
-    onSuccess: (c) => {
-      toast.success(`${c.kod} artık ${c.yeniUrun} üretiyor.`);
-      if (c.eskiUrunlePlanlanan?.length) toast.warning(`Planlanmış ${c.eskiUrunlePlanlanan.join(", ")} eski ürünle (${c.eskiUrun}) duruyor. Gerekirse iptal edip yeniden açın.`);
-      qc.invalidateQueries();
-      kapat();
-    },
-    onError: (e) => toast.error(hataMesaji(e, "Ürün değiştirilemedi.")),
-  });
-  return (
-    <Dialog open onOpenChange={(o) => !o && !m.isPending && kapat()}>
-      <DialogContent className="max-w-lg p-0">
-        <PencereBasligi ust={`Makineler · ${makine.kod}`} baslik="Ürünü değiştir" aciklama="İş emirleri bu makinenin ürününü kullanır. Açılmış iş emirleri kendi ürünleriyle kalır; değişiklik kayda geçer." />
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (urunId && gerekce.trim().length >= 5) m.mutate();
-          }}
-          className="space-y-4 px-6 pb-6"
-        >
-          <Alan etiket="Yeni ürün">
-            <select className={girdi} value={urunId} onChange={(e) => setUrunId(e.target.value)}>
-              <option value="">Seçiniz</option>
-              {t.data?.urunler.filter((u) => u.id !== makine.urunId).map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.kod} — {tr(u.ad)}
-                </option>
-              ))}
-            </select>
-          </Alan>
-          <Alan etiket="Gerekçe" ipucu="En az 5 karakter; değişiklik izine yazılır">
-            <input className={girdi} value={gerekce} onChange={(e) => setGerekce(e.target.value)} placeholder="Ör. Spiral siparişi için" />
-          </Alan>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={kapat}>
-              Vazgeç
-            </Button>
-            <Button type="submit" disabled={!urunId || gerekce.trim().length < 5 || m.isPending} className="bg-unity font-semibold hover:bg-unity-koyu">
-              {m.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
-              Kaydet
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
-    </Dialog>
   );
 }

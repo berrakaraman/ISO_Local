@@ -1,7 +1,8 @@
 // Surec akislari (ISO 9001 4.4): her senaryoda kim, hangi ekranda, hangi dugmeye basar, ne yapar ve sistem neyi durdurur.
 // Yeni personel kendi rolunu secip yalnizca kendi adimlarini one cikarabilir. Her adimdaki ekran adina tiklayinca o ekran acilir.
 // Demo verisi yukluyse her senaryonun altinda "demoda gormek icin" baglantisi vardir (firma ayarlarindaki demo.ornekler).
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, redirect } from "@tanstack/react-router";
+import { eskiAdres } from "@/lib/menu";
 import { useState } from "react";
 import { ArrowDown, ExternalLink, Lock, PlayCircle } from "lucide-react";
 import { PageHeader } from "@/components/iso/PageHeader";
@@ -9,7 +10,13 @@ import { cn } from "@/lib/utils";
 import { useOturum } from "@/lib/oturum";
 import { useTanimlar } from "@/lib/tanimlar";
 
-export const Route = createFileRoute("/_panel/surec")({ component: Surec });
+// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
+export const Route = createFileRoute("/_panel/surec")({
+  beforeLoad: ({ search }) => {
+    throw redirect(eskiAdres("/surec", search));
+  },
+  component: Surec,
+});
 
 type RolAd = "Depo" | "Operatör" | "Üretim şefi" | "Kalite" | "Yönetim" | "Sistem" | "Bakım";
 type Adim = {
@@ -51,23 +58,23 @@ const AKISLAR: Akis[] = [
     demo: "anaAkis",
     demoAciklama: "Sorunsuz bir işin bütün hikâyesi",
     adimlar: [
-      { rol: "Depo", ekran: "Hammadde Giriş (F-01)", yol: "/tablo/hammadde", dugme: "Yeni Kayıt", ne: "Gelen malzemeyi, tedarikçiyi, tedarikçinin parti numarasını ve her ambalajın kilosunu girer. Her ambalaja ayrı etiket çıkar; etiketleri ambalajlara yapıştırır.", durdurur: "Askıya alınmış tedarikçiden mal kabul edilemez.", kod: "TEDARIKCI_ASKIDA" },
-      { rol: "Kalite", ekran: "Genel Bakış → bana atanan onaylar", yol: "/panel", ne: "Malzemeyi kontrol eder: kabul, karantina ya da ret.", durdurur: "Malı kabul eden depocu kendi kaydını onaylayamaz (dört göz kuralı)." },
-      { rol: "Üretim şefi", ekran: "Üretim Emri (F-02)", yol: "/tablo/uretim-emri", dugme: "Yeni Kayıt", ne: "Makineyi seçer, kaç metre üretileceğini girer ve onaylayacak kaliteciyi seçer. Ürün seçilmez: makinenin kartından gelir (Tanımlar → Makineler). Sistem reçeteden ne kadar hammadde gerektiğini hemen hesaplar.", durdurur: "Makineye ürün atanmamışsa ya da ürünün reçetesi / kontrol planı eksikse iş emri açılamaz.", kod: "URUN_KARTI_EKSIK" },
-      { rol: "Kalite", ekran: "Genel Bakış → bana atanan onaylar", yol: "/panel", ne: "İş emrini onaylar.", durdurur: "Onaylanmamış iş emri başlatılamaz. Onaydan sonra miktar ya da makine değişirse onay sıfırlanır.", kod: "ONAY_BEKLIYOR" },
-      { rol: "Depo", ekran: "Depo İşlemleri → Depodan çekiş", yol: "/depo", ne: "Bobini depodan alıp hatta götürür ve hangi iş için çektiğini okutur. Bobinin bir kısmı alınırsa sistem bobini böler, alınan kısma yeni etiket çıkar.", durdurur: "Kalitenin kabul etmediği malzeme depodan çekilemez.", kod: "ONAYSIZ_MALZEME" },
-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emrini aç", yol: "/tablo/uretim-emri", dugme: "Başlat, sonra Hammadde okut", ne: "İşi başlatır, makineye taktığı bobinleri okutur.", durdurur: "Makinede başka bir iş çalışıyorsa ikinci iş başlatılamaz.", kod: "MAKINE_DOLU" },
-      { rol: "Kalite", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "İlk parça kontrolü", ne: "Makineden çıkan ilk ürünü kontrol planındaki değerlerle ölçer. Uygunsa seri üretim başlar; değilse ayar düzeltilip tekrar ölçülür. İlk parça sadece işin başında istenir.", durdurur: "Kalibrasyonu geçmiş aletle ölçüm girilemez.", kod: "KALIBRASYON_GECMIS" },
-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Karantinaya ayır", ne: "Sorunlu kısım çıkarsa keser, hata kodunu ve metresini yazıp karantina etiketi yapıştırır. Makine cinsinde 'süreye göre' seçildiyse en geç o kadar dakikada bir proses ölçümü de girer.", durdurur: "Süreye göre ölçüm gecikmişse makara (top) kapatılamaz.", kod: "PROSES_OLCUM_GECIKTI" },
-      { rol: "Operatör", ekran: "Üretim Lot (F-03) ya da Üretim Emri (F-02)", yol: "/tablo/uretim-lot", dugme: "Makara bitti", ne: "Dolan makaranın (topun) metresini yazar; sistem lot numarası verir, etiketini çıkarır. Yeni makarayı takar.", durdurur: "Makinedeki hammadde sonradan karantinaya alındıysa makara kapatılamaz.", kod: "HAMMADDE_ONAYSIZ" },
-      { rol: "Kalite", ekran: "Kalite Kontrol (F-05) → bekleyen işler → Makara ölçümü", yol: "/tablo/kalite-kontrol", dugme: "Yeni makara ölçümü", ne: "Makine cinsinde 'makara değişiminde' seçildiyse iş kaliteye paslanır: kalite yeni makaranın başından ölçer. Uygunsa üretim sürer; sınır dışıysa iş durur, ayar düzeltilip yeniden ölçülür. Her makaranın ölçümü ayrıdır; ölçüm makaranın etiketine ve Ürün Hikâyesi'ne yazılır.", durdurur: "Yeni makara ölçülmeden bir sonraki makara kapatılamaz. Kalite belirlenen sürede ölçmezse makine kırmızı yanar.", kod: "MAKARA_OLCUMU_BEKLIYOR" },
-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "İşi bitir", ne: "Artan malzemeyi tartıp yazar, depoya geri gönderir. Sistem harcanan hammaddeyi reçeteyle karşılaştırır: fark %3'ü geçerse şeften açıklama ister." },
-      { rol: "Kalite", ekran: "Üretim Lot (F-03)", yol: "/tablo/uretim-lot", dugme: "Numune al", ne: "Topun kendisinden şahit numune alır ve numune dolabına koyar. Yıllar sonra şikâyet gelirse bu numuneye bakılır.", durdurur: "Numune alınmadan top kesilemez.", kod: "NUMUNE_YOK" },
-      { rol: "Operatör", ekran: "Üretim Lot (F-03)", yol: "/tablo/uretim-lot", dugme: "Kes ve etiket bas", ne: "Topu müşterinin istediği boylarda keser (örneğin 100'er metre). Her parça aynı lotun -01, -02 diye numaralanan bir parçası olur.", durdurur: "Parçaların toplamı topu aşamaz; ölçüm sınır dışıysa top kesilmez, karantinaya gider.", kod: "KESIM_FAZLA" },
-      { rol: "Kalite", ekran: "Kalite Kontrol (F-05)", yol: "/tablo/kalite-kontrol", dugme: "Son kontrol", ne: "Parçaları müşteriye gitmeden son kez kontrol eder: serbest, karantina ya da ret.", durdurur: "Bloke edilmiş parça serbest bırakılamaz.", kod: "BLOKE" },
-      { rol: "Depo", ekran: "Sevkiyat (F-06)", yol: "/tablo/sevkiyat", dugme: "Yeni sevkiyat", ne: "Müşteriyi seçer, gönderilecek parçaları tek tek okutur ve kaliteye onaya gönderir.", durdurur: "Serbest bırakılmamış, karantinadaki ya da bloke parça okutulamaz." },
-      { rol: "Kalite", ekran: "Genel Bakış → bana atanan onaylar", yol: "/panel", ne: "Yükü onaylar.", durdurur: "Onaydan sonra yüke parça eklenirse onay sıfırlanır.", kod: "ONAY_BEKLIYOR" },
-      { rol: "Depo", ekran: "Sevkiyat (F-06)", yol: "/tablo/sevkiyat", dugme: "Sevk et", ne: "İrsaliye numarasını yazıp sevk eder. Artık Ürün Hikâyesi'nde bu parçanın hangi müşteriye gittiği görünür." },
+      { rol: "Depo", ekran: "Depo → Mal kabul", yol: "/depo?sekme=mal-kabul", dugme: "Yeni mal kabul", ne: "Gelen kamyonu tek seferde girer: tedarikçi, irsaliye ve fatura no, belgeler (fatura, irsaliye, sertifika). Her hammadde ayrı kalemdir; tek tek paket, palet üzerinde paketler ya da bütün palet olarak girilir ve rafı seçilir. Palete ve her pakete etiket çıkar; etiketleri yapıştırır.", durdurur: "Askıya alınmış tedarikçiden mal kabul edilemez.", kod: "TEDARIKCI_ASKIDA" },
+      { rol: "Kalite", ekran: "Bugün → Onayınızı bekleyenler", yol: "/panel", ne: "Malzemeyi kontrol eder: kabul, karantina ya da ret.", durdurur: "Malı kabul eden depocu kendi kaydını onaylayamaz (dört göz kuralı)." },
+      { rol: "Üretim şefi", ekran: "Üretim → İş emirleri", yol: "/uretim?sekme=is-emirleri", dugme: "Yeni Kayıt", ne: "Makineyi ve üretilecek ürünü seçer (her ürün her makinede üretilebilir), kaç metre üretileceğini girer ve onaylayacak kaliteciyi seçer. Ürünün reçetesi bu işe kopyalanır; gerekirse yalnızca bu iş için değiştirilir (gerekçeyle). Sistem ne kadar hammadde gerektiğini (varsa fire payıyla) hemen hesaplar.", durdurur: "Depoda yeterli onaylı hammadde yoksa (başka işlere ayrılan düşüldükten sonra) iş emri açılamaz. Ürünün reçetesi ya da kontrol planı eksikse de açılamaz.", kod: "STOK_YETERSIZ" },
+      { rol: "Kalite", ekran: "Bugün → Onayınızı bekleyenler", yol: "/panel", ne: "İş emrini onaylar.", durdurur: "Onaylanmamış iş emri başlatılamaz. Onaydan sonra miktar ya da makine değişirse onay sıfırlanır.", kod: "ONAY_BEKLIYOR" },
+      { rol: "Depo", ekran: "Depo → Hareketler → İş emri hazırlığı", yol: "/depo?sekme=hareketler&islem=hazirlik", dugme: "Hazırla", ne: "Açılan iş önüne düşer: reçeteye göre ne kadar hammadde gerektiği ve hangi raftan alınacağı yazar. Ambalajları raftan alır, okutur ve makine yanına koyar; stoktan düşer. Bobinin bir kısmı alınırsa sistem bobini böler, alınan kısma yeni etiket çıkar.", durdurur: "Kalitenin kabul etmediği malzeme hazırlanamaz; reçetede olmayan malzeme bu işe hazırlanamaz.", kod: "ONAYSIZ_MALZEME" },
+      { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emrini aç", yol: "/uretim?sekme=is-emirleri", dugme: "Başlat, sonra Hammadde okut", ne: "İşi başlatır, depo tarafından hazırlanıp makine yanına konan bobinleri okutup makineye takar.", durdurur: "Depo bu iş için hazırlamadığı bobin makineye yüklenemez; makinede başka bir iş çalışıyorsa ikinci iş başlatılamaz.", kod: "DEPO_HAZIRLAMADI" },
+      { rol: "Kalite", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "İlk parça kontrolü", ne: "Makineden çıkan ilk ürünü kontrol planındaki değerlerle ölçer. Uygunsa seri üretim başlar; değilse ayar düzeltilip tekrar ölçülür. İlk parça sadece işin başında istenir.", durdurur: "Kalibrasyonu geçmiş aletle ölçüm girilemez.", kod: "KALIBRASYON_GECMIS" },
+      { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "Karantinaya ayır", ne: "Sorunlu kısım çıkarsa keser, hata kodunu ve metresini yazıp karantina etiketi yapıştırır. Makine cinsinde 'süreye göre' seçildiyse en geç o kadar dakikada bir proses ölçümü de girer.", durdurur: "Süreye göre ölçüm gecikmişse makara (top) kapatılamaz.", kod: "PROSES_OLCUM_GECIKTI" },
+      { rol: "Operatör", ekran: "Üretim → Toplar ve kesim (ya da İş emirleri)", yol: "/uretim?sekme=toplar", dugme: "Makara bitti", ne: "Dolan makaranın (topun) metresini yazar; sistem lot numarası verir, etiketini çıkarır. Yeni makarayı takar.", durdurur: "Makinedeki hammadde sonradan karantinaya alındıysa makara kapatılamaz.", kod: "HAMMADDE_ONAYSIZ" },
+      { rol: "Kalite", ekran: "Bugün → Makara ölçümü", yol: "/panel", dugme: "Yeni makara ölçümü", ne: "Makine cinsinde 'makara değişiminde' seçildiyse iş kaliteye paslanır: kalite yeni makaranın başından ölçer. Uygunsa üretim sürer; sınır dışıysa iş durur, ayar düzeltilip yeniden ölçülür. Her makaranın ölçümü ayrıdır; ölçüm makaranın etiketine ve Ürün Hikâyesi'ne yazılır.", durdurur: "Yeni makara ölçülmeden bir sonraki makara kapatılamaz. Kalite belirlenen sürede ölçmezse makine kırmızı yanar.", kod: "MAKARA_OLCUMU_BEKLIYOR" },
+      { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "İşi bitir", ne: "Artan malzemeyi tartıp yazar, depoya geri gönderir. Sistem harcanan hammaddeyi reçeteyle karşılaştırır: fark %3'ü geçerse şeften açıklama ister." },
+      { rol: "Kalite", ekran: "Üretim → Toplar ve kesim", yol: "/uretim?sekme=toplar", dugme: "Numune al", ne: "Topun kendisinden şahit numune alır ve numune dolabına koyar. Yıllar sonra şikâyet gelirse bu numuneye bakılır.", durdurur: "Numune alınmadan top kesilemez.", kod: "NUMUNE_YOK" },
+      { rol: "Operatör", ekran: "Üretim → Toplar ve kesim", yol: "/uretim?sekme=toplar", dugme: "Kes ve etiket bas", ne: "Topu müşterinin istediği boylarda keser (örneğin 100'er metre). Her parça aynı lotun -01, -02 diye numaralanan bir parçası olur.", durdurur: "Parçaların toplamı topu aşamaz; ölçüm sınır dışıysa top kesilmez, karantinaya gider.", kod: "KESIM_FAZLA" },
+      { rol: "Kalite", ekran: "Kalite → Son kontrol", yol: "/kalite?sekme=son-kontrol", dugme: "Son kontrol", ne: "Parçaları müşteriye gitmeden son kez kontrol eder: serbest, karantina ya da ret.", durdurur: "Bloke edilmiş parça serbest bırakılamaz.", kod: "BLOKE" },
+      { rol: "Depo", ekran: "Sevkiyat", yol: "/tablo/sevkiyat", dugme: "Yeni sevkiyat", ne: "Müşteriyi seçer, gönderilecek parçaları tek tek okutur ve kaliteye onaya gönderir.", durdurur: "Serbest bırakılmamış, karantinadaki ya da bloke parça okutulamaz." },
+      { rol: "Kalite", ekran: "Bugün → Onayınızı bekleyenler", yol: "/panel", ne: "Yükü onaylar.", durdurur: "Onaydan sonra yüke parça eklenirse onay sıfırlanır.", kod: "ONAY_BEKLIYOR" },
+      { rol: "Depo", ekran: "Sevkiyat", yol: "/tablo/sevkiyat", dugme: "Sevk et", ne: "İrsaliye numarasını yazıp sevk eder. Artık Ürün Hikâyesi'nde bu parçanın hangi müşteriye gittiği görünür." },
     ],
   },
   {
@@ -78,10 +85,10 @@ const AKISLAR: Akis[] = [
     demo: "hammaddeRet",
     demoAciklama: "Reddedilen bir PET partisi",
     adimlar: [
-      { rol: "Depo", ekran: "Hammadde Giriş (F-01)", yol: "/tablo/hammadde", dugme: "Yeni Kayıt", ne: "Malzemeyi normal şekilde kabul eder ve kaliteye onaya gönderir." },
-      { rol: "Kalite", ekran: "Hammadde Giriş (F-01)", yol: "/tablo/hammadde", ne: "Ölçer; sertifikayla uyuşmuyorsa ret ya da karantina der ve nedenini yazar." },
+      { rol: "Depo", ekran: "Depo → Mal kabul", yol: "/depo?sekme=mal-kabul", dugme: "Yeni mal kabul", ne: "Malzemeyi normal şekilde kabul eder ve kaliteye onaya gönderir." },
+      { rol: "Kalite", ekran: "Depo → Mal kabul", yol: "/depo?sekme=mal-kabul", ne: "Ölçer; sertifikayla uyuşmuyorsa ret ya da karantina der ve nedenini yazar." },
       { rol: "Sistem", ne: "Bu partinin bütün ambalajları kilitlenir.", durdurur: "Reddedilen ya da karantinadaki malzeme depodan çekilemez, makineye okutulamaz.", kod: "ONAYSIZ_MALZEME" },
-      { rol: "Kalite", ekran: "KYS Kayıtları → Tedarikçi", yol: "/kys", ne: "Dönem sonunda tedarikçiyi değerlendirir. Kalite puanını elle girmez: sistem o dönemde gelen partilerden kaçının ilk seferde kabul edildiğine bakarak hesaplar. 60 puanın altı askıya alınır." },
+      { rol: "Kalite", ekran: "Kalite → KYS → Tedarikçi değerlendirme", yol: "/kalite?sekme=kys", ne: "Dönem sonunda tedarikçiyi değerlendirir. Kalite puanını elle girmez: sistem o dönemde gelen partilerden kaçının ilk seferde kabul edildiğine bakarak hesaplar. 60 puanın altı askıya alınır." },
     ],
   },
   {
@@ -92,12 +99,12 @@ const AKISLAR: Akis[] = [
     demo: "ariza",
     demoAciklama: "Arıza kayıtları ve makine kartı",
     adimlar: [
-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Duraklat", ne: "İşi duraklatır, nedenini yazar (örneğin \"tahrik kayışı koptu\"). Makineler ekranında makine turuncu görünür." },
-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Karantinaya ayır", ne: "Arıza sırasında çıkan şüpheli ürünü keser, karantina etiketi yapıştırır." },
+      { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "Duraklat", ne: "İşi duraklatır, nedenini yazar (örneğin \"tahrik kayışı koptu\"). Makineler ekranında makine turuncu görünür." },
+      { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "Karantinaya ayır", ne: "Arıza sırasında çıkan şüpheli ürünü keser, karantina etiketi yapıştırır." },
       { rol: "Bakım", ne: "Arızayı giderir." },
-      { rol: "Üretim şefi", ekran: "KYS Kayıtları → Bakım / arıza", yol: "/kys", ne: "Makineyi, tarihi, arızayı, yapılan işi, kullanılan parçayı ve makinenin kaç dakika durduğunu girer. Kayıt sonradan değiştirilemez." },
-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Devam et", ne: "İş kaldığı yerden sürer; ilk parça yeniden istenmez." },
-      { rol: "Yönetim", ekran: "Performans (KPI)", yol: "/kpi", ne: "Makine kullanılabilirliği arıza dakikaları kadar düşer. Makine kartında son 7 günün bakım ve arızaları görünür." },
+      { rol: "Üretim şefi", ekran: "Kalite → KYS → Bakım / arıza", yol: "/kalite?sekme=kys", ne: "Makineyi, tarihi, arızayı, yapılan işi, kullanılan parçayı ve makinenin kaç dakika durduğunu girer. Kayıt sonradan değiştirilemez." },
+      { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "Devam et", ne: "İş kaldığı yerden sürer; ilk parça yeniden istenmez." },
+      { rol: "Yönetim", ekran: "Raporlar → Performans", yol: "/raporlar?sekme=performans", ne: "Makine kullanılabilirliği arıza dakikaları kadar düşer. Makine kartında son 7 günün bakım ve arızaları görünür." },
     ],
   },
   {
@@ -108,10 +115,10 @@ const AKISLAR: Akis[] = [
     demo: "proses",
     demoAciklama: "Ölçü kaçtığı için kendiliğinden duran iş",
     adimlar: [
-      { rol: "Kalite", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Yeni makara ölçümü / Proses ölçümü", ne: "Ölçümü girer; bir değer sınır dışı (örneğin dış çap 10,5 mm, sınır 10,3). Makara kuralında ölçümü makine cinsinde seçilen kişi (yalnızca kalite ya da kalite veya operatör) yapar." },
+      { rol: "Kalite", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "Yeni makara ölçümü / Proses ölçümü", ne: "Ölçümü girer; bir değer sınır dışı (örneğin dış çap 10,5 mm, sınır 10,3). Makara kuralında ölçümü makine cinsinde seçilen kişi (yalnızca kalite ya da kalite veya operatör) yapar." },
       { rol: "Sistem", ne: "İş emri kendiliğinden duraklatılır. Son uygun ölçümden bu yana üretilenler şüpheli olarak bildirilir." },
-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Karantinaya ayır", ne: "Şüpheli kısmı keser ve karantinaya ayırır." },
-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Devam et", ne: "Ayarı düzeltir ve işi sürdürür. Makara kuralında iş yeniden kaliteye paslanır ve kalite tekrar ölçer; süre kuralında operatör yeni bir proses ölçümü yapar.", durdurur: "Uygun bir ölçüm girilmeden makara (top) kapatılamaz.", kod: "PROSES_UYGUN_DEGIL" },
+      { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "Karantinaya ayır", ne: "Şüpheli kısmı keser ve karantinaya ayırır." },
+      { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "Devam et", ne: "Ayarı düzeltir ve işi sürdürür. Makara kuralında iş yeniden kaliteye paslanır ve kalite tekrar ölçer; süre kuralında operatör yeni bir proses ölçümü yapar.", durdurur: "Uygun bir ölçüm girilmeden makara (top) kapatılamaz.", kod: "PROSES_UYGUN_DEGIL" },
     ],
   },
   {
@@ -122,10 +129,10 @@ const AKISLAR: Akis[] = [
     demo: "karantina",
     demoAciklama: "Üç farklı karar ve bir bekleyen",
     adimlar: [
-      { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emri", yol: "/tablo/uretim-emri", dugme: "Karantinaya ayır", ne: "Sorunlu kısmı keser, hata kodunu ve metresini yazar, karantina etiketini yapıştırır." },
-      { rol: "Depo", ekran: "Depo İşlemleri → Rafa yerleştir", yol: "/depo", ne: "Karantina etiketli ürünü karantina alanına koyar.", durdurur: "Karar bekleyen ürün normal rafa konamaz." },
-      { rol: "Kalite", ekran: "Karantina / Red (F-04)", yol: "/tablo/karantina-red", dugme: "Karar ver", ne: "Dört karardan birini verir: olumlu (tekrar ölçüldü, sorun yok; ürün yeni numara alır), yeniden işleme, şartlı kabul (müşteri onayıyla; not zorunlu) ya da hurda (not zorunlu)." },
-      { rol: "Kalite", ekran: "Karantina / Red (F-04) → alttaki tablo", yol: "/tablo/karantina-red", dugme: "Serbest / Reddet", ne: "Son kontrolde ya da müşteri iadesinde karantinaya alınan bitmiş parçalar alttaki tabloda durur; bunlar için karar serbest ya da ret." },
+      { rol: "Operatör", ekran: "Üretim → İş emirleri → iş emri", yol: "/uretim?sekme=is-emirleri", dugme: "Karantinaya ayır", ne: "Sorunlu kısmı keser, hata kodunu ve metresini yazar, karantina etiketini yapıştırır." },
+      { rol: "Depo", ekran: "Depo → Hareketler → Rafa yerleştir", yol: "/depo?sekme=hareketler&islem=yerlestir", ne: "Karantina etiketli ürünü karantina alanına koyar.", durdurur: "Karar bekleyen ürün normal rafa konamaz." },
+      { rol: "Kalite", ekran: "Kalite → Karantina", yol: "/kalite?sekme=karantina", dugme: "Karar ver", ne: "Dört karardan birini verir: olumlu (tekrar ölçüldü, sorun yok; ürün yeni numara alır), yeniden işleme, şartlı kabul (müşteri onayıyla; not zorunlu) ya da hurda (not zorunlu)." },
+      { rol: "Kalite", ekran: "Kalite → Karantina → alttaki tablo", yol: "/kalite?sekme=karantina", dugme: "Serbest / Reddet", ne: "Son kontrolde ya da müşteri iadesinde karantinaya alınan bitmiş parçalar alttaki tabloda durur; bunlar için karar serbest ya da ret." },
     ],
   },
   {
@@ -136,13 +143,13 @@ const AKISLAR: Akis[] = [
     demo: "iade",
     demoAciklama: "Müşteriye gidip iade edilen makara",
     adimlar: [
-      { rol: "Kalite", ekran: "KYS Kayıtları → Şikâyet", yol: "/kys", ne: "Şikâyeti açar: müşteri, sevkiyat ve lot seçilir. Ürün Hikâyesi'nden parçanın hammaddesine, makinesine, operatörüne kadar bakılır.", durdurur: "Seçilen sevkiyat o müşteriye gitmemişse şikâyet açılamaz.", kod: "BASKA_MUSTERI" },
-      { rol: "Depo", ekran: "KYS Kayıtları → Şikâyet → iade", yol: "/kys", ne: "Geri gelen parçaları okutur; parçalar kendiliğinden karantinaya düşer.", durdurur: "Sevk edilmemiş parça iade alınamaz." },
-      { rol: "Kalite", ekran: "Karantina / Red (F-04) → alttaki tablo", yol: "/tablo/karantina-red", ne: "İade parçaya karar verir: serbest ya da ret (hurda).", durdurur: "Şikâyet açıkken o lotun şahit numunesi imha edilemez; delil olarak saklanır.", kod: "NUMUNE_DELIL" },
-      { rol: "Kalite", ekran: "KYS Kayıtları → Şikâyet", yol: "/kys", dugme: "DÖF aç", ne: "Sorumlu kişiyi ve bitiş tarihini seçer." },
-      { rol: "Üretim şefi", ekran: "KYS Kayıtları → DÖF", yol: "/kys", ne: "Kök nedeni ve yapılacak faaliyeti yazar, uygular ve \"tamamladım\" der.", durdurur: "Kök neden yazılmadan tamamlanamaz.", kod: "KOK_NEDEN_YOK" },
-      { rol: "Kalite", ekran: "KYS Kayıtları → DÖF", yol: "/kys", ne: "Faaliyetin işe yarayıp yaramadığını doğrular. İşe yaramadıysa DÖF uygulamaya geri döner.", durdurur: "DÖF'ün sorumlusu kendi DÖF'ünü doğrulayamaz (dört göz kuralı)." },
-      { rol: "Kalite", ekran: "KYS Kayıtları → Şikâyet", yol: "/kys", dugme: "Kapat", ne: "Şikâyeti kapatır. Haklı değilse gerekçe yazılarak kapatılır.", durdurur: "DÖF kapanmadan ya da iade parçalara karar verilmeden haklı şikâyet kapanmaz.", kod: "DOF_ACIK" },
+      { rol: "Kalite", ekran: "Kalite → KYS → Şikâyet", yol: "/kalite?sekme=kys", ne: "Şikâyeti açar: müşteri, sevkiyat ve lot seçilir. Ürün Hikâyesi'nden parçanın hammaddesine, makinesine, operatörüne kadar bakılır.", durdurur: "Seçilen sevkiyat o müşteriye gitmemişse şikâyet açılamaz.", kod: "BASKA_MUSTERI" },
+      { rol: "Depo", ekran: "Kalite → KYS → Şikâyet → iade", yol: "/kalite?sekme=kys", ne: "Geri gelen parçaları okutur; parçalar kendiliğinden karantinaya düşer.", durdurur: "Sevk edilmemiş parça iade alınamaz." },
+      { rol: "Kalite", ekran: "Kalite → Karantina → alttaki tablo", yol: "/kalite?sekme=karantina", ne: "İade parçaya karar verir: serbest ya da ret (hurda).", durdurur: "Şikâyet açıkken o lotun şahit numunesi imha edilemez; delil olarak saklanır.", kod: "NUMUNE_DELIL" },
+      { rol: "Kalite", ekran: "Kalite → KYS → Şikâyet", yol: "/kalite?sekme=kys", dugme: "DÖF aç", ne: "Sorumlu kişiyi ve bitiş tarihini seçer." },
+      { rol: "Üretim şefi", ekran: "Kalite → KYS → DÖF", yol: "/kalite?sekme=kys", ne: "Kök nedeni ve yapılacak faaliyeti yazar, uygular ve \"tamamladım\" der.", durdurur: "Kök neden yazılmadan tamamlanamaz.", kod: "KOK_NEDEN_YOK" },
+      { rol: "Kalite", ekran: "Kalite → KYS → DÖF", yol: "/kalite?sekme=kys", ne: "Faaliyetin işe yarayıp yaramadığını doğrular. İşe yaramadıysa DÖF uygulamaya geri döner.", durdurur: "DÖF'ün sorumlusu kendi DÖF'ünü doğrulayamaz (dört göz kuralı)." },
+      { rol: "Kalite", ekran: "Kalite → KYS → Şikâyet", yol: "/kalite?sekme=kys", dugme: "Kapat", ne: "Şikâyeti kapatır. Haklı değilse gerekçe yazılarak kapatılır.", durdurur: "DÖF kapanmadan ya da iade parçalara karar verilmeden haklı şikâyet kapanmaz.", kod: "DOF_ACIK" },
     ],
   },
   {
@@ -153,11 +160,11 @@ const AKISLAR: Akis[] = [
     demo: "geriCagirma",
     demoAciklama: "Şüpheli çıkan bir Teknofil partisi",
     adimlar: [
-      { rol: "Kalite", ekran: "Geri Çağırma", yol: "/geri-cagirma", dugme: "Etkilenenleri bul", ne: "Hammadde partisini ya da makine + saat aralığını girer. Sistem o partiden yapılan bütün parçaları listeler: hangileri depoda, hangileri hangi müşteriye gitmiş." },
-      { rol: "Kalite", ekran: "Geri Çağırma", yol: "/geri-cagirma", dugme: "Bloke et", ne: "Depodaki parçaları bloke eder, nedenini yazar. Müşteriye gitmiş olanlar için müşteriler aranır." },
+      { rol: "Kalite", ekran: "Kalite → Geri çağırma", yol: "/kalite?sekme=geri-cagirma", dugme: "Etkilenenleri bul", ne: "Hammadde partisini ya da makine + saat aralığını girer. Sistem o partiden yapılan bütün parçaları listeler: hangileri depoda, hangileri hangi müşteriye gitmiş." },
+      { rol: "Kalite", ekran: "Kalite → Geri çağırma", yol: "/kalite?sekme=geri-cagirma", dugme: "Bloke et", ne: "Depodaki parçaları bloke eder, nedenini yazar. Müşteriye gitmiş olanlar için müşteriler aranır." },
       { rol: "Sistem", ne: "Bloke parçalar Ürün Hikâyesi'nde ve depoda turuncu \"BLOKE\" etiketiyle görünür.", durdurur: "Bloke parça sevkiyata okutulamaz, serbest bırakılamaz.", kod: "BLOKE" },
-      { rol: "Kalite", ekran: "Hammadde Giriş (F-01)", yol: "/tablo/hammadde", ne: "Partinin depoda kalan ambalajlarını karantinaya alır; artık üretime çekilemezler." },
-      { rol: "Kalite", ekran: "Geri Çağırma", yol: "/geri-cagirma", ne: "İnceleme bitince blokeyi gerekçesini yazarak kaldırır ya da parçaları hurdaya ayırır." },
+      { rol: "Kalite", ekran: "Depo → Mal kabul", yol: "/depo?sekme=mal-kabul", ne: "Partinin depoda kalan ambalajlarını karantinaya alır; artık üretime çekilemezler." },
+      { rol: "Kalite", ekran: "Kalite → Geri çağırma", yol: "/kalite?sekme=geri-cagirma", ne: "İnceleme bitince blokeyi gerekçesini yazarak kaldırır ya da parçaları hurdaya ayırır." },
     ],
   },
   {
@@ -168,15 +175,15 @@ const AKISLAR: Akis[] = [
     demo: "kalibrasyon",
     demoAciklama: "Kullanım dışı kalan şerit metre",
     adimlar: [
-      { rol: "Kalite", ekran: "KYS Kayıtları → Kalibrasyon", yol: "/kys", ne: "Kalibrasyon sonucunu \"uygun değil\" diye girer, açıklamasını yazar." },
+      { rol: "Kalite", ekran: "Kalite → KYS → Kalibrasyon", yol: "/kalite?sekme=kys", ne: "Kalibrasyon sonucunu \"uygun değil\" diye girer, açıklamasını yazar." },
       { rol: "Sistem", ne: "Alet kullanım dışı olur. Son uygun kalibrasyondan bu yana bu aletle yapılmış ölçümler ve ilgili iş emirleri listelenir." },
-      { rol: "Kalite", ekran: "Geri Çağırma", yol: "/geri-cagirma", ne: "Gerekirse etkilenen üretimi bloke eder ve DÖF açar." },
+      { rol: "Kalite", ekran: "Kalite → Geri çağırma", yol: "/kalite?sekme=geri-cagirma", ne: "Gerekirse etkilenen üretimi bloke eder ve DÖF açar." },
       { rol: "Sistem", ne: "Bu aletle yeni ölçüm girilmeye çalışılırsa reddedilir.", kod: "ALET_KULLANIM_DISI" },
     ],
   },
 ];
 
-function Surec() {
+export function Surec() {
   const o = useOturum();
   const t = useTanimlar();
   const ornekler: Record<string, string> = ((t.data as any)?.firma?.ayarlar?.demo?.ornekler as Record<string, string>) || {};
@@ -188,7 +195,7 @@ function Surec() {
   return (
     <div>
       <PageHeader
-        eyebrow="KYS"
+        eyebrow="Yardım"
         title="Süreç Akışları"
         description="Her senaryoda kim, hangi ekranda, hangi düğmeye basar ve sistem neyi neden durdurur. Yeni başlayan biri kendi rolünü seçip yalnızca kendi adımlarını öne çıkarabilir."
       />
@@ -256,7 +263,11 @@ function Surec() {
                             <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
                               {x.ekran &&
                                 (x.yol ? (
-                                  <Link to={x.yol as any} className="inline-flex items-center gap-1 font-semibold text-unity hover:underline">
+                                  <Link
+                                    to={x.yol.split("?")[0] as any}
+                                    search={Object.fromEntries(new URLSearchParams(x.yol.split("?")[1] || "")) as any}
+                                    className="inline-flex items-center gap-1 font-semibold text-unity hover:underline"
+                                  >
                                     {x.ekran} <ExternalLink className="h-3 w-3" />
                                   </Link>
                                 ) : (

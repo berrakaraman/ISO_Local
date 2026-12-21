@@ -8,7 +8,8 @@ const d = require("../lib/dogrula");
 const { ROLLER } = require("../lib/sabitler");
 const { rol } = require("../middleware/auth");
 const { izYaz, farklar } = require("../services/iz");
-const { urunAtamaKontrol, calisanIsKontrol, urunHazirMi } = require("../services/makine");
+const { urunHazirMi } = require("../services/makine");
+const recete = require("../services/recete");
 
 const router = express.Router();
 
@@ -30,11 +31,13 @@ const TURLER = {
       olcumuYapan: ["KALITE", "IKISI"],
     },
   },
-  // Makine karti: cinsi, urettigi urun, makineden cikanin ve kesilen parcanin adi. Is emri bunlari buradan alir.
+  // Makine karti: cinsi, makineden cikanin ve kesilen parcanin adi, yerlesim plani.
+  // Urun makineye BAGLI DEGIL: her urun her makinede uretilebilir, urun is emrinde secilir (17 Aralik 2026).
+  // (makine.urun_id kolonu eski kayitlar ve geri donus icin duruyor; okunmaz, yazilmaz.)
   makineler: {
     tablo: "makine",
     sirala: "kod",
-    alanlar: { kod: "kod", ad: "metin", cinsiId: "uuid", urunId: "uuid?", ciktiAdi: "metin?", parcaAdi: "metin?", planX: "sayi?", planY: "sayi?" },
+    alanlar: { kod: "kod", ad: "metin", cinsiId: "uuid", ciktiAdi: "metin?", parcaAdi: "metin?", planX: "sayi?", planY: "sayi?" },
   },
   malzemeler: {
     tablo: "malzeme",
@@ -50,7 +53,7 @@ const TURLER = {
     sirala: "kod",
     alanlar: { kod: "kod", ad: "metin", olcuBirimi: "metin?", kesimBoyu: "sayi?", numuneBoyu: "sayi?" },
   },
-  receteler: { tablo: "recete", sirala: "urun_id", alanlar: { urunId: "uuid", malzemeId: "uuid", gramMetre: "sayi" }, aktifYok: true },
+  // Receteler burada degil: surumlu (Rev 1, 2...) ve cok hammaddeli; asagidaki /receteler uclari (services/recete.js).
   karakteristikler: {
     tablo: "karakteristik",
     sirala: "urun_id, asama, sira",
@@ -111,6 +114,14 @@ router.get(
       const r = await pool.query(`SELECT * FROM ${tur.tablo} WHERE firma_id = $1 ${aktifFiltre} ORDER BY ${tur.sirala}`, [F]);
       sonuc[ad] = r.rows;
     }
+    // Gecerli recete satirlari (urun basina gecerli surum): formlardaki on hesap icin
+    const rc = await pool.query(
+      `SELECT k.id, s.urun_id, k.malzeme_id, k.gram_metre, k.oran_yuzde, k.sira, s.surum_no, s.fire_yuzde
+         FROM recete_surum s JOIN recete_kalem k ON k.surum_id = s.id
+        WHERE s.firma_id = $1 AND s.gecerli ORDER BY s.urun_id, k.sira`,
+      [F],
+    );
+    sonuc.receteler = rc.rows;
     const firma = await pool.query("SELECT kod, unvan, saat_dilimi, ayarlar FROM firma WHERE id = $1", [F]);
     sonuc.firma = firma.rows[0];
     res.json(sonuc);
@@ -293,6 +304,21 @@ router.post(
 );
 
 // Tanimlarin mantik kontrolu (kayit birlesik haliyle kontrol edilir: PATCH'te eski + yeni; eski: PATCH'te onceki hali)
+
+// Makinedeki (ya da bu cinsteki makinelerdeki) acik is emirlerinin urunleri olcum kuralina uygun mu?
+const ACIK_IS = ["PLANLANDI", "ILK_PARCA_BEKLIYOR", "URETIMDE", "OLCUM_BEKLIYOR", "DURAKLATILDI"];
+async function acikIsUrunKontrol(c, alan, id, olcumKurali) {
+  const r = await c.query(
+    `SELECT ie.no, ie.urun_id, m.kod AS makine_kod FROM is_emri ie JOIN makine m ON m.id = ie.makine_id
+      WHERE m.${alan === "cinsi_id" ? "cinsi_id" : "id"} = $1 AND ie.durum = ANY($2)`,
+    [id, ACIK_IS],
+  );
+  for (const x of r.rows) {
+    const eksik = await urunHazirMi(c, x.urun_id, olcumKurali);
+    if (eksik.length) throw hatalar.engel(`${x.makine_kod} makinesindeki ${x.no} is emrinin urununde eksik var: ${eksik.join(", ")}. Once urun kartini tamamlayin.`, "URUN_KARTI_EKSIK");
+  }
+}
+
 async function tanimKontrol(c, tabloAdi, F, k, eski = null) {
   const sahip = async (tablo, id, ad) => {
     if (!id) return;
@@ -306,11 +332,6 @@ async function tanimKontrol(c, tabloAdi, F, k, eski = null) {
     if (alt === null && ust === null) throw hatalar.gecersiz("Karakteristik icin en az bir sinir (alt ya da ust) girilmeli");
     if (alt !== null && ust !== null && alt > ust) throw hatalar.gecersiz(`Alt sinir (${alt}) ust sinirdan (${ust}) buyuk olamaz`);
     if (nom !== null && ((alt !== null && nom < alt) || (ust !== null && nom > ust))) throw hatalar.gecersiz(`Nominal (${nom}) sinirlarin disinda`);
-  }
-  if (tabloAdi === "recete") {
-    await sahip("urun", k.urun_id, "Urun");
-    await sahip("malzeme", k.malzeme_id, "Malzeme");
-    if (!(num(k.gram_metre) > 0)) throw hatalar.gecersiz("Gram/metre sifirdan buyuk olmali");
   }
   if (tabloAdi === "makine") {
     for (const [ad, x] of [["Plan X", num(k.plan_x)], ["Plan Y", num(k.plan_y)]]) {
@@ -326,10 +347,8 @@ async function tanimKontrol(c, tabloAdi, F, k, eski = null) {
       if (!v) throw hatalar.gecersiz(`${ad} bos olamaz (ornek: Top, Makara, Bobin)`);
       if (v.length > 30) throw hatalar.gecersiz(`${ad} en fazla 30 karakter olabilir`);
     }
-    const urunDegisti = !eski ? !!k.urun_id : eski.urun_id !== (k.urun_id || null);
-    if (eski && urunDegisti) await calisanIsKontrol(c, eski.id, eski.kod);
-    // Urun yeni atandiysa ya da cins degistiyse (olcum kurali degisebilir) urun karti bu cinse uygun olmali
-    if (k.urun_id && (urunDegisti || (eski && eski.cinsi_id !== k.cinsi_id))) await urunAtamaKontrol(c, F, k.urun_id, cins.olcum_kurali);
+    // Cins degisirse olcum kurali degisebilir: bu makinedeki acik is emirlerinin urunleri yeni cinse uygun olmali
+    if (eski && eski.cinsi_id !== k.cinsi_id) await acikIsUrunKontrol(c, "makine_id", eski.id, cins.olcum_kurali);
   }
   if (tabloAdi === "makine_cinsi") {
     const tam = (v, ad, min, max) => {
@@ -343,14 +362,9 @@ async function tanimKontrol(c, tabloAdi, F, k, eski = null) {
     if (["SURE", "IKISI"].includes(k.olcum_kurali) && (k.olcum_araligi_dk === null || k.olcum_araligi_dk === undefined)) {
       throw hatalar.gecersiz("Sureye gore olcumde 'en gec kac dakikada bir' girilmeli");
     }
-    // Cinsin kurali proses olcumu istiyorsa, bu cinsteki makinelerin urunlerinin proses kontrol plani olmali
-    if (eski && k.olcum_kurali !== "YOK" && eski.olcum_kurali !== k.olcum_kurali) {
-      const mk = await c.query("SELECT kod, urun_id FROM makine WHERE cinsi_id = $1 AND aktif AND urun_id IS NOT NULL", [eski.id]);
-      for (const m of mk.rows) {
-        const eksik = await urunHazirMi(c, m.urun_id, k.olcum_kurali);
-        if (eksik.length) throw hatalar.engel(`${m.kod} makinesinin urununde eksik var: ${eksik.join(", ")}. Once urun kartini tamamlayin.`, "URUN_KARTI_EKSIK");
-      }
-    }
+    // Cinsin kurali proses olcumu istemeye basliyorsa, bu cinsteki makinelerde acik (baslamamis ya da calisan)
+    // is emirlerinin urunlerinin proses kontrol plani olmali
+    if (eski && k.olcum_kurali !== "YOK" && eski.olcum_kurali !== k.olcum_kurali) await acikIsUrunKontrol(c, "cinsi_id", eski.id, k.olcum_kurali);
   }
   if (tabloAdi === "urun") {
     if (k.kesim_boyu !== null && k.kesim_boyu !== undefined && !(num(k.kesim_boyu) > 0)) throw hatalar.gecersiz("Kesim boyu sifirdan buyuk olmali");
@@ -369,6 +383,8 @@ const AYAR_TURU = {
   sevkiyatOnayZorunlu: ["bool"],
   numuneZorunlu: ["bool"],
   olcumAletiZorunlu: ["bool"],
+  isEmriStokKontrolu: ["bool"], // Depo Paket 1: depoda yeterli onayli hammadde yoksa is emri acilmaz
+  depoHazirlikZorunlu: ["bool"], // Depo Paket 1: operator yalnizca depo hazirladiktan sonra hammadde yukler
   vardiyalar: ["vardiya"],
   kpiHedefleri: ["kpi"],
 };
@@ -432,46 +448,6 @@ router.patch(
         gerekce: d.metin(req.body.gerekce, "Gerekce", { zorunlu: false, max: 500 }),
       });
       return ayarlar;
-    });
-    res.json(sonuc);
-  }),
-);
-
-// ---- Makinenin urununu degistir (Makineler ekrani; sef ve yonetici) ----
-// POST /api/tanimlar/makineler/:kod/urun  { urunId, gerekce }
-// Makinede calisan is varken degistirilemez. Acilmis is emirleri kendi urunleriyle kalir (kayitlari degismez).
-router.post(
-  "/makineler/:kod/urun",
-  rol(ROLLER.SEF),
-  sar(async (req, res) => {
-    const urunId = d.metin(req.body.urunId, "Urun", { max: 40 });
-    const gerekce = d.metin(req.body.gerekce, "Gerekce", { max: 500 });
-    if (gerekce.length < 5) throw hatalar.gecersiz("Gerekce en az 5 karakter olmali");
-    const sonuc = await tx(async (c) => {
-      const F = req.ctx.firmaId;
-      const m = await bir(
-        c,
-        `SELECT m.*, mc.olcum_kurali, u.kod AS urun_kod FROM makine m JOIN makine_cinsi mc ON mc.id = m.cinsi_id
-           LEFT JOIN urun u ON u.id = m.urun_id
-          WHERE m.firma_id = $1 AND m.kod = $2 FOR UPDATE OF m`,
-        [F, String(req.params.kod).toUpperCase()],
-      );
-      if (!m) throw hatalar.bulunamadi("Makine bulunamadi");
-      if (!m.aktif) throw hatalar.engel(`${m.kod} pasif`, "YANLIS_DURUM");
-      if (m.urun_id === urunId) throw hatalar.gecersiz(`${m.kod} zaten bu urunu uretiyor`);
-      await calisanIsKontrol(c, m.id, m.kod);
-      const urun = await urunAtamaKontrol(c, F, urunId, m.olcum_kurali);
-      await c.query("UPDATE makine SET urun_id = $1 WHERE id = $2", [urun.id, m.id]);
-      await izYaz(c, req.ctx, {
-        tablo: "makine", kayitId: m.id, islem: "GUNCELLEME",
-        degisiklikler: [{ alan: "urun", eski: m.urun_kod || null, yeni: urun.kod }],
-        gerekce,
-      });
-      const planli = await c.query(
-        "SELECT no FROM is_emri WHERE makine_id = $1 AND durum = 'PLANLANDI' AND urun_id <> $2 ORDER BY olusturma_zamani",
-        [m.id, urun.id],
-      );
-      return { kod: m.kod, eskiUrun: m.urun_kod || null, yeniUrun: urun.kod, eskiUrunlePlanlanan: planli.rows.map((x) => x.no) };
     });
     res.json(sonuc);
   }),
@@ -865,6 +841,69 @@ router.post(
       [F, cihaz.id, yayin.yazilim_id, yayin.surum, cihaz.yazilim, req.ctx.kullaniciId],
     );
     res.json(await tYazilim.panelDurumu(pool, F));
+  }),
+);
+
+// ---- Receteler (surumlu, cok hammaddeli; 17 Aralik 2026 Paket B) ----
+
+// Bir urunun tum surumleri (en yeni once) satirlariyla
+async function urunReceteGecmisi(c, F, urunId) {
+  const s = await c.query(
+    `SELECT s.*, k.ad_soyad AS olusturan_ad,
+            (SELECT count(*)::int FROM is_emri ie WHERE ie.recete_surum_id = s.id) AS is_emri_sayisi
+       FROM recete_surum s LEFT JOIN kullanici k ON k.id = s.olusturan
+      WHERE s.firma_id = $1 AND s.urun_id = $2 ORDER BY s.surum_no DESC`,
+    [F, urunId],
+  );
+  if (!s.rows.length) return [];
+  const k = await c.query(
+    `SELECT k.surum_id, k.malzeme_id, m.kod AS malzeme_kod, m.ad AS malzeme_ad, m.aktif AS malzeme_aktif, k.gram_metre, k.oran_yuzde, k.sira
+       FROM recete_kalem k JOIN malzeme m ON m.id = k.malzeme_id WHERE k.surum_id = ANY($1) ORDER BY k.sira, m.kod`,
+    [s.rows.map((x) => x.id)],
+  );
+  return s.rows.map((x) => ({ ...x, kalemler: k.rows.filter((y) => y.surum_id === x.id) }));
+}
+
+// GET /api/tanimlar/receteler -> urun basina gecerli surum + surum sayisi (Receteler sekmesi)
+router.get(
+  "/receteler",
+  sar(async (req, res) => {
+    const F = req.ctx.firmaId;
+    const urunler = await pool.query("SELECT id, kod, ad, olcu_birimi, aktif FROM urun WHERE firma_id = $1 ORDER BY kod", [F]);
+    const sonuc = [];
+    for (const u of urunler.rows) {
+      const gecmis = await urunReceteGecmisi(pool, F, u.id);
+      sonuc.push({ urun: u, gecerli: gecmis.find((x) => x.gecerli) || null, surumSayisi: gecmis.length });
+    }
+    res.json(sonuc);
+  }),
+);
+
+// GET /api/tanimlar/receteler/:urunId -> tum surumler (gecmis)
+router.get(
+  "/receteler/:urunId",
+  sar(async (req, res) => {
+    const u = await bir(pool, "SELECT id, kod, ad, olcu_birimi, aktif FROM urun WHERE id = $1 AND firma_id = $2", [req.params.urunId, req.ctx.firmaId]);
+    if (!u) throw hatalar.bulunamadi("Urun bulunamadi");
+    res.json({ urun: u, surumler: await urunReceteGecmisi(pool, req.ctx.firmaId, u.id) });
+  }),
+);
+
+// POST /api/tanimlar/receteler/:urunId  { giris: 'GRAM'|'YUZDE', toplamGram?, kalemler: [{ malzemeId, gramMetre? | oranYuzde? }], fireYuzde?, gerekce? }
+// Yeni surum olusturur; onceki surumun gecerliligi biter. Acik is emirleri ETKILENMEZ (kendi kopyalari var).
+router.post(
+  "/receteler/:urunId",
+  rol(ROLLER.ADMIN),
+  sar(async (req, res) => {
+    const sonuc = await tx(async (c) => {
+      const r = await recete.receteKaydet(c, req.ctx, req.params.urunId, req.body || {});
+      const acik = await c.query(
+        "SELECT no FROM is_emri WHERE urun_id = $1 AND durum = ANY($2) ORDER BY no",
+        [req.params.urunId, ACIK_IS],
+      );
+      return { surum: r.surum, kalemler: r.kalemler, acikIsEmirleri: acik.rows.map((x) => x.no) };
+    });
+    res.status(201).json(sonuc);
   }),
 );
 

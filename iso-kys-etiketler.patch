@@ -1,0 +1,1730 @@
+diff --git a/backend/scripts/etiket-testi.js b/backend/scripts/etiket-testi.js
+new file mode 100644
+index 00000000..6d04aa84
+--- /dev/null
++++ b/backend/scripts/etiket-testi.js
+@@ -0,0 +1,177 @@
++// Etiket testi (18 Aralik 2026): sistemdeki her etiketin icerigi (GET /api/etiketler) ve parca etiketinin
++// basim kaydi (POST /api/etiketler/baski). Raf, makine, palet, is emri, sevkiyat, olcum aleti ve durum etiketleri
++// (BLOKE / RET / KARANTINA). GET hicbir sey yazmaz; parca etiketinin yeniden baskisi nedensiz yapilamaz.
++// Once API calisiyor olmali; bos veritabaninda calistirin: npm run db:reset && node scripts/etiket-testi.js
++const API = process.env.API || "http://localhost:5001/api";
++const { pool: db } = require("../src/config/db");
++const sql = async (q, p) => (await db.query(q, p)).rows;
++
++let gecen = 0;
++let kalan = 0;
++const tamam = (ad) => {
++  gecen++;
++  console.log(`  ✔ ${ad}`);
++};
++const hata = (ad, detay) => {
++  kalan++;
++  console.log(`  ✘ ${ad}\n      ${detay}`);
++};
++async function istek(token, yontem, yol, govde) {
++  const r = await fetch(`${API}${yol}`, {
++    method: yontem,
++    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
++    body: govde ? JSON.stringify(govde) : undefined,
++  });
++  return { durum: r.status, veri: await r.json().catch(() => ({})) };
++}
++async function ok(ad, token, yontem, yol, govde) {
++  const r = await istek(token, yontem, yol, govde);
++  if (r.durum >= 200 && r.durum < 300) tamam(ad);
++  else hata(ad, `${r.durum} ${JSON.stringify(r.veri)}`);
++  return r.veri;
++}
++async function engel(ad, beklenenKod, token, yontem, yol, govde) {
++  const r = await istek(token, yontem, yol, govde);
++  if (r.durum >= 400 && r.veri?.hata?.kod === beklenenKod) tamam(`${ad} -> engellendi (${beklenenKod})`);
++  else hata(ad, `Beklenen ${beklenenKod}, gelen ${r.durum} ${JSON.stringify(r.veri)}`);
++}
++function esit(ad, gercek, beklenen) {
++  if (JSON.stringify(gercek) === JSON.stringify(beklenen)) tamam(`${ad} = ${JSON.stringify(gercek)}`);
++  else hata(ad, `beklenen ${JSON.stringify(beklenen)}, gelen ${JSON.stringify(gercek)}`);
++}
++const trGun = (g) => g.split("-").reverse().join("."); // 2027-12-18 -> 18.12.2027
++
++async function main() {
++  console.log(`\nAPI: ${API}\n`);
++  if ((await istek(null, "GET", "/saglik")).durum !== 200) {
++    console.log("API'ye ulasilamadi. Once API'yi baslatin.");
++    process.exit(1);
++  }
++  console.log("1) Giris ve tanimlar");
++  const giris = async (kullaniciAdi, sifre) => (await ok(`${kullaniciAdi} giris`, null, "POST", "/auth/giris", { kullaniciAdi, sifre })).token;
++  const depo = await giris("ayse", "Ayse.1234");
++  const kalite = await giris("berra", "Berra.1234");
++  const sef = await giris("mehmet", "Mehmet.1234");
++  const denetci = await giris("denetci", "Denetci.1234");
++  const t = await ok("Tanimlar", depo, "GET", "/tanimlar");
++  const pet = t.malzemeler.find((x) => x.kod === "PET-025");
++  const ted = t.tedarikciler.find((x) => x.onayDurumu !== "ASKIDA");
++  const kaliteKisi = (await istek(depo, "GET", "/onaylar/kisiler?rol=KALITE")).veri.find((x) => x.roller.includes("KALITE"));
++  const etiket = async (kod, token = depo) => (await istek(token, "GET", `/etiketler?kodlar=${encodeURIComponent(kod)}`)).veri[0];
++  const baskiSayisi = async () => Number((await sql("SELECT count(*) AS n FROM etiket_baskisi"))[0].n);
++
++  console.log("\n2) Raf / depo yeri etiketi (barkod = yer kodu: el terminali tanir)");
++  const raf = await etiket("YR-D1-R01");
++  esit("Tur, ust yazi, buyuk kod", [raf.tur, raf.etiket.ustYazi, raf.etiket.buyukKod], ["RAF", "RAF", "YR-D1-R01"]);
++  esit("QR adresi /b/<kod> ile biter (okuyucu QR'dan kodu cikarir)", raf.qrAdresi.endsWith("/YR-D1-R01"), true);
++  esit("Karantina alani ve numune dolabi turu", [(await etiket("YR-KAR")).etiket.ustYazi, (await etiket("YR-NUM-01")).etiket.ustYazi], ["KARANTİNA ALANI", "NUMUNE DOLABI"]);
++  esit("Kucuk harf / bosluklu okutma da bulunur", (await etiket(" yr-d1-r02 ")).kod, "YR-D1-R02");
++
++  console.log("\n3) Makine etiketi");
++  const m = (await sql("SELECT m.kod, m.ad, mc.ad AS cins FROM makine m JOIN makine_cinsi mc ON mc.id = m.cinsi_id WHERE m.kod = 'OR03'"))[0];
++  const me = await etiket("OR03");
++  esit("Tur, buyuk kod, ad ve cinsi", [me.tur, me.etiket.buyukKod, me.etiket.satirlar], ["MAKINE", "OR03", [m.ad, `Cinsi: ${m.cins}`]]);
++  esit("QR acilinca makine karti", me.hedef, { to: "/uretim", search: { sekme: "makineler", ac: "OR03" } });
++
++  console.log("\n4) Mal kabul: palet ve ambalaj etiketleri");
++  const ts = await ok("Teslimat: 1 palette 3 x 25 kg PET", depo, "POST", "/depo/teslimatlar", {
++    tedarikciId: ted.id, irsaliyeNo: "IRS-ETK", atananId: kaliteKisi.id,
++    kalemler: [{ malzemeId: pet.id, tedarikciLot: "TL-ETK", paketler: [1, 1, 1].map((palet) => ({ miktar: 25, palet, depoYeri: "YR-D1-R01" })) }],
++  });
++  const k = ts.kalemler[0];
++  const L = k.lot.no;
++  const P = k.paletler[0].barkod;
++  const pe = await etiket(P);
++  esit("Palet etiketi: tur, baslik", [pe.tur, pe.etiket.baslik], ["PALET", `PALET · PET-025 ${pet.ad}`]);
++  esit("Palet icerigi: 3 paket x 25 kg = 75 kg", pe.etiket.satirlar.find((x) => x.startsWith("İçinde")), "İçinde: 3 paket · 75 kg");
++  esit("Palet etiketinde lot ve teslimat", pe.etiket.satirlar[0], `Lot: ${L}   Teslimat: ${ts.teslimat.no}`);
++  const lotE = await ok("Lotun butun etiketleri", depo, "GET", `/etiketler/lot/${L}`);
++  esit("Once palet, sonra 3 ambalaj", lotE.etiketler.map((x) => x.tur), ["PALET", "BIRIM", "BIRIM", "BIRIM"]);
++  esit("Ambalajlar mal kabulde 1 kez basildi (kopya 1)", lotE.etiketler.filter((x) => x.tur === "BIRIM").map((x) => x.kopya), [1, 1, 1]);
++  esit("Onay bekleyen ambalajin durum etiketi yok", lotE.etiketler.filter((x) => x.durumEtiketi).length, 0);
++
++  console.log("\n5) Parca etiketi basim kaydi (yeniden baski nedenle)");
++  const a1 = k.birimler[0].barkod;
++  const once = await baskiSayisi();
++  await istek(depo, "GET", `/etiketler?kodlar=${a1},${P},YR-D1-R01,OR03`);
++  esit("GET hicbir sey yazmaz", await baskiSayisi(), once);
++  await engel("Daha once basilmis ambalaj nedensiz basilir", "NEDEN_GEREKLI", depo, "POST", "/etiketler/baski", { barkodlar: [a1] });
++  esit("Engellenen baski yazilmadi", await baskiSayisi(), once);
++  const b2 = await ok("Nedenle yeniden baski", depo, "POST", "/etiketler/baski", { barkodlar: [a1], neden: "Etiket yirtildi" });
++  esit("Kopya 2", b2.basilan, [{ barkod: a1, kopyaNo: 2 }]);
++  const iz = await sql("SELECT e.kopya_no, e.neden FROM etiket_baskisi e JOIN birim b ON b.id = e.birim_id WHERE b.barkod = $1 ORDER BY e.kopya_no", [a1]);
++  esit("Basim kaydi: 1 ilk baski, 2 neden", iz.map((x) => [x.kopya_no, x.neden]), [[1, "ILK_BASKI"], [2, "Etiket yirtildi"]]);
++  esit("Olay yazildi", (await sql("SELECT aciklama FROM olay o JOIN birim b ON b.id = o.birim_id WHERE b.barkod = $1 AND o.tip = 'ETIKET_BASKISI'", [a1])).map((x) => x.aciklama), ["Kopya 2 - Etiket yirtildi"]);
++  esit("Etikette kopya sayisi 2", (await etiket(a1)).kopya, 2);
++  await engel("Denetci etiket basim kaydi yazamaz", "YETKI_YOK", denetci, "POST", "/etiketler/baski", { barkodlar: [a1], neden: "deneme" });
++  esit("Denetci etiketi gorur (yalnizca okur)", (await etiket("OR03", denetci)).tur, "MAKINE");
++
++  console.log("\n6) Durum etiketleri (uygunsuz urunun isaretlenmesi)");
++  await ok("Kalite lotu reddeder", kalite, "POST", `/hammadde/lotlar/${L}/kontrol`, { karar: "RET", not: "Cap 0,29 mm, sertifikayla uyumsuz" });
++  const ret = await etiket(k.birimler[1].barkod);
++  esit("RET etiketi basligi", ret.durumEtiketi?.baslik, "RET - İADE EDİLECEK");
++  esit("RET etiketinde neden (kalitenin notu)", ret.durumEtiketi?.satirlar.some((x) => x.includes("0,29 mm")), true);
++  esit("RET etiketinde miktar", ret.durumEtiketi?.satirlar[1], `Lot: ${L}   Miktar: 25 kg`);
++  const lotR = await ok("Lotun durum etiketleri", depo, "GET", `/etiketler/lot/${L}`);
++  esit("3 ambalajin hepsinde RET etiketi, palette yok", lotR.etiketler.map((x) => x.durumEtiketi?.baslik || null), [null, "RET - İADE EDİLECEK", "RET - İADE EDİLECEK", "RET - İADE EDİLECEK"]);
++
++  const ts2 = await ok("Ikinci teslimat: 2 x 10 kg", depo, "POST", "/depo/teslimatlar", {
++    tedarikciId: ted.id, atananId: kaliteKisi.id, kalemler: [{ malzemeId: pet.id, tedarikciLot: "TL-ETK-2", paketler: [{ miktar: 10, depoYeri: "YR-D1-R02" }, { miktar: 10, depoYeri: "YR-D1-R02" }] }],
++  });
++  const L2 = ts2.kalemler[0].lot.no;
++  const [c1, c2] = ts2.kalemler[0].birimler.map((x) => x.barkod);
++  await ok("Kalite karantinaya alir", kalite, "POST", `/hammadde/lotlar/${L2}/kontrol`, { karar: "KARANTINA", not: "Ikinci olcum yapilacak" });
++  esit("KARANTINA etiketi", (await etiket(c1)).durumEtiketi?.baslik, "KARANTİNA - KULLANMAYIN");
++  await ok("Kalite kabul eder (karantinadan cikar)", kalite, "POST", `/hammadde/lotlar/${L2}/kontrol`, { karar: "KABUL" });
++  esit("Kabul edilince durum etiketi kalmaz", (await etiket(c1)).durumEtiketi, null);
++  await ok("Kalite bir ambalaji bloke eder", kalite, "POST", "/kalite/bloke", { barkodlar: [c2], neden: "Tedarikci uyarisi: parti incelenecek" });
++  const bl = (await istek(kalite, "GET", "/kalite/blokeler?acik=1")).veri.find((x) => x.neden.startsWith("Tedarikci uyarisi"));
++  const blE = await ok("Blokedeki parcalarin etiketleri", kalite, "GET", `/etiketler/bloke/${bl.id}`);
++  esit("Blokede 1 parca, BLOKE etiketi, neden", [blE.etiketler.length, blE.etiketler[0].durumEtiketi?.baslik, blE.etiketler[0].durumEtiketi?.satirlar.some((x) => x.includes("Tedarikci uyarisi"))], [1, "BLOKE - KULLANMAYIN", true]);
++  await ok("Bloke kaldirilir", kalite, "POST", `/kalite/bloke/${bl.id}/kaldir`, { gerekce: "Inceleme bitti, sorun yok" });
++  esit("Kaldirilan blokenin etiket listesi bos", (await istek(kalite, "GET", `/etiketler/bloke/${bl.id}`)).veri.etiketler.length, 0);
++
++  console.log("\n7) Is emri ve sevkiyat etiketi");
++  const urun = t.urunler.find((x) => x.kod === "KTS-PET-010");
++  const or3 = t.makineler.find((x) => x.kod === "OR03");
++  const ie = (await ok("Sef is emri acar (500 m)", sef, "POST", "/is-emirleri", { urunId: urun.id, makineId: or3.id, hedefMiktar: 500, planlananTarih: "2026-12-21", siparisNo: "S-ETK", atananId: kaliteKisi.id })).isEmri;
++  const iee = await etiket(ie.no);
++  esit("Is emri etiketi: tur, baslik", [iee.tur, iee.etiket.baslik], ["IS_EMRI", "İŞ EMRİ · OR03"]);
++  esit("Is emri etiketi: urun, hedef ve plan", iee.etiket.satirlar.slice(0, 2), [`KTS-PET-010 ${urun.ad}`, "Hedef: 500 m   Plan: 21.12.2026"]);
++  esit("Stok icin, siparis no", iee.etiket.satirlar[2], "Müşteri: Stok için   Sipariş: S-ETK");
++  const musteri = t.musteriler[0];
++  const sv = await ok("Depo sevkiyat acar", depo, "POST", "/sevkiyat", { musteriId: musteri.id, siparisNo: "S-SV", atananId: kaliteKisi.id });
++  const sve = await etiket(sv.no);
++  esit("Sevkiyat etiketi: tur, baslik, bos sevkiyat", [sve.tur, sve.etiket.baslik, sve.etiket.satirlar[1]], ["SEVKIYAT", `SEVKİYAT · ${musteri.unvan}`, "0 parça · 0 "]);
++
++  console.log("\n8) Olcum aleti (kalibrasyon) etiketi");
++  const k1 = await etiket("KMP-01");
++  const k2 = await etiket("KMP-02");
++  esit("Gecerli alet: OLCUM ALETI, gecmis alet: KULLANIM DISI (siyah bant)", [k1.etiket.ustYazi, k1.etiket.vurgulu, k2.etiket.ustYazi, k2.etiket.vurgulu], ["ÖLÇÜM ALETİ", false, "KULLANIM DIŞI", true]);
++  await ok("Yeni alet KMP-07 (6 ay)", kalite, "POST", "/kys/aletler", { kod: "KMP-07", ad: "Dijital kumpas", periyotAy: 6 });
++  esit("Kalibrasyonu olmayan yeni alet KULLANIM DISI", (await etiket("KMP-07")).etiket.ustYazi, "KULLANIM DIŞI");
++  const bugun = (await sql("SELECT to_char((now() AT TIME ZONE 'Europe/Istanbul')::date, 'YYYY-MM-DD') AS g"))[0].g;
++  const sonraki = (await sql("SELECT to_char($1::date + interval '6 months', 'YYYY-MM-DD') AS g", [bugun]))[0].g;
++  await ok("KMP-07 kalibrasyon uygun (bugun)", kalite, "POST", "/kys/aletler/KMP-07/kalibrasyon", { tarih: bugun, sonuc: "UYGUN" });
++  const k7 = await etiket("KMP-07");
++  esit("Kalibrasyondan sonra: OLCUM ALETI, tarihler (bugun + 6 ay)", [k7.etiket.ustYazi, k7.etiket.satirlar[1]], ["ÖLÇÜM ALETİ", `Kalibrasyon: ${trGun(bugun)}   Sonraki: ${trGun(sonraki)}`]);
++
++  console.log("\n9) Gecersiz istekler");
++  const once9 = await baskiSayisi();
++  esit("Olmayan kod: hata, etiket yok", (await etiket("YOK-123"))?.hata, "Bu numaranın etiketi yok: YOK-123");
++  await engel("Kodsuz istek", "GECERSIZ_ISTEK", depo, "GET", "/etiketler");
++  await engel("500'den fazla kod", "GECERSIZ_ISTEK", depo, "GET", `/etiketler?kodlar=${Array.from({ length: 501 }, (_, i) => `X${i}`).join(",")}`);
++  await engel("Olmayan lot", "BULUNAMADI", depo, "GET", "/etiketler/lot/RM-0000-0000");
++  await engel("Olmayan barkodun basimi", "BULUNAMADI", depo, "POST", "/etiketler/baski", { barkodlar: ["RM-0000-0000-01"], neden: "deneme" });
++  esit("Hatali isteklerden sonra basim kaydi degismedi", await baskiSayisi(), once9);
++
++  console.log(`\nSonuc: ${gecen} basarili, ${kalan} basarisiz\n`);
++  await db.end();
++  process.exit(kalan ? 1 : 0);
++}
++
++main().catch(async (e) => {
++  console.error(e);
++  await db.end();
++  process.exit(1);
++});
+diff --git a/backend/src/app.js b/backend/src/app.js
+index f9eba8d1..cdc65438 100644
+--- a/backend/src/app.js
++++ b/backend/src/app.js
+@@ -41,6 +41,7 @@ app.use("/api/is-emirleri", require("./routes/isemri.routes"));
+ app.use("/api/lotlar", require("./routes/lot.routes"));
+ app.use("/api/kalite", require("./routes/kalite.routes"));
+ app.use("/api/sevkiyat", require("./routes/sevkiyat.routes"));
++app.use("/api/etiketler", require("./routes/etiket.routes")); // her etiketin icerigi (raf, makine, is emri, sevkiyat, alet, palet, durum)
+ app.use("/api", require("./routes/izlenebilirlik.routes"));
+ app.use("/api/panel", require("./routes/panel.routes"));
+ app.use("/api/onaylar", require("./routes/onay.routes"));
+diff --git a/backend/src/routes/etiket.routes.js b/backend/src/routes/etiket.routes.js
+new file mode 100644
+index 00000000..8e2718ff
+--- /dev/null
++++ b/backend/src/routes/etiket.routes.js
+@@ -0,0 +1,386 @@
++// Etiketler (18 Aralik 2026): sistemde kullanilan her etiketin icerigi tek yerden.
++// Her etiket, ait oldugu seyin sayfasinda basilir (raf -> Tanimlar/Depo, makine -> Tanimlar/Makineler, is emri ->
++// is emri penceresi, sevkiyat -> sevkiyat penceresi, olcum aleti -> KYS/Kalibrasyon, palet -> mal kabul lotu).
++// Depo -> Hareketler -> "Etiket bas" ise hangi barkod okutulursa onun etiketini basar.
++//
++// Etiket turleri:
++//   BIRIM    : ambalaj, top, makara/parca, karantina, numune (icerik services/etiket.js ile ayni; basilinca kaydedilir)
++//   PALET    : mal kabulde palet (RM-...-P1)
++//   RAF      : depo yeri (raf, karantina alani, numune dolabi, sevk alani). Barkod = yer kodu (terminal tanir)
++//   MAKINE   : makine. Barkod = makine kodu (terminal "once makine etiketini okutun" der)
++//   IS_EMRI  : is emri (terminal is emri barkodunu okur; depocu hazirladigi malzemenin yanina koyar)
++//   SEVKIYAT : giden palet / koli
++//   ALET     : olcum aleti; kalibrasyon durumu (ISO 9001 7.1.5). Kalibrasyonu gecmisse "KULLANIM DISI"
++// Durum etiketi (ISO 9001 8.7, uygunsuz urunun tanimlanmasi): kullanilamaz parcanin ustune yapistirilir:
++//   BLOKE, RET (hammaddede "iade edilecek"), KARANTINA, HURDA. Barkod parcanin kendi barkodudur.
++//
++// Raf, makine, is emri, sevkiyat, alet, palet ve durum etiketlerinin basilmasi kaydedilmez (sabit etiketler).
++// Parca / ambalaj etiketi bugunku gibi kaydedilir (POST /baski): ilk baski kopya 1, sonrakiler nedenle.
++const express = require("express");
++const { pool, tx, bir } = require("../config/db");
++const env = require("../config/env");
++const { sar, hatalar } = require("../lib/hata");
++const d = require("../lib/dogrula");
++const { OLAY } = require("../lib/sabitler");
++const { barkodCoz } = require("../lib/barkod");
++const { olayYaz } = require("../services/iz");
++const { etiketBas, etiketVerisi } = require("../services/etiket");
++const { firmaAyarlari } = require("../services/birim");
++
++const router = express.Router();
++
++const RAF_TURU = { RAF: "RAF", KARANTINA: "KARANTİNA ALANI", NUMUNE: "NUMUNE DOLABI", SEVK: "SEVK ALANI" };
++const EN_COK = 500;
++
++const sayiYaz = (n) => (n === null || n === undefined ? "-" : Number(n).toLocaleString("tr-TR", { maximumFractionDigits: 3 }));
++const tarihYaz = (t, tz) => (t ? new Intl.DateTimeFormat("tr-TR", { timeZone: tz, dateStyle: "short" }).format(new Date(t)) : "-");
++const gunYaz = (g) => (g ? new Intl.DateTimeFormat("tr-TR", { timeZone: "UTC", dateStyle: "short" }).format(new Date(g)) : "-");
++const qr = (kod) => `${env.etiketUrl}/${kod}`;
++
++// Uzun yaziyi etiket satirlarina boler (kelime kelime; sigmayan kisim "..." ile biter)
++function satirlaraBol(metin, genislik, enCok) {
++  const kelimeler = String(metin || "").split(/\s+/).filter(Boolean);
++  const satirlar = [];
++  let satir = "";
++  for (const k of kelimeler) {
++    if (!satir) satir = k;
++    else if (`${satir} ${k}`.length <= genislik) satir = `${satir} ${k}`;
++    else {
++      satirlar.push(satir);
++      satir = k;
++    }
++  }
++  if (satir) satirlar.push(satir);
++  if (satirlar.length > enCok) {
++    const son = satirlar.slice(enCok - 1).join(" ");
++    return [...satirlar.slice(0, enCok - 1), `${son.slice(0, genislik - 3)}...`];
++  }
++  return satirlar;
++}
++
++// Gecersiz etiket basilmasin (izlenebilirlik.routes.js baskiKontrol ile ayni kural)
++function gecersizMi(b) {
++  if (b.durum === "IPTAL") return `${b.barkod} iptal edildi; etiketi geçersiz.`;
++  if (b.tip === "KR" && !["KARAR_BEKLIYOR", "YENIDEN_ISLEME"].includes(b.durum)) return `${b.barkod} için kalite kararı verildi; karantina etiketi artık basılmaz.`;
++  return null;
++}
++
++// Kullanilamaz parcanin durum etiketi (yoksa null). KR'nin kendi KARANTINA etiketi var.
++async function durumEtiketi(c, F, v, tz) {
++  if (v.tip === "KR" || v.durum === "IPTAL") return null;
++  let baslik = null;
++  let neden = null;
++  let kim = null;
++  let zaman = null;
++  if (v.bloke) {
++    const bl = await bir(
++      c,
++      `SELECT bl.neden, bl.acilma_zamani, k.ad_soyad FROM bloke bl JOIN bloke_birim bb ON bb.bloke_id = bl.id
++         LEFT JOIN kullanici k ON k.id = bl.acan
++        WHERE bb.birim_id = $1 AND bl.kapanma_zamani IS NULL ORDER BY bl.acilma_zamani DESC LIMIT 1`,
++      [v.id],
++    );
++    baslik = "BLOKE - KULLANMAYIN";
++    neden = bl?.neden;
++    kim = bl?.ad_soyad;
++    zaman = bl?.acilma_zamani;
++  } else if (v.durum === "RET" || (v.tip === "RM" && v.lot_durum === "RET")) {
++    baslik = v.tip === "RM" ? "RET - İADE EDİLECEK" : "RET";
++  } else if (v.durum === "KARANTINA" || (v.tip === "RM" && v.lot_durum === "KARANTINA")) {
++    baslik = "KARANTİNA - KULLANMAYIN";
++  } else if (v.durum === "HURDA") {
++    baslik = "HURDA";
++  }
++  if (!baslik) return null;
++  if (!v.bloke) {
++    // Neden: hammaddede kalitenin onay notu, digerlerinde son kalite olayinin aciklamasi
++    const o =
++      v.tip === "RM"
++        ? await bir(
++            c,
++            `SELECT o.karar_notu AS neden, o.karar_zamani AS zaman, k.ad_soyad FROM onay o LEFT JOIN kullanici k ON k.id = o.karar_veren
++              WHERE o.firma_id = $1 AND o.kayit_turu = 'HAMMADDE' AND o.kayit_no = $2`,
++            [F, v.lot_no],
++          )
++        : await bir(
++            c,
++            `SELECT o.aciklama AS neden, o.zaman, k.ad_soyad FROM olay o LEFT JOIN kullanici k ON k.id = o.kullanici_id
++              WHERE o.birim_id = $1 AND o.aciklama IS NOT NULL AND o.tip NOT IN ('ETIKET_BASKISI','YERLESTIRME') ORDER BY o.zaman DESC, o.id DESC LIMIT 1`,
++            [v.id],
++          );
++    neden = o?.neden;
++    kim = o?.ad_soyad;
++    zaman = o?.zaman;
++  }
++  const ad = v.tip === "RM" || v.tip === "WIP" ? `${v.malzeme_kod} ${v.malzeme_ad}` : `${v.urun_kod || ""} ${v.urun_ad || ""}`.trim();
++  return {
++    baslik,
++    vurgulu: true,
++    satirlar: [
++      ad,
++      `Lot: ${v.lot_no || "-"}   Miktar: ${sayiYaz(v.miktar)} ${v.olcu_birimi}`,
++      ...satirlaraBol(`Neden: ${neden || "-"}`, 46, 2),
++      `${zaman ? tarihYaz(zaman, tz) : ""}${kim ? `   ${kim}` : ""}`.trim() || null,
++    ].filter(Boolean),
++  };
++}
++
++// Bir kodun etiketi. Bulunamazsa { kod, hata }.
++async function etiketBul(c, F, ham, tz) {
++  const kod = barkodCoz(ham);
++  if (!kod) return null;
++
++  const birim = await bir(c, "SELECT b.id, l.durum AS lot_durum FROM birim b LEFT JOIN lot l ON l.id = b.lot_id WHERE b.firma_id = $1 AND b.barkod = $2", [F, kod]);
++  if (birim) {
++    const v = await etiketVerisi(c, F, birim.id);
++    v.lot_durum = birim.lot_durum;
++    const kopya = await bir(c, "SELECT count(*)::int AS n FROM etiket_baskisi WHERE birim_id = $1", [birim.id]);
++    return {
++      tur: "BIRIM",
++      kod,
++      qrAdresi: qr(kod),
++      veri: v,
++      kopya: kopya.n,
++      gecersiz: gecersizMi(v),
++      durumEtiketi: await durumEtiketi(c, F, v, tz),
++      hedef: { to: "/izle/$barkod", params: { barkod: kod } },
++    };
++  }
++
++  const palet = await bir(
++    c,
++    `SELECT p.barkod, l.no AS lot_no, l.tedarikci_lot, m.kod AS malzeme_kod, m.ad AS malzeme_ad, t.unvan AS tedarikci, ts.no AS teslimat_no,
++            ts.irsaliye_no, (SELECT count(*)::int FROM birim b WHERE b.palet_id = p.id) AS paket,
++            (SELECT COALESCE(sum(b.ilk_miktar), 0) FROM birim b WHERE b.palet_id = p.id) AS toplam,
++            (SELECT min(b.olcu_birimi) FROM birim b WHERE b.palet_id = p.id) AS olcu_birimi, p.olusturma_zamani
++       FROM palet p JOIN lot l ON l.id = p.lot_id LEFT JOIN malzeme m ON m.id = l.malzeme_id
++       LEFT JOIN tedarikci t ON t.id = l.tedarikci_id LEFT JOIN teslimat ts ON ts.id = p.teslimat_id
++      WHERE p.firma_id = $1 AND p.barkod = $2`,
++    [F, kod],
++  );
++  if (palet) {
++    return {
++      tur: "PALET",
++      kod,
++      qrAdresi: qr(kod),
++      etiket: {
++        baslik: `PALET · ${palet.malzeme_kod} ${palet.malzeme_ad}`,
++        satirlar: [
++          `Lot: ${palet.lot_no}${palet.teslimat_no ? `   Teslimat: ${palet.teslimat_no}` : ""}`,
++          `Tedarikçi: ${palet.tedarikci || "-"}`,
++          `Tedarikçi lot: ${palet.tedarikci_lot || "-"}${palet.irsaliye_no ? `   İrsaliye: ${palet.irsaliye_no}` : ""}`,
++          `İçinde: ${palet.paket} paket · ${sayiYaz(palet.toplam)} ${palet.olcu_birimi || ""}`,
++          `Kabul: ${tarihYaz(palet.olusturma_zamani, tz)}`,
++        ],
++      },
++      hedef: { to: "/depo", search: { sekme: "mal-kabul", ac: palet.lot_no } },
++    };
++  }
++
++  const yer = await bir(c, "SELECT kod, ad, tip, aktif FROM depo_yeri WHERE firma_id = $1 AND kod = $2", [F, kod]);
++  if (yer) {
++    return {
++      tur: "RAF",
++      kod,
++      qrAdresi: qr(kod),
++      etiket: { ustYazi: RAF_TURU[yer.tip] || yer.tip, buyukKod: kod, baslik: "", satirlar: [yer.ad || "", yer.aktif ? "" : "PASİF"].filter(Boolean) },
++      hedef: { to: "/depo", search: { sekme: "gorunum" } },
++    };
++  }
++
++  const makine = await bir(
++    c,
++    "SELECT m.kod, m.ad, m.aktif, mc.ad AS cins FROM makine m LEFT JOIN makine_cinsi mc ON mc.id = m.cinsi_id WHERE m.firma_id = $1 AND m.kod = $2",
++    [F, kod],
++  );
++  if (makine) {
++    return {
++      tur: "MAKINE",
++      kod,
++      qrAdresi: qr(kod),
++      etiket: { ustYazi: "MAKİNE", buyukKod: kod, baslik: "", satirlar: [makine.ad, makine.cins ? `Cinsi: ${makine.cins}` : null, makine.aktif ? null : "PASİF"].filter(Boolean) },
++      hedef: { to: "/uretim", search: { sekme: "makineler", ac: kod } },
++    };
++  }
++
++  const ie = await bir(
++    c,
++    `SELECT ie.no, ie.durum, ie.hedef_miktar, ie.planlanan_tarih, ie.siparis_no, u.kod AS urun_kod, u.ad AS urun_ad, u.olcu_birimi,
++            m.kod AS makine_kod, mu.unvan AS musteri, k.ad_soyad AS olusturan
++       FROM is_emri ie JOIN urun u ON u.id = ie.urun_id JOIN makine m ON m.id = ie.makine_id
++       LEFT JOIN musteri mu ON mu.id = ie.musteri_id LEFT JOIN kullanici k ON k.id = ie.olusturan
++      WHERE ie.firma_id = $1 AND ie.no = $2`,
++    [F, kod],
++  );
++  if (ie) {
++    return {
++      tur: "IS_EMRI",
++      kod,
++      qrAdresi: qr(kod),
++      etiket: {
++        baslik: `İŞ EMRİ · ${ie.makine_kod}`,
++        vurgulu: ie.durum === "IPTAL",
++        satirlar: [
++          `${ie.urun_kod} ${ie.urun_ad}`,
++          `Hedef: ${sayiYaz(ie.hedef_miktar)} ${ie.olcu_birimi}   Plan: ${gunYaz(ie.planlanan_tarih)}`,
++          `Müşteri: ${ie.musteri || "Stok için"}${ie.siparis_no ? `   Sipariş: ${ie.siparis_no}` : ""}`,
++          `Açan: ${ie.olusturan || "-"}`,
++          ie.durum === "IPTAL" ? "İPTAL EDİLDİ" : null,
++        ].filter(Boolean),
++      },
++      hedef: { to: "/uretim", search: { sekme: "is-emirleri", ac: kod } },
++    };
++  }
++
++  const sv = await bir(
++    c,
++    `SELECT s.no, s.durum, s.irsaliye_no, s.siparis_no, s.olusturma_zamani, s.onay_zamani, mu.unvan AS musteri,
++            x.parca, x.toplam, x.olcu_birimi, x.urunler, x.lotlar
++       FROM sevkiyat s JOIN musteri mu ON mu.id = s.musteri_id
++       LEFT JOIN LATERAL (SELECT count(*)::int AS parca, COALESCE(sum(ss.miktar), 0) AS toplam, min(b.olcu_birimi) AS olcu_birimi,
++                                 string_agg(DISTINCT u.kod, ', ') AS urunler, string_agg(DISTINCT l.no, ', ') AS lotlar
++                            FROM sevkiyat_satiri ss JOIN birim b ON b.id = ss.birim_id LEFT JOIN urun u ON u.id = b.urun_id
++                            LEFT JOIN lot l ON l.id = b.lot_id WHERE ss.sevkiyat_id = s.id) x ON true
++      WHERE s.firma_id = $1 AND s.no = $2`,
++    [F, kod],
++  );
++  if (sv) {
++    return {
++      tur: "SEVKIYAT",
++      kod,
++      qrAdresi: qr(kod),
++      etiket: {
++        baslik: `SEVKİYAT · ${sv.musteri}`,
++        vurgulu: sv.durum === "IPTAL",
++        satirlar: [
++          `İrsaliye: ${sv.irsaliye_no || "-"}${sv.siparis_no ? `   Sipariş: ${sv.siparis_no}` : ""}`,
++          `${sv.parca} parça · ${sayiYaz(sv.toplam)} ${sv.olcu_birimi || ""}`,
++          `Ürün: ${sv.urunler || "-"}`,
++          `Lot: ${sv.lotlar || "-"}`,
++          sv.durum === "IPTAL" ? "İPTAL EDİLDİ" : `Tarih: ${tarihYaz(sv.durum === "SEVK_EDILDI" ? sv.onay_zamani : sv.olusturma_zamani, tz)}${sv.durum === "SEVK_EDILDI" ? "" : " (hazırlanıyor)"}`,
++        ],
++      },
++      hedef: { to: "/tablo/sevkiyat", search: { ac: kod } },
++    };
++  }
++
++  const alet = await bir(
++    c,
++    `SELECT a.kod, a.ad, a.konum, a.durum, a.aktif, a.son_kalibrasyon, a.sonraki_kalibrasyon,
++            (a.sonraki_kalibrasyon < (now() AT TIME ZONE f.saat_dilimi)::date) AS gecmis
++       FROM olcum_aleti a JOIN firma f ON f.id = a.firma_id WHERE a.firma_id = $1 AND a.kod = $2`,
++    [F, kod],
++  );
++  if (alet) {
++    const kullanilamaz = alet.durum !== "KULLANIMDA" || alet.gecmis || !alet.sonraki_kalibrasyon || !alet.aktif; // kalibrasyonsuz yeni alet de kullanilamaz
++    return {
++      tur: "ALET",
++      kod,
++      qrAdresi: qr(kod),
++      etiket: {
++        ustYazi: kullanilamaz ? "KULLANIM DIŞI" : "ÖLÇÜM ALETİ",
++        vurgulu: kullanilamaz,
++        buyukKod: kod,
++        baslik: "",
++        satirlar: [
++          `${alet.ad}${alet.konum ? ` · ${alet.konum}` : ""}`,
++          `Kalibrasyon: ${gunYaz(alet.son_kalibrasyon)}   Sonraki: ${gunYaz(alet.sonraki_kalibrasyon)}`,
++        ],
++      },
++      hedef: { to: "/kalite", search: { sekme: "kys" } },
++    };
++  }
++
++  return { kod, hata: `Bu numaranın etiketi yok: ${kod}` };
++}
++
++async function etiketler(c, F, kodlar) {
++  const { saatDilimi } = await firmaAyarlari(c, F);
++  const sonuc = [];
++  for (const k of kodlar) {
++    const e = await etiketBul(c, F, k, saatDilimi);
++    if (e) sonuc.push(e);
++  }
++  return sonuc;
++}
++
++// GET /api/etiketler?kodlar=A,B,C  -> her kodun etiketi (sirasiyla). Hicbir sey yazmaz.
++router.get(
++  "/",
++  sar(async (req, res) => {
++    const kodlar = String(req.query.kodlar || "")
++      .split(",")
++      .map((x) => x.trim())
++      .filter(Boolean);
++    if (!kodlar.length) throw hatalar.gecersiz("Kod verilmedi");
++    if (kodlar.length > EN_COK) throw hatalar.gecersiz(`Bir seferde en fazla ${EN_COK} etiket`);
++    res.json(await etiketler(pool, req.ctx.firmaId, [...new Set(kodlar)]));
++  }),
++);
++
++// GET /api/etiketler/lot/:no  -> hammadde lotunun depoda duran butun etiketleri: once paletler, sonra ambalajlar
++router.get(
++  "/lot/:no",
++  sar(async (req, res) => {
++    const F = req.ctx.firmaId;
++    const lot = await bir(pool, "SELECT id, no, durum FROM lot WHERE firma_id = $1 AND no = $2", [F, barkodCoz(req.params.no)]);
++    if (!lot) throw hatalar.bulunamadi("Lot bulunamadi");
++    const paletler = await pool.query("SELECT barkod FROM palet WHERE lot_id = $1 ORDER BY sira", [lot.id]);
++    const birimler = await pool.query(
++      `SELECT barkod FROM birim WHERE lot_id = $1 AND tip IN ('RM','WIP') AND miktar > 0 AND durum NOT IN ('IPTAL','TUKENDI','BOLUNDU')
++        ORDER BY barkod`,
++      [lot.id],
++    );
++    res.json({ lot, etiketler: await etiketler(pool, F, [...paletler.rows, ...birimler.rows].map((x) => x.barkod)) });
++  }),
++);
++
++// GET /api/etiketler/bloke/:id  -> bir blokedeki parcalar (durum etiketi "BLOKE")
++router.get(
++  "/bloke/:id",
++  sar(async (req, res) => {
++    const F = req.ctx.firmaId;
++    const id = d.metin(req.params.id, "Bloke", { max: 64 });
++    if (!/^[0-9a-f-]{36}$/i.test(id)) throw hatalar.gecersiz("Bloke numarasi gecersiz");
++    const bl = await bir(pool, "SELECT id FROM bloke WHERE firma_id = $1 AND id = $2", [F, id]);
++    if (!bl) throw hatalar.bulunamadi("Bloke bulunamadi");
++    const r = await pool.query(
++      `SELECT b.barkod FROM bloke_birim bb JOIN birim b ON b.id = bb.birim_id
++        WHERE bb.bloke_id = $1 AND b.bloke AND b.durum NOT IN ('IPTAL','SEVK_EDILDI') ORDER BY b.barkod`,
++      [id],
++    );
++    res.json({ etiketler: await etiketler(pool, F, r.rows.map((x) => x.barkod)) });
++  }),
++);
++
++// POST /api/etiketler/baski  { barkodlar: [...], neden? }
++// Parca / ambalaj etiketinin basildigini kaydeder (yazdirma penceresi acilmadan once). Hic basilmamis olan kopya 1
++// (neden istemez); daha once basilmis olan yeniden baskidir: neden zorunlu (ayni barkodlu iki etiket dolasabilir).
++router.post(
++  "/baski",
++  sar(async (req, res) => {
++    const barkodlar = d.dizi(req.body.barkodlar, "Barkodlar", { min: 1, max: EN_COK }).map((x) => barkodCoz(x));
++    const neden = req.body.neden ? d.metin(req.body.neden, "Yeniden baski nedeni", { max: 200 }) : "";
++    const sonuc = await tx(async (c) => {
++      const F = req.ctx.firmaId;
++      const liste = [];
++      for (const kod of [...new Set(barkodlar)]) {
++        const b = await bir(c, "SELECT * FROM birim WHERE firma_id = $1 AND barkod = $2 FOR UPDATE", [F, kod]);
++        if (!b) throw hatalar.bulunamadi(`Barkod bulunamadi: ${kod}`);
++        const g = gecersizMi(b);
++        if (g) throw hatalar.engel(g, "ETIKET_GECERSIZ");
++        const onceki = await c.query("SELECT 1 FROM etiket_baskisi WHERE birim_id = $1 LIMIT 1", [b.id]);
++        if (onceki.rowCount && neden.length < 3) {
++          throw hatalar.engel(`${kod} daha once basildi. Yeniden basmak icin neden yazin (en az 3 karakter).`, "NEDEN_GEREKLI");
++        }
++        const e = await etiketBas(c, req.ctx, b.id, onceki.rowCount ? neden : undefined);
++        await olayYaz(c, req.ctx, { tip: OLAY.ETIKET_BASKISI, birimId: b.id, aciklama: e.kopyaNo === 1 ? "Kopya 1 - ilk baski" : `Kopya ${e.kopyaNo} - ${neden}` });
++        liste.push({ barkod: kod, kopyaNo: e.kopyaNo });
++      }
++      return liste;
++    });
++    res.json({ basilan: sonuc });
++  }),
++);
++
++module.exports = router;
+diff --git a/frontend/src/components/barkod/EtiketBasici.tsx b/frontend/src/components/barkod/EtiketBasici.tsx
+new file mode 100644
+index 00000000..6d08b14c
+--- /dev/null
++++ b/frontend/src/components/barkod/EtiketBasici.tsx
+@@ -0,0 +1,250 @@
++// Ortak etiket basici (18 Aralik 2026): her etiket, ait oldugu seyin sayfasinda bu dugmeyle basilir.
++//   <EtiketDugmesi kodlar={["YR-D1-R01"]} />                 raf, makine, is emri, sevkiyat, alet, palet, parca
++//   <EtiketDugmesi kaynak="/etiketler/lot/RM-2612-0005" />   bir lotun butun etiketleri (paletler + ambalajlar)
++//   <EtiketDugmesi kaynak="/etiketler/bloke/<id>" durum />   durum etiketleri (BLOKE / RET / KARANTINA / HURDA)
++// Pencerede etiket(ler) basilacagi gibi gorunur, tek dugmeyle yazdirilir. Parca / ambalaj etiketi basilinca
++// kaydedilir (ilk baski kopya 1; daha once basildiysa neden sorulur). Raf, makine, alet... etiketleri kaydedilmez.
++// Icerik: GET /api/etiketler (backend/src/routes/etiket.routes.js).
++import { useState, type ReactNode } from "react";
++import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
++import { AlertTriangle, Loader2, Printer, Tag } from "lucide-react";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import { Dialog, DialogContent } from "@/components/ui/dialog";
++import { Textarea } from "@/components/ui/textarea";
++import { PencereBasligi, SatirDugmesi } from "@/components/iso/FormParcalari";
++import { api, hataMesaji } from "@/lib/api";
++import { cn } from "@/lib/utils";
++import { satirlar as birimSatirlari } from "./Etiket";
++import { etiketleriYazdir, etiketSayfasi, type EtiketIcerik } from "./etiketBaski";
++
++export type EtiketKaydi = {
++  tur?: "BIRIM" | "PALET" | "RAF" | "MAKINE" | "IS_EMRI" | "SEVKIYAT" | "ALET";
++  kod: string;
++  qrAdresi?: string;
++  veri?: Record<string, any>;
++  kopya?: number;
++  gecersiz?: string | null;
++  etiket?: { baslik: string; vurgulu?: boolean; satirlar: string[]; buyukKod?: string; ustYazi?: string };
++  durumEtiketi?: { baslik: string; vurgulu?: boolean; satirlar: string[] } | null;
++  hata?: string;
++  hedef?: { to: string; search?: Record<string, string>; params?: Record<string, string> };
++};
++
++export const TUR_ADI: Record<string, string> = {
++  BIRIM: "Parça / ambalaj",
++  PALET: "Palet",
++  RAF: "Raf / depo yeri",
++  MAKINE: "Makine",
++  IS_EMRI: "İş emri",
++  SEVKIYAT: "Sevkiyat",
++  ALET: "Ölçüm aleti",
++};
++
++// Kaydi basilacak etikete cevirir; basilamiyorsa null
++export function etiketIcerigi(x: EtiketKaydi, durum = false): EtiketIcerik | null {
++  if (x.hata) return null;
++  const qrAdresi = x.qrAdresi || `${location.origin}/b/${x.kod}`;
++  if (durum) return x.durumEtiketi ? { barkod: x.kod, baslik: x.durumEtiketi.baslik, vurgulu: true, satirlar: x.durumEtiketi.satirlar, qrAdresi } : null;
++  if (x.tur === "BIRIM") {
++    if (x.gecersiz || !x.veri) return null;
++    const e = birimSatirlari(x.veri);
++    return { barkod: x.kod, baslik: e.baslik, vurgulu: e.vurgulu, satirlar: e.satirlar, qrAdresi };
++  }
++  return x.etiket ? { barkod: x.kod, qrAdresi, ...x.etiket } : null;
++}
++
++export const etiketGetir = (kodlar: string[]) => api<EtiketKaydi[]>(`/etiketler?kodlar=${encodeURIComponent(kodlar.join(","))}`);
++
++type Kaynak = { kodlar?: string[]; kaynak?: string };
++
++function useEtiketKayitlari({ kodlar, kaynak }: Kaynak, acik = true) {
++  return useQuery({
++    queryKey: ["etiketler", kaynak || kodlar?.join(",")],
++    queryFn: async () => (kaynak ? (await api<{ etiketler: EtiketKaydi[] }>(kaynak)).etiketler : etiketGetir(kodlar || [])),
++    enabled: acik && (!!kaynak || !!kodlar?.length),
++    staleTime: 0,
++  });
++}
++
++// Satirlarda ve sayfa basliklarinda kullanilan dugme. satir: tablo satiri icin kucuk dugme
++export function EtiketDugmesi({
++  kodlar,
++  kaynak,
++  durum,
++  yazi = "Etiket",
++  baslik,
++  satir,
++  vurgu,
++}: Kaynak & { durum?: boolean; yazi?: string; baslik?: string; satir?: boolean; vurgu?: boolean }) {
++  const [acik, setAcik] = useState(false);
++  const ikon = durum ? <AlertTriangle className="h-3.5 w-3.5" /> : <Printer className="h-3.5 w-3.5" />;
++  return (
++    <>
++      {satir ? (
++        <SatirDugmesi vurgu={vurgu} onClick={() => setAcik(true)} title={baslik || yazi}>
++          {ikon} {yazi}
++        </SatirDugmesi>
++      ) : (
++        <Button type="button" variant={vurgu ? "default" : "outline"} onClick={() => setAcik(true)} className={cn("gap-1.5", vurgu && "bg-unity hover:bg-unity-koyu")}>
++          {durum ? <AlertTriangle className="h-4 w-4" /> : <Printer className="h-4 w-4" />} {yazi}
++        </Button>
++      )}
++      {/* Pencere tablo satirinin icinde acilabilir: icindeki tiklamalar satira gecmesin (satir ayrintisi acilmasin) */}
++      {acik && (
++        <span onClick={(e) => e.stopPropagation()} className="contents">
++        <Dialog open onOpenChange={(o) => !o && setAcik(false)}>
++          <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto p-0">
++            <PencereBasligi ust="Etiket" baslik={baslik || yazi} />
++            <div className="p-6">
++              <EtiketPaneli kodlar={kodlar} kaynak={kaynak} durum={durum} bitti={() => setAcik(false)} />
++            </div>
++          </DialogContent>
++        </Dialog>
++        </span>
++      )}
++    </>
++  );
++}
++
++// Etiketin basilacagi haliyle onizlemesi (yazdirilacak sayfanin aynisi, 100 x 50 mm)
++export function EtiketGorunumu({ e }: { e: EtiketIcerik }) {
++  return (
++    <div className="flex justify-center rounded-xl bg-tas-100 p-4">
++      <div className="overflow-hidden bg-white shadow-[0_8px_30px_-12px_rgba(0,0,0,0.35)] ring-1 ring-black/10" style={{ width: "135mm", height: "67.5mm", maxWidth: "100%" }}>
++        <iframe
++          title={`${e.barkod} etiketi`}
++          srcDoc={etiketSayfasi("tam", e)}
++          className="pointer-events-none origin-top-left border-0"
++          style={{ width: "100mm", height: "50mm", transform: "scale(1.35)" }}
++        />
++      </div>
++    </div>
++  );
++}
++
++// Pencerenin (ya da Depo -> Hareketler -> Etiket bas ekraninin) icerigi
++export function EtiketPaneli({ kodlar, kaynak, durum, bitti, ust }: Kaynak & { durum?: boolean; bitti?: () => void; ust?: ReactNode }) {
++  const qc = useQueryClient();
++  const q = useEtiketKayitlari({ kodlar, kaynak });
++  const [durumModu, setDurumModu] = useState(!!durum);
++  const [secili, setSecili] = useState(0);
++  const [neden, setNeden] = useState("");
++
++  const kayitlar = q.data || [];
++  const basilacak = kayitlar.map((x) => ({ x, e: etiketIcerigi(x, durumModu) })).filter((y) => y.e) as { x: EtiketKaydi; e: EtiketIcerik }[];
++  const basilamayan = kayitlar.filter((x) => !etiketIcerigi(x, durumModu));
++  const durumluVar = !durumModu && kayitlar.some((x) => x.durumEtiketi);
++  // Parca / ambalaj etiketi basilinca kaydedilir (durum etiketi kaydedilmez)
++  const kayitli = durumModu ? [] : basilacak.filter((y) => y.x.tur === "BIRIM");
++  const yenidenBaski = kayitli.filter((y) => (y.x.kopya ?? 0) > 0);
++  const nedenEksik = yenidenBaski.length > 0 && neden.trim().length < 3;
++
++  const bas = useMutation({
++    mutationFn: async () => {
++      if (kayitli.length) await api("/etiketler/baski", { govde: { barkodlar: kayitli.map((y) => y.x.kod), neden: neden.trim() || undefined } });
++      etiketleriYazdir("tam", basilacak.map((y) => y.e));
++    },
++    onSuccess: () => {
++      toast.success(`${basilacak.length} etiket yazdırma penceresine gönderildi.`);
++      if (kayitli.length) qc.invalidateQueries();
++      bitti?.();
++    },
++    onError: (e) => toast.error(hataMesaji(e, "Etiket basılamadı.")),
++  });
++
++  if (q.isLoading) return <Loader2 className="mx-auto my-10 h-6 w-6 animate-spin text-tas-400" />;
++  if (q.isError) return <p className="text-sm text-unity">{hataMesaji(q.error, "Etiket bulunamadı.")}</p>;
++
++  const gosterilen = basilacak[Math.min(secili, basilacak.length - 1)];
++
++  const tek = kayitlar.length === 1 && !kayitlar[0].hata ? kayitlar[0] : null;
++
++  return (
++    <div className="space-y-4">
++      {ust}
++      {tek?.tur && (
++        <div className="flex items-center gap-2 text-sm">
++          <span className="rounded-full bg-tas-100 px-2.5 py-0.5 text-xs font-semibold text-tas-600">{TUR_ADI[tek.tur]}</span>
++          <span className="font-mono font-semibold text-murekkep">{tek.kod}</span>
++          {tek.tur === "BIRIM" && (tek.kopya ?? 0) > 0 && <span className="text-xs text-tas-400">{tek.kopya} kez basıldı</span>}
++        </div>
++      )}
++      {durumModu && (
++        <p className="flex items-start gap-2 text-sm text-tas-600">
++          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-unity" />
++          Durum etiketi parçanın üstüne, mevcut etiketin yanına yapıştırılır. Parça kullanılamaz olduğu sürece üstünde kalır.
++        </p>
++      )}
++
++      {basilacak.length > 1 && (
++        <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
++          {basilacak.map((y, i) => (
++            <button
++              key={y.x.kod}
++              type="button"
++              onClick={() => setSecili(i)}
++              className={cn(
++                "rounded-md border px-2.5 py-1 font-mono text-xs font-semibold transition",
++                gosterilen === y ? "border-murekkep bg-murekkep text-white" : "border-tas-200 bg-white text-tas-600 hover:border-unity hover:text-unity",
++              )}
++            >
++              {y.x.kod}
++            </button>
++          ))}
++        </div>
++      )}
++
++      {gosterilen ? (
++        <EtiketGorunumu e={gosterilen.e} />
++      ) : (
++        <p className="rounded-lg bg-tas-50 px-4 py-6 text-center text-sm text-tas-500">Basılacak etiket yok.</p>
++      )}
++
++      {basilamayan.length > 0 && (
++        <div className="rounded-lg border border-tas-200 px-4 py-2.5 text-xs text-tas-500">
++          <b className="text-tas-600">{basilamayan.length} etiket basılmaz:</b>{" "}
++          {basilamayan
++            .slice(0, 6)
++            .map((x) => x.hata || x.gecersiz || `${x.kod} kullanılabilir durumda, durum etiketi gerekmez`)
++            .join(" · ")}
++          {basilamayan.length > 6 ? ` · ve ${basilamayan.length - 6} tane daha` : ""}
++        </div>
++      )}
++
++      {yenidenBaski.length > 0 && (
++        <div className="space-y-1.5">
++          <label className="text-xs font-semibold uppercase tracking-wider text-tas-500">
++            Yeniden baskı nedeni ({yenidenBaski.length === 1 ? `${yenidenBaski[0].x.kod} daha önce basıldı` : `${yenidenBaski.length} etiket daha önce basıldı`})
++          </label>
++          <Textarea value={neden} onChange={(e) => setNeden(e.target.value)} rows={2} placeholder="Örnek: etiket yırtıldı, okunmuyor" />
++        </div>
++      )}
++
++      <div className="flex flex-wrap items-center justify-between gap-3">
++        <div>
++          {durumluVar && (
++            <Button type="button" variant="outline" onClick={() => { setDurumModu(true); setSecili(0); }} className="gap-1.5">
++              <AlertTriangle className="h-4 w-4 text-unity" /> Durum etiketine geç
++            </Button>
++          )}
++          {durumModu && !durum && (
++            <Button type="button" variant="outline" onClick={() => { setDurumModu(false); setSecili(0); }} className="gap-1.5">
++              <Tag className="h-4 w-4" /> Normal etikete dön
++            </Button>
++          )}
++        </div>
++        <Button
++          type="button"
++          disabled={!basilacak.length || nedenEksik || bas.isPending}
++          onClick={() => bas.mutate()}
++          className="gap-2 bg-unity font-semibold hover:bg-unity-koyu"
++        >
++          {bas.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />}
++          {basilacak.length > 1 ? `Hepsini yazdır (${basilacak.length})` : "Yazdır"}
++        </Button>
++      </div>
++      <p className="text-[11px] text-tas-400">Etiket 100 × 50 mm basılır. Yazdırma penceresinde etiket yazıcısını seçin.</p>
++    </div>
++  );
++}
+diff --git a/frontend/src/components/barkod/etiketBaski.ts b/frontend/src/components/barkod/etiketBaski.ts
+index 4c82e934..0d67dc69 100644
+--- a/frontend/src/components/barkod/etiketBaski.ts
++++ b/frontend/src/components/barkod/etiketBaski.ts
+@@ -14,6 +14,9 @@ export type EtiketIcerik = {
+   vurgulu?: boolean; // KARANTINA: siyah bant uzerine beyaz yazi
+   satirlar: string[];
+   qrAdresi: string;
++  // Raf, makine, olcum aleti: uzaktan okunsun diye kod buyuk yazilir. ustYazi en ustte kucuk (vurgulu ise siyah bantta)
++  buyukKod?: string;
++  ustYazi?: string;
+ };
+ 
+ const GENISLIK = 100; // mm
+@@ -92,6 +95,33 @@ function tamEtiket(e: EtiketIcerik): string {
+   return govde;
+ }
+ 
++// 1b) Buyuk kodlu etiket (raf, makine, olcum aleti): ustte tur, ortada kocaman kod, alti bilgi, sagda QR, altta Code 128
++function kodEtiketi(e: EtiketIcerik): string {
++  const kenar = 4;
++  let govde = "";
++  if (e.vurgulu) {
++    govde +=
++      `<div style="position:absolute;left:0;top:0;width:${mm(GENISLIK)};height:7mm;background:#000;color:#fff;` +
++      `font-size:4.4mm;font-weight:700;line-height:7mm;padding-left:${mm(kenar)};box-sizing:border-box;letter-spacing:0.4mm">${kac(e.ustYazi || "")}</div>`;
++  } else if (e.ustYazi) {
++    govde += kutu(kenar, 2.5, kac(e.ustYazi), "font-size:3.4mm;font-weight:700;letter-spacing:0.6mm;");
++  }
++  const ust = e.vurgulu ? 8.5 : 7.5;
++  const qr = qrSvg(e.qrAdresi, 23);
++  govde += kutu(GENISLIK - kenar - qr.boyut, ust, qr.svg);
++  const alan = GENISLIK - 2 * kenar - qr.boyut - 2;
++  const kod = e.buyukKod || e.barkod;
++  // Kalin harf ~0,62 em: kod alana sigacak en buyuk boy (en fazla 13 mm)
++  const boy = Math.max(5, Math.min(13, alan / (kod.length * 0.62)));
++  govde += kutu(kenar, ust, kac(kod), `width:${mm(alan)};font-size:${mm(boy)};line-height:${mm(boy * 1.05)};font-weight:700;` + TEK_SATIR);
++  e.satirlar.slice(0, 2).forEach((x, i) => {
++    govde += kutu(kenar, ust + boy * 1.05 + 1 + i * 3.9, kac(x), `width:${mm(alan)};font-size:3.1mm;line-height:3.9mm;` + TEK_SATIR);
++  });
++  const b = barkodSvg(e.barkod, 11, GENISLIK - 2 * kenar, 4);
++  govde += kutu(kenar, 36, b.svg);
++  return govde;
++}
++
+ // 2) Sadece QR: ortada buyuk QR, altinda numara
+ function sadeceQr(e: EtiketIcerik): string {
+   const qr = qrSvg(e.qrAdresi, 40);
+@@ -113,7 +143,8 @@ function sadeceBarkod(e: EtiketIcerik): string {
+ 
+ const TEK_SATIR = "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+ 
+-const etiketGovdesi = (tip: BaskiTipi, e: EtiketIcerik) => (tip === "qr" ? sadeceQr(e) : tip === "barkod" ? sadeceBarkod(e) : tamEtiket(e));
++const etiketGovdesi = (tip: BaskiTipi, e: EtiketIcerik) =>
++  tip === "qr" ? sadeceQr(e) : tip === "barkod" ? sadeceBarkod(e) : e.buyukKod ? kodEtiketi(e) : tamEtiket(e);
+ 
+ // Bir ya da birden fazla etiket: her biri ayri 100 x 50 mm sayfa (tek baski isinde)
+ function sayfaHtml(baslik: string, govdeler: string[]): string {
+@@ -207,3 +238,54 @@ export function personelKartlariniYazdir(kartlar: PersonelKarti[]) {
+   if (!kartlar.length) throw new Error("Basılacak kart yok");
+   sayfayiYazdir(personelKartlariSayfasi(kartlar));
+ }
++
++// ---- Sevkiyat ceki listesi (A4): irsaliyeye eklenir. Her parcanin barkodu, urunu, lotu ve boyu. ----
++export type CekiListesi = {
++  firma: string;
++  no: string;
++  musteri: string;
++  irsaliyeNo: string | null;
++  siparisNo: string | null;
++  tarih: string;
++  durum: string;
++  satirlar: { barkod: string; urun: string; lot: string; miktar: string }[];
++  toplam: string;
++};
++
++export function cekiListesiniYazdir(c: CekiListesi) {
++  const b = barkodSvg(c.no, 12, 70, 4);
++  const satirlar = c.satirlar
++    .map(
++      (x, i) =>
++        `<tr><td>${i + 1}</td><td class="m">${kac(x.barkod)}</td><td>${kac(x.urun)}</td><td class="m">${kac(x.lot)}</td><td class="s">${kac(x.miktar)}</td></tr>`,
++    )
++    .join("");
++  const html = `<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Çeki listesi ${kac(c.no)}</title><style>
++@page { size: A4; margin: 14mm; }
++body { font-family: Arial, Helvetica, sans-serif; color: #000; font-size: 10pt; margin: 0; }
++.ust { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 0.6mm solid #000; padding-bottom: 4mm; }
++h1 { font-size: 18pt; margin: 0 0 1mm 0; }
++.bilgi { margin-top: 4mm; display: grid; grid-template-columns: 1fr 1fr; gap: 1.5mm 8mm; }
++.bilgi b { display: inline-block; min-width: 26mm; }
++table { width: 100%; border-collapse: collapse; margin-top: 6mm; }
++th, td { border-bottom: 0.2mm solid #999; padding: 1.6mm 1.5mm; text-align: left; }
++th { font-size: 8.5pt; text-transform: uppercase; border-bottom: 0.4mm solid #000; }
++td.m { font-family: 'Courier New', monospace; font-weight: 700; }
++td.s, th.s { text-align: right; }
++tfoot td { border-bottom: 0; border-top: 0.4mm solid #000; font-weight: 700; }
++.imza { margin-top: 16mm; display: grid; grid-template-columns: 1fr 1fr; gap: 20mm; }
++.imza div { border-top: 0.2mm solid #000; padding-top: 1.5mm; font-size: 9pt; }
++</style></head><body>
++<div class="ust"><div><div style="font-size:9pt">${kac(c.firma)}</div><h1>ÇEKİ LİSTESİ</h1><div style="font-family:'Courier New',monospace;font-weight:700;font-size:12pt">${kac(c.no)}</div></div><div>${b.svg}</div></div>
++<div class="bilgi">
++  <div><b>Müşteri</b> ${kac(c.musteri)}</div><div><b>Tarih</b> ${kac(c.tarih)}</div>
++  <div><b>İrsaliye no</b> ${kac(c.irsaliyeNo || "-")}</div><div><b>Sipariş no</b> ${kac(c.siparisNo || "-")}</div>
++  <div><b>Durum</b> ${kac(c.durum)}</div><div><b>Parça</b> ${c.satirlar.length}</div>
++</div>
++<table><thead><tr><th>#</th><th>Barkod</th><th>Ürün</th><th>Lot</th><th class="s">Miktar</th></tr></thead>
++<tbody>${satirlar}</tbody>
++<tfoot><tr><td></td><td colspan="3">Toplam ${c.satirlar.length} parça</td><td class="s">${kac(c.toplam)}</td></tr></tfoot></table>
++<div class="imza"><div>Teslim eden</div><div>Teslim alan</div></div>
++</body></html>`;
++  sayfayiYazdir(html);
++}
+diff --git a/frontend/src/components/depo/Belgeler.tsx b/frontend/src/components/depo/Belgeler.tsx
+index 26f82f95..2dfa232a 100644
+--- a/frontend/src/components/depo/Belgeler.tsx
++++ b/frontend/src/components/depo/Belgeler.tsx
+@@ -13,6 +13,7 @@ import { api, ApiHatasi, hataMesaji } from "@/lib/api";
+ import { oturumKapat, oturumOku, rolVar, useOturum } from "@/lib/oturum";
+ import { tarihSaat, tr } from "@/lib/sozluk";
+ import { cn } from "@/lib/utils";
++import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
+ 
+ export const BELGE_TURU: Record<string, string> = { FATURA: "Fatura", IRSALIYE: "İrsaliye", COA: "Analiz sertifikası (CoA)", DIGER: "Diğer" };
+ export const BELGE_EN_COK = 20 * 1024 * 1024;
+@@ -255,8 +256,11 @@ export function LotBelgeBolumu({ lotNo, baslik }: { lotNo: string; baslik?: Reac
+           {d.paletler.length > 0 && (
+             <div className="flex flex-wrap gap-1.5">
+               {d.paletler.map((p) => (
+-                <span key={p.barkod} className="rounded-md bg-tas-100 px-2 py-1 text-[11px] text-tas-600">
+-                  <b className="font-mono text-murekkep">{p.barkod}</b> · {p.paketSayisi} paket · {p.raf || "—"}
++                <span key={p.barkod} className="flex items-center gap-2 rounded-md bg-tas-100 py-1 pl-2 pr-1 text-[11px] text-tas-600">
++                  <span>
++                    <b className="font-mono text-murekkep">{p.barkod}</b> · {p.paketSayisi} paket · {p.raf || "—"}
++                  </span>
++                  <EtiketDugmesi satir kodlar={[p.barkod]} yazi="Etiket" baslik={`${p.barkod} palet etiketi`} />
+                 </span>
+               ))}
+             </div>
+diff --git a/frontend/src/components/depo/Gorunum.tsx b/frontend/src/components/depo/Gorunum.tsx
+index 5428a484..1f9dea86 100644
+--- a/frontend/src/components/depo/Gorunum.tsx
++++ b/frontend/src/components/depo/Gorunum.tsx
+@@ -14,6 +14,7 @@ import { rolVar, useOturum } from "@/lib/oturum";
+ import { BIRIM_TIPI, durumAdi, sayi, tarihSaat, tr } from "@/lib/sozluk";
+ import { cn } from "@/lib/utils";
+ import { SoruIsareti } from "@/components/iso/Ipucu";
++import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
+ import { ALANLAR, DEPO_RENK, ORNEK_PLAN, RAFLAR, alanBul } from "@/components/depo3d/depoYerlesim";
+ 
+ // 3D sahne (three.js) ayri parca olarak yalnizca bu sayfada yuklenir
+@@ -87,6 +88,12 @@ export function DepoGorunumu({ belgeAc }: { belgeAc?: (lotNo: string) => void })
+   const tasinmalilar = (d?.birimler || []).filter((p) => p.tasinmali);
+   const yersizler = (d?.birimler || []).filter((p) => p.bolge === "YERSIZ");
+   const plansiz = (d?.birimler || []).filter((p) => p.bolge === "RAF" && p.rafKod && plandaOlmayanRaflar.includes(p.rafKod));
++  // Secilen rafin ya da alanin (karantina, numune, sevk) tanimli depo yerleri: etiketleri buradan da basilir
++  const seciliYerKodlari = !secili
++    ? []
++    : tanimliRaflar.includes(secili)
++      ? [secili]
++      : (d?.yerler || []).filter((y) => y.tip === secili).map((y) => y.kod);
+   const seciliAd = secili ? (RAFLAR.some((r) => r.kod === secili) || tanimliRaflar.includes(secili) ? secili : yerAdi(secili)) : null;
+ 
+   return (
+@@ -235,9 +242,19 @@ export function DepoGorunumu({ belgeAc }: { belgeAc?: (lotNo: string) => void })
+                 baslik={seciliAd ? <>Seçili: <span className="font-mono">{seciliAd}</span></> : eslesen ? "Arama sonucu" : "Depodaki parçalar"}
+                 sag={
+                   secili ? (
+-                    <button type="button" onClick={() => setSecili(null)} className="rounded-md border border-tas-200 px-2.5 py-1 text-xs font-semibold text-tas-600 hover:border-unity hover:text-unity">
+-                      Tüm depo
+-                    </button>
++                    <span className="flex items-center gap-2">
++                      {seciliYerKodlari.length > 0 && (
++                        <EtiketDugmesi
++                          satir
++                          kodlar={seciliYerKodlari}
++                          yazi={seciliYerKodlari.length > 1 ? "Yer etiketleri" : "Raf etiketi"}
++                          baslik={`${seciliAd} etiketi`}
++                        />
++                      )}
++                      <button type="button" onClick={() => setSecili(null)} className="rounded-md border border-tas-200 px-2.5 py-1 text-xs font-semibold text-tas-600 hover:border-unity hover:text-unity">
++                        Tüm depo
++                      </button>
++                    </span>
+                   ) : (
+                     <span className="text-xs text-tas-500">{tabloSatirlari.length} parça · 3D'de rafa tıklayın</span>
+                   )
+diff --git a/frontend/src/components/depo/Hareketler.tsx b/frontend/src/components/depo/Hareketler.tsx
+index f3ce4401..f37da69d 100644
+--- a/frontend/src/components/depo/Hareketler.tsx
++++ b/frontend/src/components/depo/Hareketler.tsx
+@@ -15,6 +15,8 @@ import { rolVar, useOturum } from "@/lib/oturum";
+ import { BIRIM_TIPI, durumAdi, sayi, tr } from "@/lib/sozluk";
+ import { barkodAyikla } from "@/components/izle/BarkodArama";
+ import { cn } from "@/lib/utils";
++import { EtiketPaneli } from "@/components/barkod/EtiketBasici";
++import { Button } from "@/components/ui/button";
+ import { Hazirlik } from "./Hazirlik";
+ 
+ export type HareketSekme = "hazirlik" | "iade" | "yerlestir" | "bol" | "hurda" | "etiket";
+@@ -26,7 +28,7 @@ export function hareketSekmeleri(o: ReturnType<typeof useOturum>): { k: HareketS
+     ...(rolVar(o, "DEPO", "SEF", "KALITE") ? [{ k: "yerlestir" as const, ad: "Rafa yerleştir" }] : []),
+     ...(rolVar(o, "OPERATOR", "SEF", "DEPO") ? [{ k: "bol" as const, ad: "Yeniden kesim" }] : []),
+     ...(rolVar(o, "KALITE", "SEF") ? [{ k: "hurda" as const, ad: "Doğrudan hurda" }] : []),
+-    { k: "etiket", ad: "Etiket yeniden bas" },
++    { k: "etiket", ad: "Etiket bas" },
+   ];
+ }
+ 
+@@ -237,32 +239,52 @@ function Hurda() {
+   );
+ }
+ 
++// Etiket bas (18 Aralik 2026): sistemdeki HER etiket burada basilir. Okutulan / yazilan numaranin ne oldugu
++// kendiliginden bulunur: ambalaj, palet, top, parca, karantina, numune, raf, makine, is emri, sevkiyat, olcum aleti.
++// Parca / ambalaj etiketi daha once basildiysa neden sorulur ve kopya kaydedilir. Kullanilamaz parcanin durum
++// etiketi (BLOKE / RET / KARANTINA / HURDA) da buradan basilir.
+ function EtiketBas() {
+-  const [v, setV] = useState({ barkod: "", neden: "" });
+-  const [basilan, setBasilan] = useState<string[]>([]);
+-  const m = useIslem(() => api<any>(`/birimler/${encodeURIComponent(barkodAyikla(v.barkod))}/etiket`, { govde: { neden: v.neden } }), {
+-    basari: (c) => `Kopya ${c.kopyaNo} hazır`,
+-    sonra: () => {
+-      setBasilan([barkodAyikla(v.barkod)]);
+-      setV({ barkod: "", neden: "" });
+-    },
+-  });
++  const [yazi, setYazi] = useState("");
++  const [kod, setKod] = useState<string | null>(null);
++  const goster = () => {
++    const k = barkodAyikla(yazi);
++    if (k) setKod(k);
++  };
+   return (
+-    <div className="space-y-4">
+-      <IslemFormu
+-        baslik="Etiketi yeniden bas"
+-        aciklama="Yıpranan ya da kaybolan etiket aynı barkodla yeniden basılır; kaçıncı kopya olduğu ve nedeni kayda geçer."
+-        dugme="Yeniden bas"
+-        devreDisi={!v.barkod || v.neden.trim().length < 3}
+-        bekliyor={m.isPending}
+-        onGonder={() => m.mutate()}
++    <div className="grid gap-6 lg:grid-cols-[1fr_1.3fr]">
++      <form
++        onSubmit={(e) => {
++          e.preventDefault();
++          goster();
++        }}
++        className="space-y-3 rounded-xl border border-tas-200 bg-white p-5"
+       >
+-        <BarkodGirisi deger={v.barkod} onChange={(barkod) => setV({ ...v, barkod })} />
+-        <Alan etiket="Neden (zorunlu)">
+-          <input className={girdi} value={v.neden} onChange={(e) => setV({ ...v, neden: e.target.value })} placeholder="Etiket yırtıldı" />
+-        </Alan>
+-      </IslemFormu>
+-      {basilan.length > 0 && <EtiketListesi barkodlar={basilan} baslik="Yeniden basılan etiket" />}
++        <div className="font-display text-lg font-bold text-murekkep">Etiket bas</div>
++        <p className="text-sm text-tas-500">
++          Barkodu okutun ya da numarayı yazın. Ambalaj, palet, top, parça, raf, makine, iş emri, sevkiyat ve ölçüm aletinin etiketi buradan basılır.
++        </p>
++        <div className="relative">
++          <ScanBarcode className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-tas-400" />
++          <input
++            className={cn(girdi, "h-11 pl-11 font-mono")}
++            autoFocus
++            value={yazi}
++            onChange={(e) => setYazi(e.target.value)}
++            placeholder="Örnek: RM-2612-0005-01, YR-D1-R01, OR05"
++            spellCheck={false}
++          />
++        </div>
++        <Button type="submit" disabled={!barkodAyikla(yazi)} className="w-full gap-2 bg-murekkep font-semibold hover:bg-unity">
++          Etiketi göster
++        </Button>
++      </form>
++      <div className="rounded-xl border border-tas-200 bg-white p-5">
++        {kod ? (
++          <EtiketPaneli key={kod} kodlar={[kod]} bitti={() => setYazi("")} />
++        ) : (
++          <p className="py-10 text-center text-sm text-tas-400">Okutulan etiket burada, basılacağı haliyle görünür.</p>
++        )}
++      </div>
+     </div>
+   );
+ }
+diff --git a/frontend/src/components/depo/Hazirlik.tsx b/frontend/src/components/depo/Hazirlik.tsx
+index 610924e1..042b789f 100644
+--- a/frontend/src/components/depo/Hazirlik.tsx
++++ b/frontend/src/components/depo/Hazirlik.tsx
+@@ -8,6 +8,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
+ import { CheckCircle2, ChevronDown, ChevronRight, PackageCheck, ScanBarcode } from "lucide-react";
+ import { Link } from "@tanstack/react-router";
+ import { EtiketListesi, girdi } from "@/components/iso/FormParcalari";
++import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
+ import { nokta, sayiMi, useIslem } from "@/components/iso/Islem";
+ import { Button } from "@/components/ui/button";
+ import { api } from "@/lib/api";
+@@ -124,6 +125,10 @@ function IsAyrinti({ is: x }: { is: Is }) {
+   );
+   return (
+     <div className="space-y-4 border-t border-tas-100 px-4 pb-4 pt-3">
++      <div className="flex items-center justify-between gap-3 text-xs text-tas-500">
++        <span>Hazırladığınız malzemenin yanına iş emri etiketini koyun; operatör hangi işe ait olduğunu görür.</span>
++        <EtiketDugmesi satir kodlar={[x.no]} yazi="İş emri etiketi" baslik={`${x.no} iş emri etiketi`} />
++      </div>
+       <table className="w-full text-sm">
+         <thead>
+           <tr className="text-left text-[11px] uppercase tracking-wider text-tas-400">
+diff --git a/frontend/src/components/depo/TeslimatFormu.tsx b/frontend/src/components/depo/TeslimatFormu.tsx
+index 98aa22bd..2cb3acd2 100644
+--- a/frontend/src/components/depo/TeslimatFormu.tsx
++++ b/frontend/src/components/depo/TeslimatFormu.tsx
+@@ -492,7 +492,7 @@ function TeslimatSonucu({ sonuc, malzemeler, tedarikci, belgeDurumu, yeni, kapat
+             `İçinde: ${icindekiler.length} paket · ${sayi(toplam)} ${icindekiler[0]?.olcuBirimi || ""}`,
+             `Raf: ${(icindekiler[0]?.yer || "").replace(/^DEPO:?/, "") || "-"}`,
+           ],
+-          qrAdresi: `${location.origin}/b/${k.lot.no}`,
++          qrAdresi: `${location.origin}/b/${p.barkod}`,
+         };
+       });
+     });
+diff --git a/frontend/src/routes/_panel.geri-cagirma.tsx b/frontend/src/routes/_panel.geri-cagirma.tsx
+index 9c8b9707..b633b420 100644
+--- a/frontend/src/routes/_panel.geri-cagirma.tsx
++++ b/frontend/src/routes/_panel.geri-cagirma.tsx
+@@ -7,6 +7,7 @@ import { useMemo, useState } from "react";
+ import { useQuery } from "@tanstack/react-query";
+ import { Lock, Search, Unlock } from "lucide-react";
+ import { PageHeader } from "@/components/iso/PageHeader";
++import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
+ import { Alan, BarkodLink, Bolum, DurumRozeti, girdi } from "@/components/iso/FormParcalari";
+ import { IslemFormu, Tablo, useIslem } from "@/components/iso/Islem";
+ import { Button } from "@/components/ui/button";
+@@ -199,6 +200,10 @@ export function GeriCagirma() {
+               { baslik: "Neden", hucre: (r) => tr(r.neden) },
+               { baslik: "Açan", hucre: (r) => tr(r.acanAd) },
+               { baslik: "Parça", sag: true, hucre: (r) => r.birimSayisi },
++              {
++                baslik: "Etiket",
++                hucre: (r) => <EtiketDugmesi satir durum kaynak={`/etiketler/bloke/${r.id}`} yazi="Bloke etiketleri" baslik="BLOKE etiketleri: depodaki parçaların üstüne" />,
++              },
+               {
+                 baslik: "",
+                 hucre: (r) =>
+diff --git a/frontend/src/routes/_panel.hammadde.tsx b/frontend/src/routes/_panel.hammadde.tsx
+index b8a6c5ee..3cca8988 100644
+--- a/frontend/src/routes/_panel.hammadde.tsx
++++ b/frontend/src/routes/_panel.hammadde.tsx
+@@ -9,6 +9,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+ import { Ban, Check, FileCheck2, GitBranch, Loader2, Plus, Printer, Tag } from "lucide-react";
+ import { toast } from "sonner";
+ import { PageHeader } from "@/components/iso/PageHeader";
++import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
+ import { KayitTablosu, type KayitSatiri } from "@/components/iso/KayitTablosu";
+ import { OnayIslemleri } from "@/components/iso/OnayIslemleri";
+ import { OnayRozeti } from "@/components/iso/StatusBadge";
+@@ -155,6 +156,7 @@ export function MalKabulListesi({ ac }: { ac?: string }) {
+           hata={lotlar.isError ? hataMesaji(lotlar.error, "Liste yüklenemedi.") : null}
+           onSatir={(s) => setSecili(s.anahtar)}
+           onIptal={yazabilir ? (s) => setIptalNo(s.anahtar) : undefined}
++          ekIslem={(s) => !s.iptal && <EtiketDugmesi satir kaynak={`/etiketler/lot/${encodeURIComponent(s.anahtar)}`} yazi="Etiketler" baslik={`${s.anahtar} etiketleri`} />}
+           araclar={
+             yazabilir && (
+               <Button onClick={() => setYeniAcik(true)} className="h-10 gap-2 bg-unity px-4 font-semibold hover:bg-unity-koyu">
+@@ -231,6 +233,15 @@ function LotAyrinti({
+               >
+                 <GitBranch className="h-4 w-4" /> Akış diyagramı ve bakiye
+               </Link>
++              {!iptal && <EtiketDugmesi kaynak={`/etiketler/lot/${encodeURIComponent(no)}`} yazi="Bütün etiketleri bas" baslik={`${no}: palet ve ambalaj etiketleri`} />}
++              {!iptal && (lot.durum === "RET" || lot.durum === "KARANTINA") && (
++                <EtiketDugmesi
++                  durum
++                  kaynak={`/etiketler/lot/${encodeURIComponent(no)}`}
++                  yazi={lot.durum === "RET" ? "Ret etiketleri" : "Karantina etiketleri"}
++                  baslik={`${no}: ${lot.durum === "RET" ? "RET - İADE EDİLECEK" : "KARANTİNA"} etiketleri`}
++                />
++              )}
+               {!iptal && iptalEt && (
+                 <Button variant="outline" onClick={() => iptalEt(no)} className="gap-1.5 text-unity hover:text-unity-koyu">
+                   <Ban className="h-4 w-4" /> İptal et
+diff --git a/frontend/src/routes/_panel.izle.$barkod.tsx b/frontend/src/routes/_panel.izle.$barkod.tsx
+index 0cbaf99b..741e8198 100644
+--- a/frontend/src/routes/_panel.izle.$barkod.tsx
++++ b/frontend/src/routes/_panel.izle.$barkod.tsx
+@@ -25,6 +25,7 @@ import { AkisDiyagrami, type Bag, type Dugum } from "@/components/izle/AkisDiyag
+ import { ZamanCizelgesi, type Olay } from "@/components/izle/ZamanCizelgesi";
+ import { HammaddePartisi, HikayeOzeti, UretimLotuOzeti } from "@/components/izle/MiktarDengesi";
+ import { BarkodArama } from "@/components/izle/BarkodArama";
++import { EtiketDugmesi, etiketGetir } from "@/components/barkod/EtiketBasici";
+ import { EtiketOnizleme } from "@/components/barkod/Etiket";
+ import { Seritler } from "@/components/marka/Marka";
+ 
+@@ -84,6 +85,14 @@ function UrunHikayesi() {
+     enabled: agac.isSuccess,
+   });
+ 
++  // Urun hikayesi olmayan etiketler (raf, makine, olcum aleti, palet): QR okutulunca ait oldugu sayfa acilir
++  const agacYok = agac.isError && agac.error instanceof ApiHatasi && agac.error.durum === 404;
++  const etiketHedefi = useQuery({ queryKey: ["etiket-hedef", barkod], queryFn: () => etiketGetir([barkod]), enabled: agacYok, retry: false });
++  const hedef = etiketHedefi.data?.[0]?.hedef;
++  useEffect(() => {
++    if (hedef && hedef.to !== "/izle/$barkod") nav({ to: hedef.to as any, search: hedef.search as any, replace: true });
++  }, [hedef, nav]);
++
+   const dugumler = agac.data?.dugumler || [];
+   const baglar = agac.data?.baglar || [];
+   const olayListe = olaylar.data?.olaylar || [];
+@@ -105,6 +114,13 @@ function UrunHikayesi() {
+       </div>
+     );
+   }
++  if (agac.isError && (etiketHedefi.isLoading || (hedef && hedef.to !== "/izle/$barkod"))) {
++    return (
++      <div className="flex h-[70vh] items-center justify-center">
++        <Loader2 className="h-7 w-7 animate-spin text-tas-400" />
++      </div>
++    );
++  }
+   if (agac.isError) {
+     const yok = agac.error instanceof ApiHatasi && agac.error.durum === 404;
+     return (
+@@ -238,7 +254,13 @@ function UrunHikayesi() {
+         )}
+ 
+         {sekme === "etiket" && etiketVar && (
+-          <div className="max-w-3xl">
++          <div className="max-w-3xl space-y-4">
++            {(b.bloke || ["RET", "KARANTINA", "HURDA"].includes(b.durum)) && b.tip !== "KR" && (
++              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-unity/30 bg-sorun-acik px-4 py-3 text-sm text-unity-koyu">
++                <span>Bu parça kullanılamaz. Üstüne durum etiketi yapıştırın.</span>
++                <EtiketDugmesi durum kodlar={[b.barkod]} yazi="Durum etiketi" baslik={`${b.barkod} durum etiketi`} />
++              </div>
++            )}
+             <EtiketOnizleme barkod={b.barkod} />
+           </div>
+         )}
+diff --git a/frontend/src/routes/_panel.kalite-kontrol.tsx b/frontend/src/routes/_panel.kalite-kontrol.tsx
+index 8623394c..3145985e 100644
+--- a/frontend/src/routes/_panel.kalite-kontrol.tsx
++++ b/frontend/src/routes/_panel.kalite-kontrol.tsx
+@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+ import { Loader2, Lock, LockOpen, ShieldBan } from "lucide-react";
+ import { toast } from "sonner";
+ import { PageHeader } from "@/components/iso/PageHeader";
++import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
+ import { KayitTablosu, type KayitSatiri } from "@/components/iso/KayitTablosu";
+ import { Alan, PencereBasligi, girdi } from "@/components/iso/FormParcalari";
+ import { Button } from "@/components/ui/button";
+@@ -162,7 +163,10 @@ function BlokePenceresi({ yazabilir, kapat }: { yazabilir: boolean; kapat: () =>
+                     {b.kapanmaZamani ? (
+                       <span className="rounded-full bg-tas-100 px-2 py-0.5 text-[11px] font-semibold text-tas-500">Kaldırıldı</span>
+                     ) : (
+-                      <span className="rounded-full bg-sorun-acik px-2 py-0.5 text-[11px] font-semibold text-unity-koyu">Açık · {b.birimSayisi} barkod</span>
++                      <span className="flex items-center gap-2">
++                        <span className="rounded-full bg-sorun-acik px-2 py-0.5 text-[11px] font-semibold text-unity-koyu">Açık · {b.birimSayisi} barkod</span>
++                        <EtiketDugmesi satir durum kaynak={`/etiketler/bloke/${b.id}`} yazi="Etiketler" baslik="BLOKE etiketleri: depodaki parçaların üstüne" />
++                      </span>
+                     )}
+                   </div>
+                   <div className="text-xs text-tas-500">
+diff --git a/frontend/src/routes/_panel.karantina-red.tsx b/frontend/src/routes/_panel.karantina-red.tsx
+index 899f187e..66a900a8 100644
+--- a/frontend/src/routes/_panel.karantina-red.tsx
++++ b/frontend/src/routes/_panel.karantina-red.tsx
+@@ -13,6 +13,7 @@ import { EtiketBasDugmesi, useIlkBaski } from "@/components/barkod/EtiketBasma";
+ import { CornerDownRight, Gavel, Loader2, Plus, RotateCcw, ShieldAlert, Split, Trash2, TriangleAlert } from "lucide-react";
+ import { toast } from "sonner";
+ import { PageHeader } from "@/components/iso/PageHeader";
++import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
+ import { KayitTablosu, type KayitSatiri } from "@/components/iso/KayitTablosu";
+ import { AkisDugmesi, Alan, BilgiKutulari, Bolum, DurumRozeti, EtiketListesi, KimNeYapti, PencereBasligi, SatirDugmesi, girdi } from "@/components/iso/FormParcalari";
+ import { EtiketOnizleme } from "@/components/barkod/Etiket";
+@@ -706,6 +707,7 @@ function ParcaKarantinasi({ kalite }: { kalite: boolean }) {
+                     </div>
+                   ) : (
+                     <div className="flex gap-1.5">
++                      <EtiketDugmesi satir durum kodlar={[r.barkod]} yazi="Etiket" baslik={`${r.barkod} karantina etiketi`} />
+                       <SatirDugmesi onClick={() => setKarar({ barkod: r.barkod, karar: "SERBEST", not: "" })} title={r.bloke ? "Bloke parça serbest bırakılamaz" : undefined}>Serbest</SatirDugmesi>
+                       <SatirDugmesi vurgu onClick={() => setKarar({ barkod: r.barkod, karar: "RET", not: "" })}>Reddet</SatirDugmesi>
+                     </div>
+diff --git a/frontend/src/routes/_panel.kys.tsx b/frontend/src/routes/_panel.kys.tsx
+index f24a70ce..d423b6b1 100644
+--- a/frontend/src/routes/_panel.kys.tsx
++++ b/frontend/src/routes/_panel.kys.tsx
+@@ -7,6 +7,7 @@ import { eskiAdres } from "@/lib/menu";
+ import { useState } from "react";
+ import { useQuery } from "@tanstack/react-query";
+ import { PageHeader } from "@/components/iso/PageHeader";
++import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
+ import { Alan, BarkodLink, Bolum, DurumRozeti, girdi } from "@/components/iso/FormParcalari";
+ import { IslemFormu, Sekmeler, Tablo, nokta, sayiMi, useIslem } from "@/components/iso/Islem";
+ import { Button } from "@/components/ui/button";
+@@ -324,7 +325,10 @@ function Kalibrasyon({ liste, yukleniyor }: { liste?: Alet[]; yukleniyor: boolea
+   });
+   return (
+     <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
+-      <Bolum baslik="Ölçüm aletleri">
++      <Bolum
++        baslik="Ölçüm aletleri"
++        sag={!!liste?.length && <EtiketDugmesi satir kodlar={liste.map((a) => a.kod)} yazi="Etiketleri bas" baslik={`Ölçüm aletleri: ${liste.length} etiket`} />}
++      >
+         <Tablo
+           yukleniyor={yukleniyor}
+           satirlar={liste}
+@@ -338,6 +342,7 @@ function Kalibrasyon({ liste, yukleniyor }: { liste?: Alet[]; yukleniyor: boolea
+             { baslik: "Sonraki", hucre: (r) => <>{r.sonrakiKalibrasyon || "—"}{r.kalanGun !== null && <div className="text-[11px] text-tas-400">{r.kalanGun >= 0 ? `${r.kalanGun} gün kaldı` : `${-r.kalanGun} gün geçti`}</div>}</> },
+             { baslik: "Durum", hucre: (r) => <DurumRozeti renk={renkOf(r.kalibrasyonDurumu)}>{{ GECERLI: "Geçerli", YAKLASIYOR: "Yaklaşıyor", GECMIS: "Geçmiş", KULLANIM_DISI: "Kullanım dışı" }[r.kalibrasyonDurumu]}</DurumRozeti> },
+             { baslik: "Ölçüm", sag: true, hucre: (r) => r.olcumSayisi },
++            { baslik: "", hucre: (r) => <EtiketDugmesi satir kodlar={[r.kod]} baslik={`${r.kod} kalibrasyon etiketi`} /> },
+           ]}
+         />
+       </Bolum>
+diff --git a/frontend/src/routes/_panel.makineler.tsx b/frontend/src/routes/_panel.makineler.tsx
+index e3b79057..335b046c 100644
+--- a/frontend/src/routes/_panel.makineler.tsx
++++ b/frontend/src/routes/_panel.makineler.tsx
+@@ -3,11 +3,12 @@
+ // Makinenin plandaki yeri kodundan bulunur (ORnn -> Orgu nn, MSnn -> İSn, MT01 -> MT): fabrika3d/yerlesim.ts.
+ // Makine karti: cinsi ve olcum kurali, su an uretilen urun (calisan isin urunu; urun makineye bagli degil,
+ // is emrinde secilir), bakim / ariza kayitlari (elle girilen), son is emirleri, son 7 gun kullanilabilirlik.
+-import { createFileRoute, Link, redirect } from "@tanstack/react-router";
++import { createFileRoute, Link, redirect, useSearch } from "@tanstack/react-router";
+ import { eskiAdres } from "@/lib/menu";
+-import { lazy, Suspense, useMemo, useState } from "react";
++import { lazy, Suspense, useMemo, useState, useEffect } from "react";
+ import { useQuery } from "@tanstack/react-query";
+ import { PageHeader } from "@/components/iso/PageHeader";
++import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
+ import { BilgiKutulari, Bolum, Yukleniyor } from "@/components/iso/FormParcalari";
+ import { Tablo } from "@/components/iso/Islem";
+ import { api } from "@/lib/api";
+@@ -36,7 +37,12 @@ const DURUMLAR: MakineOzet["durum"][] = ["CALISIYOR", "ILK_PARCA", "OLCUM", "DUR
+ 
+ export function Makineler() {
+   const liste = useQuery({ queryKey: ["panel", "makineler"], queryFn: () => api<MakineOzet[]>("/panel/makineler"), refetchInterval: 20_000 });
+-  const [secili, setSecili] = useState<string | null>(null);
++  // ac: makine etiketindeki QR okutulunca (ya da baglantiyla) o makinenin karti acik gelir
++  const arama = useSearch({ strict: false }) as { ac?: string };
++  const [secili, setSecili] = useState<string | null>(arama.ac || null);
++  useEffect(() => {
++    if (arama.ac) setSecili(arama.ac);
++  }, [arama.ac]);
+   const yersiz = (liste.data || []).filter((m) => !yerBul(m.kod));
+   // 3D sahneye giden veri (react-query ayni veriyi ayni nesneyle dondurdugu icin sahne bosuna yenilenmez)
+   const sahneVerisi = useMemo(
+@@ -106,7 +112,15 @@ function MakineKarti({ kod }: { kod: string }) {
+   return (
+     <div className="grid gap-6 lg:grid-cols-[1.3fr_1fr]">
+       <div className="space-y-5">
+-        <Bolum baslik={<><span className="font-mono">{m.kod}</span> · {tr(m.ad)}</>} sag={<span className="text-xs text-tas-500">{tr(m.cinsAd)}</span>}>
++        <Bolum
++          baslik={<><span className="font-mono">{m.kod}</span> · {tr(m.ad)}</>}
++          sag={
++            <span className="flex items-center gap-3 text-xs text-tas-500">
++              {tr(m.cinsAd)}
++              <EtiketDugmesi satir kodlar={[m.kod]} yazi="Makine etiketi" baslik={`${m.kod} makine etiketi`} />
++            </span>
++          }
++        >
+           <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-tas-200 bg-tas-50 px-4 py-3 text-sm">
+             <div>
+               <div className="text-[11px] uppercase tracking-wider text-tas-400">Şu an üretilen</div>
+diff --git a/frontend/src/routes/_panel.sevkiyat.tsx b/frontend/src/routes/_panel.sevkiyat.tsx
+index 7bf1672d..ffb1b5d7 100644
+--- a/frontend/src/routes/_panel.sevkiyat.tsx
++++ b/frontend/src/routes/_panel.sevkiyat.tsx
+@@ -4,7 +4,9 @@
+ import { createFileRoute } from "@tanstack/react-router";
+ import { useEffect, useMemo, useRef, useState } from "react";
+ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+-import { Ban, Loader2, Plus, ScanBarcode, Truck, X } from "lucide-react";
++import { Ban, FileText, Loader2, Plus, ScanBarcode, Truck, X } from "lucide-react";
++import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
++import { cekiListesiniYazdir } from "@/components/barkod/etiketBaski";
+ import { toast } from "sonner";
+ import { PageHeader } from "@/components/iso/PageHeader";
+ import { KayitTablosu, type KayitSatiri } from "@/components/iso/KayitTablosu";
+@@ -177,7 +179,7 @@ function YeniSevkiyat({ kapat, acildi }: { kapat: () => void; acildi: (no: strin
+ }
+ 
+ type Ayrinti = {
+-  sevkiyat: { no: string; durum: string; musteri: string; siparisNo: string | null; irsaliyeNo: string | null };
++  sevkiyat: { no: string; durum: string; musteri: string; siparisNo: string | null; irsaliyeNo: string | null; olusturmaZamani: string; onayZamani: string | null };
+   satirlar: { id: number; miktar: number; zaman: string; barkod: string; olcuBirimi: string; durum: string; lotNo: string; urunKod: string }[];
+ };
+ 
+@@ -231,6 +233,27 @@ function SevkAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: SevkSa
+ 
+   const toplam = d?.satirlar.reduce((x, s) => x + s.miktar, 0) || 0;
+ 
++  // Irsaliyeye eklenecek A4 ceki listesi (istenirse basilir)
++  const cekiListesi = () => {
++    if (!d) return;
++    const birim = d.satirlar[0]?.olcuBirimi || "";
++    try {
++      cekiListesiniYazdir({
++        firma: tr(oturum?.kullanici.firma.unvan || ""),
++        no,
++        musteri: tr(d.sevkiyat.musteri),
++        irsaliyeNo: d.sevkiyat.irsaliyeNo || null,
++        siparisNo: d.sevkiyat.siparisNo || null,
++        tarih: tarihSaat(d.sevkiyat.durum === "SEVK_EDILDI" ? d.sevkiyat.onayZamani || d.sevkiyat.olusturmaZamani : d.sevkiyat.olusturmaZamani),
++        durum: durumAdi(d.sevkiyat.durum),
++        satirlar: d.satirlar.map((x) => ({ barkod: x.barkod, urun: x.urunKod, lot: x.lotNo, miktar: `${sayi(x.miktar)} ${x.olcuBirimi}` })),
++        toplam: `${sayi(toplam)} ${birim}`,
++      });
++    } catch (e) {
++      toast.error(e instanceof Error ? e.message : "Yazdırma başlatılamadı.");
++    }
++  };
++
+   return (
+     <Dialog open onOpenChange={(o) => !o && kapat()}>
+       <DialogContent className="max-h-[94vh] max-w-6xl overflow-y-auto p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
+@@ -243,6 +266,12 @@ function SevkAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: SevkSa
+         >
+           {d && <DurumRozeti renk={DURUM_RENK[d.sevkiyat.durum] || "gri"}>{durumAdi(d.sevkiyat.durum)}</DurumRozeti>}
+           {!!d?.satirlar.length && <AkisDugmesi barkod={no} />}
++          {d && d.sevkiyat.durum !== "IPTAL" && <EtiketDugmesi kodlar={[no]} yazi="Sevkiyat etiketi" baslik={`${no} sevkiyat etiketi`} />}
++          {d && d.sevkiyat.durum !== "IPTAL" && d.satirlar.length > 0 && (
++            <Button variant="outline" className="gap-1.5" onClick={() => cekiListesi()} title="İrsaliyeye eklenecek A4 liste: her parçanın barkodu, ürünü, lotu ve boyu">
++              <FileText className="h-4 w-4" /> Çeki listesi (A4)
++            </Button>
++          )}
+           {hazir && iptalEt && (
+             <Button variant="outline" onClick={() => iptalEt(no)} className="gap-1.5 text-unity">
+               <Ban className="h-4 w-4" /> İptal et
+diff --git a/frontend/src/routes/_panel.tanimlar.tsx b/frontend/src/routes/_panel.tanimlar.tsx
+index 394d180b..72e4e849 100644
+--- a/frontend/src/routes/_panel.tanimlar.tsx
++++ b/frontend/src/routes/_panel.tanimlar.tsx
+@@ -23,6 +23,7 @@ import { AciklamaliYazi, SoruIsareti } from "@/components/iso/Ipucu";
+ import { Terminaller } from "@/components/tanimlar/Terminaller";
+ import { Receteler } from "@/components/tanimlar/Receteler";
+ import { personelKartlariniYazdir, type PersonelKarti } from "@/components/barkod/etiketBaski";
++import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
+ 
+ // Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
+ export const Route = createFileRoute("/_panel/tanimlar")({
+@@ -45,6 +46,7 @@ type AlanTanimi = {
+ };
+ type Tur = { id: string; ad: string; tekil: string; alanlar: AlanTanimi[]; aktifYok?: boolean; aciklama?: string };
+ 
++const ETIKETLI_TANIM = ["depo-yerleri", "makineler"];
+ const ASAMA: [string, string][] = [["ILK_PARCA", "İlk parça"], ["PROSES", "Proses"], ["METRAJ", "Metraj"], ["SON_KONTROL", "Son kontrol"]];
+ const KOD_KURALI = "Büyük harf, rakam ve tire; Türkçe karakter ve boşluk yok. Kaydedildikten sonra değiştirilemez.";
+ 
+@@ -249,6 +251,8 @@ function TanimTablosu({ tur, yonetici }: { tur: Tur; yonetici: boolean }) {
+   const cinsler = useListe("makine-cinsleri");
+   const listeler: Record<string, Satir[] | undefined> = { urunler: urunler.data, malzemeler: malzemeler.data, "makine-cinsleri": cinsler.data };
+   const [q, setQ] = useState("");
++  // Etiketi olan tanimlar: raf / depo yeri ve makine (el terminali bu etiketleri okutur)
++  const etiketli = ETIKETLI_TANIM.includes(tur.id);
+   const [duzenle, setDuzenle] = useState<Satir | "yeni" | null>(null);
+   const [pasif, setPasif] = useState<Satir | null>(null);
+ 
+@@ -292,6 +296,13 @@ function TanimTablosu({ tur, yonetici }: { tur: Tur; yonetici: boolean }) {
+             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-tas-400" />
+             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ara…" className={cn(girdi, "w-56 pl-9")} />
+           </div>
++          {etiketli && satirlar.some((r) => r.aktif !== false) && (
++            <EtiketDugmesi
++              kodlar={satirlar.filter((r) => r.aktif !== false).map((r) => r.kod)}
++              yazi="Etiketleri bas"
++              baslik={`${tur.ad}: ${satirlar.filter((r) => r.aktif !== false).length} etiket`}
++            />
++          )}
+           {yonetici && (
+             <Button onClick={() => setDuzenle("yeni")} className="h-10 gap-2 bg-unity font-semibold hover:bg-unity-koyu">
+               <Plus className="h-4 w-4" /> Yeni {tur.tekil}
+@@ -315,7 +326,7 @@ function TanimTablosu({ tur, yonetici }: { tur: Tur; yonetici: boolean }) {
+                   <SoruIsareti metin={DURUM_ACIKLAMA} />
+                 </th>
+               )}
+-              {yonetici && <th className="px-4 py-3 text-right">İşlem</th>}
++              {(yonetici || etiketli) && <th className="px-4 py-3 text-right">İşlem</th>}
+             </tr>
+           </thead>
+           <tbody className="divide-y divide-tas-100">
+@@ -352,15 +363,16 @@ function TanimTablosu({ tur, yonetici }: { tur: Tur; yonetici: boolean }) {
+                       )}
+                     </td>
+                   )}
+-                  {yonetici && (
++                  {(yonetici || etiketli) && (
+                     <td className="px-4 py-2">
+                       <div className="flex justify-end gap-1.5">
+-                        {!p && (
++                        {etiketli && !p && <EtiketDugmesi satir kodlar={[r.kod]} baslik={`${r.kod} etiketi`} />}
++                        {yonetici && !p && (
+                           <button onClick={() => setDuzenle(r)} className="flex h-8 items-center gap-1 whitespace-nowrap rounded-md border border-tas-200 px-2.5 text-xs font-semibold text-tas-600 hover:border-unity hover:text-unity">
+                             <Pencil className="h-3.5 w-3.5" /> Düzenle
+                           </button>
+                         )}
+-                        {!tur.aktifYok && (
++                        {yonetici && !tur.aktifYok && (
+                           <button
+                             onClick={() => setPasif(r)}
+                             className={cn(
+diff --git a/frontend/src/routes/_panel.uretim-emri.tsx b/frontend/src/routes/_panel.uretim-emri.tsx
+index dc6fcc32..66e7a741 100644
+--- a/frontend/src/routes/_panel.uretim-emri.tsx
++++ b/frontend/src/routes/_panel.uretim-emri.tsx
+@@ -13,6 +13,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+ import { Activity, AlertTriangle, Ban, CheckCircle2, ChevronDown, CornerDownRight, Flag, Pause, Play, Plus, Loader2, ScanBarcode, ShieldAlert, Ruler, XCircle } from "lucide-react";
+ import { toast } from "sonner";
+ import { PageHeader } from "@/components/iso/PageHeader";
++import { EtiketDugmesi } from "@/components/barkod/EtiketBasici";
+ import { KayitTablosu, type KayitSatiri } from "@/components/iso/KayitTablosu";
+ import { OnayIslemleri } from "@/components/iso/OnayIslemleri";
+ import { OnayRozeti } from "@/components/iso/StatusBadge";
+@@ -729,6 +730,7 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
+         >
+           {durum && <IsEmriDurumu durum={durum} />}
+           {(d?.sayaclar.topSayisi ?? 0) > 0 && <AkisDugmesi barkod={no} />}
++          {durum && durum !== "IPTAL" && <EtiketDugmesi kodlar={[no]} yazi="İş emri etiketi" baslik={`${no} iş emri etiketi`} />}
+           {durum === "PLANLANDI" && uretici && (
+             <Button onClick={() => basla.mutate()} disabled={basla.isPending || onayBekliyor} className="gap-1.5 bg-uygun hover:bg-uygun/90" title={onayBekliyor ? "Önce iş emri onaylanmalı" : undefined}>
+               {basla.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />} Üretime başla
+diff --git a/sunucu/ETIKETLER_KURULUM.md b/sunucu/ETIKETLER_KURULUM.md
+new file mode 100644
+index 00000000..c64378bf
+--- /dev/null
++++ b/sunucu/ETIKETLER_KURULUM.md
+@@ -0,0 +1,162 @@
++# Etiketler (18 Aralık 2026)
++
++Patch: `iso-kys-etiketler.patch`. Sunucudaki bugünkü kodun üzerine hazırlandı: `79de7eb3` + Tanımlar A/B + Depo Görünümü + Depo Paket 1 + Paket 2 (hepsi commitlenmemiş). **Paket 2 kurulu olmalı.**
++**Veritabanı yapısı DEĞİŞMEZ** (yeni tablo / kolon / migrasyon yok). Kurallar değişmez.
++
++## Ne değişiyor?
++
++Sistemde kullanılan her etiket artık basılabilir. Her etiket, ait olduğu şeyin sayfasında basılır. Bütün etiketler 100 × 50 mm'dir (aynı rulo); basmadan önce basılacağı haliyle görünür.
++
++| Etiket | Nerede basılır | Üstünde |
++|---|---|---|
++| Raf / depo yeri (raf, karantina alanı, numune dolabı, sevk alanı) | Ayarlar → Tanımlar → Depo yerleri (satırda "Etiket", üstte "Etiketleri bas"); Depo → Görünüm'de rafa / alana tıklayınca | Kocaman raf kodu, adı, türü, barkod |
++| Makine | Ayarlar → Tanımlar → Makineler (satırda + hepsi); Üretim → Makineler → makine kartı | Kocaman makine kodu, adı, cinsi, barkod |
++| İş emri | İş emri penceresinin üstü; Depo → Hareketler → İş emri hazırlığı (işin kartında) | Makine, ürün, hedef, plan tarihi, müşteri / sipariş, açan |
++| Sevkiyat | Sevkiyat penceresinin üstü | Müşteri, irsaliye, parça sayısı, toplam metre, ürün, lot, tarih |
++| Çeki listesi (A4, istenirse) | Sevkiyat penceresinin üstü | Her parçanın barkodu, ürünü, lotu, boyu; toplam; teslim eden / alan imza yeri |
++| Ölçüm aleti (kalibrasyon) | Kalite → KYS → Kalibrasyon (satırda + hepsi) | Kocaman alet kodu, adı, son ve sonraki kalibrasyon. Kalibrasyonu geçmiş / uygun değil / hiç yapılmamışsa siyah bantta **KULLANIM DIŞI** |
++| Palet | Mal kabul lotu → "Teslimat ve belgeler" bölümünde her paletin yanında | Hammadde, lot, teslimat, tedarikçi, içindeki paket ve miktar |
++| Hammadde ambalajları (toplu) | Depo → Mal kabul listesinde her satırda "Etiketler"; lot penceresinde "Bütün etiketleri bas" (paletler + ambalajlar) | Bugünkü ambalaj etiketi |
++| **Durum etiketleri** | Lot reddedildiyse / karantinadaysa lot penceresinde "Ret etiketleri" / "Karantina etiketleri"; Kalite → Geri çağırma → Açık blokeler'de "Bloke etiketleri"; Kalite → Karantina → mamul parçalar listesinde "Etiket"; Ürün Hikâyesi → Etiket sekmesi | Siyah bantta **RET – İADE EDİLECEK**, **KARANTİNA – KULLANMAYIN**, **BLOKE – KULLANMAYIN** ya da **HURDA**; ürün, lot, miktar, neden, tarih, karar veren. Barkod parçanın kendi barkodu. |
++| Hepsi tek yerden | Depo → Hareketler → **Etiket bas** (eski "Etiket yeniden bas") | Ne okutulursa (ambalaj, palet, top, parça, raf, makine, iş emri, sevkiyat, alet) onun etiketi; kullanılamaz parçada "Durum etiketine geç" |
++
++Bugün zaten basılanlar aynen kalır: makara / top, karantina parçası, kesilen parça, numune, bölünen bobin, personel kartı.
++
++**Kurallar:**
++- Ambalaj / parça etiketi basılınca bugünkü gibi kaydedilir. Daha önce basıldıysa **yeniden baskı nedeni** sorulur (Kopya 2, 3…). Raf, makine, iş emri, sevkiyat, alet, palet ve durum etiketleri kaydedilmez (sabit etiketler).
++- Raf ve makine etiketindeki barkod, sistemdeki kodun kendisidir: el terminali okuyunca raf / makine olarak tanır.
++- Etiketteki QR telefonla okutulunca sistemde ilgili sayfa açılır (makine → makine kartı, raf → depo görünümü, palet → mal kabul lotu, alet → kalibrasyon).
++
++**Arka taraf:**
++- Yeni uç `GET /api/etiketler?kodlar=…`: yalnızca okur.
++- `GET /api/etiketler/lot/:no` ve `GET /api/etiketler/bloke/:id` de yalnızca okur.
++- `POST /api/etiketler/baski`: parça etiketinin basıldığını kaydeder (eski yeniden baskı ile aynı kural). Denetçi yazamaz.
++- Dosyalar: yeni `backend/src/routes/etiket.routes.js`; `backend/src/app.js` dosyasına +1 satır.
++
++**Test:** yeni `backend/scripts/etiket-testi.js` (62 kontrol). Eski testler aynen geçer: depo 124, akış 449, karantina 142, terminal işlem 118, reçete 88, demo 15/15.
++
++---
++
++## Kurulum, test, canlıya alma, geri alma
++
++Adımları sırayla çalıştırın. Her adımın beklenen çıktısı yazılı; beklenmeyen bir şey çıkarsa durun ve çıktıyı gönderin.
++Komutlar yalnızca `/opt/iso-kys` ve `/opt/iso-kys/sunucu` içinde çalışır. Başka projelere dokunmaz.
++
++### 1. Patch'i gönder (MAC'TE, yeni bir Terminal penceresinde)
++```
++scp ~/Downloads/iso-kys-etiketler.patch root@178.105.208.113:/opt/iso-kys/
++```
++Beklenen: `100%` ile biten satır.
++
++### 2. Yedekler (SUNUCUDA)
++```
++cd /opt/iso-kys/sunucu
++ZAMAN=$(date +%Y%m%d_%H%M); echo $ZAMAN
++docker compose exec -T yedek sh -c "pg_dump -Fc -f /yedekler/etiket_oncesi_$ZAMAN.dump && pg_restore --list /yedekler/etiket_oncesi_$ZAMAN.dump >/dev/null" && echo "VERITABANI YEDEGI TAMAM"
++cd /opt/iso-kys && git status --short > sunucu/yedekler/kod_durumu_etiket_$ZAMAN.txt && git diff > sunucu/yedekler/kod_farki_etiket_$ZAMAN.patch && git log -1 --format=%h && echo "KOD DURUMU KAYDEDILDI"
++docker tag iso-kys-api:latest iso-kys-api:etiket-oncesi && docker tag iso-kys-web:latest iso-kys-web:etiket-oncesi && echo "IMAJ YEDEGI TAMAM"
++```
++Beklenen: tarih, `VERITABANI YEDEGI TAMAM`, `79de7eb3`, `KOD DURUMU KAYDEDILDI`, `IMAJ YEDEGI TAMAM`.
++
++### 3. Patch'i uygula (SUNUCUDA)
++```
++cd /opt/iso-kys
++git apply --check iso-kys-etiketler.patch && echo "PATCH UYGULANABILIR"
++```
++Beklenen: `PATCH UYGULANABILIR`. Hata çıkarsa durun ve çıktıyı gönderin. Çıktıysa:
++```
++git apply iso-kys-etiketler.patch && echo "PATCH UYGULANDI"
++```
++
++### 4. Derle (SUNUCUDA, birkaç dakika). Canlı sistem bu adımda DEĞİŞMEZ.
++```
++cd /opt/iso-kys/sunucu
++docker compose build api web
++```
++Beklenen: sonda `iso-kys-api Built` ve `iso-kys-web Built`; kırmızı `ERROR` olmamalı.
++
++### 5. Test: canlıdan ayrı, geçici veritabanında (SUNUCUDA)
++Geçici iki konteyner açılır (`iso-kys-test-db`, `iso-kys-test-api`). Kendi ağlarında çalışırlar, dışarıya port açılmaz, canlı veritabanına dokunmazlar.
++```
++cd /opt/iso-kys/sunucu
++docker network create iso-kys-test-ag
++docker run -d --name iso-kys-test-db --network iso-kys-test-ag -e POSTGRES_USER=iso -e POSTGRES_PASSWORD=test1234 -e POSTGRES_DB=iso_db -e TZ=Europe/Istanbul postgres:16-alpine -c timezone=Europe/Istanbul
++docker run -d --name iso-kys-test-api --network iso-kys-test-ag -e NODE_ENV=test -e TZ=Europe/Istanbul -e DATABASE_URL=postgres://iso:test1234@iso-kys-test-db:5432/iso_db -e JWT_SECRET=gecici-test-anahtari-yalnizca-deneme-0123456789 iso-kys-api:latest sh -c "until node src/db/migrate.js --sifirla; do sleep 3; done && node src/db/seed.js && exec node src/server.js"
++sleep 30; docker logs --tail 3 iso-kys-test-api
++```
++Beklenen: son satırda `API calisiyor: ...`. Görmezseniz 20 saniye bekleyip son komutu tekrar çalıştırın.
++
++Testler (her satır veritabanını sıfırlayıp boş haliyle başlar):
++```
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/etiket-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/depo-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/akis-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/karantina-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/terminal-islem-testi.js" | grep SONUC
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/recete-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null && node scripts/demo-sifirla.js --evet" | grep Matematik
++```
++Beklenen, sırayla:
++- `Sonuc: 62 basarili, 0 basarisiz`
++- `Sonuc: 124 basarili, 0 basarisiz`
++- `Sonuc: 449 basarili, 0 basarisiz`
++- `Sonuc: 142 basarili, 0 basarisiz`
++- `SONUC: 118 gecti, 0 kaldi`
++- `Sonuc: 88 basarili, 0 basarisiz`
++- `Matematik kontrolleri: 15 / 15 dogru`
++
++Geçici konteynerleri silin (yalnızca bu üç isim silinir):
++```
++docker rm -f -v iso-kys-test-api iso-kys-test-db && docker network rm iso-kys-test-ag && echo "TEST ORTAMI SILINDI"
++```
++Test geçmediyse canlıya almayın. Aşağıdaki "b) Kodu geri al" adımını çalıştırıp çıktıyı gönderin.
++
++### 6. Canlıya al (SUNUCUDA)
++```
++cd /opt/iso-kys/sunucu
++docker compose up -d --no-deps api web
++sleep 25; docker compose ps --format 'table {{.Service}}\t{{.Status}}'
++docker compose logs --tail 20 api | grep -E "API calisiyor|HATA"
++```
++Beklenen: `api` ve `web` `Up ...` (api birazdan `healthy`); `db` ve `yedek` eski süreleriyle çalışmaya devam eder; logda `API calisiyor` var, `HATA` yok.
++
++### 7. Ekranda kontrol (TARAYICIDA, Cmd + Shift + R ile yenileyin)
++Hiçbirinde gerçekten yazdırmanız gerekmez: pencerede etiket görünür, **×** ile kapatabilirsiniz. Denemek isterseniz "Yazdır" yazdırma penceresini açar; orada da vazgeçebilirsiniz.
++- **Ayarlar → Tanımlar → Depo yerleri:** sağ üstte "Etiketleri bas", her satırda "Etiket". Pencerede raf kodu kocaman yazılı etiket ve üstte RAF / KARANTİNA ALANI gibi türü görünür.
++- **Ayarlar → Tanımlar → Makineler:** aynı şekilde; etiket üstünde MAKİNE ve kocaman makine kodu.
++- **Üretim → Makineler:** 3D'de bir makineye tıklayın, kartın sağ üstünde "Makine etiketi".
++- **Üretim → İş emirleri:** bir iş emrini açın, üstte "İş emri etiketi".
++- **Depo → Hareketler → İş emri hazırlığı:** açık iş kartında sağda "İş emri etiketi".
++- **Depo → Mal kabul:** her satırda "Etiketler" (o lotun paletleri ve ambalajları). Lotu açınca "Bütün etiketleri bas"; "Teslimat ve belgeler" bölümünde paletlerin yanında "Etiket". Reddedilmiş lotta (demoda `RM-26xx-0004`) ayrıca "Ret etiketleri": siyah bantta RET – İADE EDİLECEK.
++- **Sevkiyat:** bir sevkiyatı açın, üstte "Sevkiyat etiketi" ve "Çeki listesi (A4)". Çeki listesi A4 yazdırma penceresini açar.
++- **Kalite → KYS → Kalibrasyon:** "Etiketleri bas" ve her alette "Etiket". Demoda SM-01'in etiketinde siyah bantta KULLANIM DIŞI yazar.
++- **Kalite → Geri çağırma → Açık blokeler:** "Bloke etiketleri": siyah bantta BLOKE – KULLANMAYIN.
++- **Depo → Hareketler → Etiket bas:** `OR05` yazıp Enter: makine etiketi. `YR-D1-R01`: raf etiketi. Bir ambalaj barkodu: ambalaj etiketi ve "… kez basıldı"; yazdırmak için yeniden baskı nedeni sorulur.
++- Daha önce basılan etiketler (makara, karantina, kesim, numune, personel kartı) eskisi gibi çalışır.
++
++### 8. GitHub
++Şimdilik yapılmaz; bütün işler bitince birlikte gönderilecek. `kur.sh` çalıştırılmaz.
++
++---
++
++## Geri alma (beğenmezseniz)
++
++Veritabanı değişmediği için veri geri yüklemek **gerekmez**. Bu sürümde kaydedilen etiket basımları (kopya sayıları) eski sürümde de aynen görünür.
++
++**a) Eski ekranlara dön** (hızlı, 1 dakika):
++```
++cd /opt/iso-kys/sunucu
++docker tag iso-kys-api:etiket-oncesi iso-kys-api:latest
++docker tag iso-kys-web:etiket-oncesi iso-kys-web:latest
++docker compose up -d --no-deps --force-recreate api web
++```
++Beklenen: `api` ve `web` yeniden başlar; Cmd + Shift + R sonrası yeni etiket düğmeleri kalkar.
++
++**b) Kodu geri al** (dosyalar da eski haline döner):
++```
++cd /opt/iso-kys && git apply -R iso-kys-etiketler.patch && echo "KOD GERI ALINDI"
++```
++Beklenen: `KOD GERI ALINDI`. Yalnızca bu patch'in değişikliklerini geri çeker; Paket 2 ve öncekiler kalır.
++Kontrol: `git status --short | wc -l` sayısı, 2. adımda kaydedilen `sunucu/yedekler/kod_durumu_etiket_*.txt` dosyasının satır sayısına (`wc -l < dosya`) eşit olmalı.
++
++a) ve b) birlikte yapılırsa sistem kurulumdan önceki haline döner.

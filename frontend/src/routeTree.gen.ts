@@ -16,9 +16,14 @@ import { Route as qrRoute } from "./routes/b.$barkod";
 import { Route as pMakineler } from "./routes/_panel.makineler";
 import { Route as pKpi } from "./routes/_panel.kpi";
 import { Route as pDepo } from "./routes/_panel.depo";
+import { Route as pDepoGorunumu } from "./routes/_panel.depo-gorunumu";
 import { Route as pGeriCagirma } from "./routes/_panel.geri-cagirma";
 import { Route as pKys } from "./routes/_panel.kys";
 import { Route as pSurec } from "./routes/_panel.surec";
+import { Route as pUretim } from "./routes/_panel.uretim";
+import { Route as pKalitealan } from "./routes/_panel.kalite";
+import { Route as pRaporlar } from "./routes/_panel.raporlar";
+import { Route as pAyarlar } from "./routes/_panel.ayarlar";
 
 const IndexRoute = indexRoute.update({
   id: "/",
@@ -79,9 +84,15 @@ const children = [
   pMakineler.update({ path: "/makineler", getParentRoute: () => PanelRoute } as any),
   pKpi.update({ path: "/kpi", getParentRoute: () => PanelRoute } as any),
   pDepo.update({ path: "/depo", getParentRoute: () => PanelRoute } as any),
+  pDepoGorunumu.update({ path: "/depo-gorunumu", getParentRoute: () => PanelRoute } as any),
   pGeriCagirma.update({ path: "/geri-cagirma", getParentRoute: () => PanelRoute } as any),
   pKys.update({ path: "/kys", getParentRoute: () => PanelRoute } as any),
   pSurec.update({ path: "/surec", getParentRoute: () => PanelRoute } as any),
+  // Paket 2: is alanina gore tek sayfa + sekmeler
+  pUretim.update({ path: "/uretim", getParentRoute: () => PanelRoute } as any),
+  pKalitealan.update({ path: "/kalite", getParentRoute: () => PanelRoute } as any),
+  pRaporlar.update({ path: "/raporlar", getParentRoute: () => PanelRoute } as any),
+  pAyarlar.update({ path: "/ayarlar", getParentRoute: () => PanelRoute } as any),
 ];
 
 const PanelRouteWithChildren = PanelRoute._addFileChildren(children);

@@ -65,6 +65,9 @@ async function main() {
             sevkiyatOnayZorunlu: true, // onaylanmamis sevkiyat sevk edilemez
             numuneZorunlu: true, // sahit numune alinmadan top kesilemez
             olcumAletiZorunlu: false, // true: her olcumde kalibrasyonu gecerli alet secilmeli
+            // Depo Paket 1 (18 Aralik 2026): sunucuda acik gelir. Yerel ve test kurulumunda kapali (eski testler
+            // eski akisla calisir; yeni akis scripts/depo-testi.js'te aciklanarak denenir).
+            ...(URETIM ? { isEmriStokKontrolu: true, depoHazirlikZorunlu: true } : {}),
             vardiyalar: [
               { ad: "1. vardiya", bas: "08:00", bit: "16:00" },
               { ad: "2. vardiya", bas: "16:00", bit: "24:00" },
@@ -141,13 +144,20 @@ async function main() {
       [F],
     );
 
-    // Makinelerin urettigi urun: is emrinde urun secilmez, makineden gelir
-    await c.query("UPDATE makine SET urun_id = $2 WHERE firma_id = $1 AND kod LIKE 'OR%'", [F, kts.id]);
-    await c.query("UPDATE makine SET urun_id = $2 WHERE firma_id = $1 AND kod = 'EX01'", [F, ps.id]);
+    // Urun makineye baglanmaz: is emrinde secilir (her urun her makinede uretilebilir)
 
-    await c.query("INSERT INTO recete (firma_id, urun_id, malzeme_id, gram_metre) VALUES ($1,$2,$3,80)", [F, kts.id, pet.id]);
-    await c.query("INSERT INTO recete (firma_id, urun_id, malzeme_id, gram_metre) VALUES ($1,$2,$3,45)", [F, ps.id, pa6.id]);
-    await c.query("INSERT INTO recete (firma_id, urun_id, malzeme_id, gram_metre) VALUES ($1,$2,$3,1)", [F, ps.id, mb.id]);
+    // Receteler (Rev 1). Bir urun birden fazla hammaddeyle uretilebilir: spiral = PA6 45 + siyah masterbatch 1 g/m
+    const receteEkle = async (urunId, kalemler) => {
+      const s = await ekle(
+        "INSERT INTO recete_surum (firma_id, urun_id, surum_no, gerekce) VALUES ($1,$2,1,'Ilk recete') RETURNING id",
+        [F, urunId],
+      );
+      for (const [i, [malzemeId, gram]] of kalemler.entries()) {
+        await c.query("INSERT INTO recete_kalem (firma_id, surum_id, malzeme_id, gram_metre, sira) VALUES ($1,$2,$3,$4,$5)", [F, s.id, malzemeId, gram, i + 1]);
+      }
+    };
+    await receteEkle(kts.id, [[pet.id, 80]]);
+    await receteEkle(ps.id, [[pa6.id, 45], [mb.id, 1]]);
 
     const kar = (urun, asama, ad, nominal, alt, ust, birim, sira) =>
       c.query(

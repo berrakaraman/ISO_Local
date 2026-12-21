@@ -14,6 +14,8 @@ const { onayOlustur, onayKontrol, onaySifirla, onayEsitle } = require("../servic
 const { yuvarla, sifirMi } = require("../lib/miktar");
 const { aletKontrol } = require("../services/alet");
 const { makineKurali, makaraKurali, sureKurali, olcumYetkili, urunHazirMi } = require("../services/makine");
+const { isEmriReceteYaz, isEmriRecetesi, ihtiyac } = require("../services/recete");
+const { isEmriStokKontrolEt, ACIK_IS: STOK_ACIK_IS } = require("../services/stok");
 // Baslat / duraklat / bagla / makara / karantina / bitir: web ve el terminali ayni kodu kullanir
 const {
   isEmriBul, durumBekle, durumDegistir, prosesDurumu, sayaclar, baglamaKapat, dengeHesapla,
@@ -24,15 +26,28 @@ const router = express.Router();
 
 // Urun karti uretime hazir mi? (services/makine.js -> urunHazirMi). Hazir degilse is emri acilmaz (bolum 6.3, 11).
 
-// POST /api/is-emirleri  { makineId, hedefMiktar, planlananTarih?, oncelik?, musteriId?, siparisNo?, aciklama?, atananId }
-// Urun SECILMEZ: makinenin kartindaki urun kullanilir (Tanimlar -> Makineler / Makineler ekrani).
-// urunId gonderilirse makinenin urunuyle ayni olmalidir (eski istemciler icin).
+// Is emrinin urunu: bu firmanin, aktif ve bu makinede uretime hazir (makine cinsinin olcum kuralina gore) olmali
+async function urunHazirla(c, F, urunId, kural) {
+  const urun = await bir(c, "SELECT * FROM urun WHERE id = $1 AND firma_id = $2", [urunId, F]);
+  if (!urun) throw hatalar.gecersiz("Urun bulunamadi");
+  if (!urun.aktif) throw hatalar.engel(`${urun.kod} pasif; is emrinde secilemez`, "URUN_PASIF");
+  const eksik = await urunHazirMi(c, urun.id, kural.olcum_kurali);
+  if (eksik.length) throw hatalar.engel(`${urun.kod} urun kartinda eksik var: ${eksik.join(", ")}. Tanimlar'dan tamamlayin.`, "URUN_KARTI_EKSIK");
+  return urun;
+}
+
+// POST /api/is-emirleri  { makineId, urunId, hedefMiktar, planlananTarih?, oncelik?, musteriId?, siparisNo?, aciklama?, atananId,
+//                         recete?: { kalemler: [{ malzemeId, gramMetre }], fireYuzde?, gerekce? } }
+// Recete verilmezse urunun gecerli recetesi is emrine kopyalanir. Verilir ve standarttan farkliysa "ozel recete" olur
+// (gerekce zorunlu). Hammadde ihtiyaci fire payiyla hesaplanir.
+// Urun is emrinde secilir: her urun her makinede uretilebilir (17 Aralik 2026 karari). Urun karti uretime hazir olmali
+// (recete, kontrol plani; makinenin cinsi proses olcumu istiyorsa proses kontrol plani da).
 router.post(
   "/",
   rol(ROLLER.SEF),
   sar(async (req, res) => {
     const b = req.body;
-    const istenenUrunId = d.metin(b.urunId, "Urun", { zorunlu: false, max: 40 });
+    const urunId = d.metin(b.urunId, "Urun", { max: 40 });
     const makineId = d.metin(b.makineId, "Makine", { max: 40 });
     const hedef = d.sayi(b.hedefMiktar, "Hedef miktar", { pozitif: true });
     const oncelik = d.sayi(b.oncelik, "Oncelik", { zorunlu: false, min: 1, max: 5 }) ?? 3;
@@ -41,16 +56,7 @@ router.post(
       const makine = await bir(c, "SELECT * FROM makine WHERE id = $1 AND firma_id = $2 AND aktif", [makineId, F]);
       if (!makine) throw hatalar.gecersiz("Makine bulunamadi veya pasif");
       const kural = await makineKurali(c, makine.id);
-      if (!makine.urun_id) {
-        throw hatalar.engel(`${makine.kod} makinesine urun atanmamis. Tanimlar -> Makineler ya da Makineler ekranindan urunu secin.`, "MAKINEDE_URUN_YOK");
-      }
-      if (istenenUrunId && istenenUrunId !== makine.urun_id) {
-        throw hatalar.engel(`${makine.kod} baska bir urun uretiyor. Urun is emrinde secilmez, makinenin kartindan gelir.`, "URUN_MAKINEYE_UYMUYOR");
-      }
-      const urun = await bir(c, "SELECT * FROM urun WHERE id = $1 AND firma_id = $2 AND aktif", [makine.urun_id, F]);
-      if (!urun) throw hatalar.engel(`${makine.kod} makinesinin urunu pasif. Makineye aktif bir urun secin.`, "URUN_PASIF");
-      const eksik = await urunHazirMi(c, urun.id, kural.olcum_kurali);
-      if (eksik.length) throw hatalar.engel(`${urun.kod} urun kartinda eksik var: ${eksik.join(", ")}. Tanimlar'dan tamamlayin.`, "URUN_KARTI_EKSIK");
+      const urun = await urunHazirla(c, F, urunId, kural);
       if (b.musteriId) {
         const mu = await bir(c, "SELECT 1 FROM musteri WHERE id = $1 AND firma_id = $2 AND aktif", [b.musteriId, F]);
         if (!mu) throw hatalar.gecersiz("Musteri bulunamadi veya pasif");
@@ -67,18 +73,25 @@ router.post(
           d.metin(b.siparisNo, "Siparis no", { zorunlu: false, max: 60 }), d.metin(b.aciklama, "Aciklama", { zorunlu: false, max: 1000 }),
           req.ctx.kullaniciId],
       );
+      const rc = await isEmriReceteYaz(c, req.ctx, ie, urun.id, b.recete || null);
+      // Depo Paket 1: depoda yeterli onayli hammadde yoksa is emri acilmaz (firma ayari; hata olunca hicbir sey kaydedilmez)
+      const stok = ayar.isEmriStokKontrolu ? await isEmriStokKontrolEt(c, F, ie.id) : null;
       await olayYaz(c, req.ctx, { tip: OLAY.IS_EMRI_ACILDI, isEmriId: ie.id, miktar: hedef, olcuBirimi: urun.olcu_birimi, aciklama: `${urun.kod} - ${makine.kod}` });
       await izYaz(c, req.ctx, {
         tablo: "is_emri", kayitId: ie.id, islem: "EKLEME",
-        degisiklikler: [{ alan: "is_emri", eski: null, yeni: `${no} - ${urun.kod} ${hedef} ${urun.olcu_birimi} - ${makine.kod}` }],
+        degisiklikler: [
+          { alan: "is_emri", eski: null, yeni: `${no} - ${urun.kod} ${hedef} ${urun.olcu_birimi} - ${makine.kod}` },
+          { alan: "recete", eski: null, yeni: `${rc.ozel ? "Ozel" : `Rev ${rc.surumNo}`}: ${rc.ozet}${rc.fireYuzde ? ` (fire %${rc.fireYuzde})` : ""}` },
+        ],
+        gerekce: rc.ozel ? rc.gerekce : undefined,
       });
       const onay = atananId ? await onayOlustur(c, req.ctx, { kayitTuru: "IS_EMRI", kayitNo: no, atananId }) : null;
-      const recete = await c.query(
-        `SELECT m.kod, m.ad, r.gram_metre, round($2 * r.gram_metre / 1000, 2) AS ihtiyac_kg
-           FROM recete r JOIN malzeme m ON m.id = r.malzeme_id WHERE r.urun_id = $1`,
-        [urun.id, hedef],
-      );
-      return { isEmri: ie, hammaddeIhtiyaci: recete.rows, onay };
+      const guncel = await bir(c, "SELECT * FROM is_emri WHERE id = $1", [ie.id]);
+      return {
+        isEmri: guncel, hammaddeIhtiyaci: ihtiyac(rc.kalemler, hedef, rc.fireYuzde),
+        recete: { ozel: rc.ozel, surumNo: rc.surumNo, fireYuzde: rc.fireYuzde, gerekce: rc.gerekce }, onay,
+        stok: stok ? stok.satirlar : null,
+      };
     });
     res.status(201).json(sonuc);
   }),
@@ -92,7 +105,7 @@ router.get(
     const makine = req.query.makine ? String(req.query.makine).toUpperCase() : null;
     const r = await pool.query(
       `SELECT ie.id, ie.no, ie.durum, ie.hedef_miktar, ie.planlanan_tarih, ie.oncelik, ie.siparis_no, ie.aciklama,
-              ie.baslangic, ie.bitis, ie.olusturma_zamani, ie.denge,
+              ie.baslangic, ie.bitis, ie.olusturma_zamani, ie.denge, ie.recete_ozel, ie.fire_yuzde,
               u.kod AS urun_kod, u.ad AS urun_ad, u.olcu_birimi, m.kod AS makine_kod, m.cikti_adi, mu.unvan AS musteri,
               COALESCE(s.uretilen, 0) AS uretilen, COALESCE(s.karantina, 0) AS karantina,
               COALESCE(s.top_sayisi, 0) AS top_sayisi, COALESCE(s.kr_sayisi, 0) AS kr_sayisi, COALESCE(s.bekleyen_etiket, 0) AS bekleyen_etiket,
@@ -183,14 +196,12 @@ router.get(
         [ie.id],
       ),
       pool.query("SELECT * FROM karakteristik WHERE urun_id = $1 AND aktif ORDER BY asama, sira", [ie.urun_id]),
-      pool.query(
-        `SELECT r.*, m.kod AS malzeme_kod, m.ad AS malzeme_ad FROM recete r JOIN malzeme m ON m.id = r.malzeme_id WHERE r.urun_id = $1`,
-        [ie.urun_id],
-      ),
+      isEmriRecetesi(pool, ie.id),
       sayaclar(pool, ie.id),
     ]);
     const proses = await prosesDurumu(pool, ie);
     const k = await makineKurali(pool, ie.makine_id);
+    const rs = ie.recete_surum_id ? await bir(pool, "SELECT surum_no FROM recete_surum WHERE id = $1", [ie.recete_surum_id]) : null;
     res.json({
       isEmri: ie,
       makine: {
@@ -206,7 +217,12 @@ router.get(
       karantinalar: birimler.rows.filter((b) => b.tip === "KR" && !b.kaynak_birim_id),
       olcumler: olcumler.rows,
       karakteristikler: karakteristikler.rows,
-      recete: recete.rows,
+      // Bu isin recetesi (acilista kopyalanan ya da sefin girdigi ozel recete)
+      recete: recete.map((r) => ({ ...r, malzeme_kod: r.kod, malzeme_ad: r.ad })),
+      receteBilgi: {
+        surumNo: rs?.surum_no ?? null, ozel: ie.recete_ozel, gerekce: ie.recete_gerekce, fireYuzde: ie.fire_yuzde,
+        ihtiyac: ihtiyac(recete, ie.hedef_miktar, ie.fire_yuzde),
+      },
     });
   }),
 );
@@ -436,7 +452,8 @@ router.post(
   }),
 );
 
-// PATCH /api/is-emirleri/:no  { hedefMiktar?, makineId?, oncelik?, planlananTarih?, gerekce }
+// PATCH /api/is-emirleri/:no  { hedefMiktar?, makineId?, urunId?, oncelik?, planlananTarih?, gerekce }
+// Urun ve makine yalnizca baslamamis is emrinde degisir; degisirse onay sifirlanir.
 router.patch(
   "/:no",
   rol(ROLLER.SEF),
@@ -449,28 +466,53 @@ router.patch(
       if ("hedefMiktar" in b) yeni.hedef_miktar = d.sayi(b.hedefMiktar, "Hedef miktar", { pozitif: true });
       if ("oncelik" in b) yeni.oncelik = d.sayi(b.oncelik, "Oncelik", { min: 1, max: 5 });
       if ("planlananTarih" in b) yeni.planlanan_tarih = b.planlananTarih || null;
-      if ("makineId" in b) {
-        if (ie.durum !== S.PLANLANDI) throw hatalar.engel("Makine yalnizca baslamamis is emrinde degistirilebilir", "YANLIS_DURUM");
-        const mk = await bir(c, "SELECT id, kod, urun_id FROM makine WHERE id = $1 AND firma_id = $2 AND aktif", [d.metin(b.makineId, "Makine", { max: 40 }), req.ctx.firmaId]);
-        if (!mk) throw hatalar.gecersiz("Makine bulunamadi veya pasif");
-        // Is emrinin urunu acildigi andaki makineden gelir; yalnizca ayni urunu ureten makineye aktarilabilir
-        if (mk.urun_id !== ie.urun_id) throw hatalar.engel(`${mk.kod} bu is emrinin urununu (${ie.urun_kod}) uretmiyor`, "URUN_MAKINEYE_UYMUYOR");
-        yeni.makine_id = mk.id;
+      if ("makineId" in b || "urunId" in b) {
+        if (ie.durum !== S.PLANLANDI) throw hatalar.engel("Makine ve urun yalnizca baslamamis is emrinde degistirilebilir", "YANLIS_DURUM");
+        let makineId = ie.makine_id;
+        if ("makineId" in b) {
+          const mk = await bir(c, "SELECT id FROM makine WHERE id = $1 AND firma_id = $2 AND aktif", [d.metin(b.makineId, "Makine", { max: 40 }), req.ctx.firmaId]);
+          if (!mk) throw hatalar.gecersiz("Makine bulunamadi veya pasif");
+          makineId = mk.id;
+        }
+        // Yeni makinenin cinsi proses olcumu istiyorsa urunun proses kontrol plani olmali
+        const urun = await urunHazirla(c, req.ctx.firmaId, "urunId" in b ? d.metin(b.urunId, "Urun", { max: 40 }) : ie.urun_id, await makineKurali(c, makineId));
+        if (makineId !== ie.makine_id) yeni.makine_id = makineId;
+        if (urun.id !== ie.urun_id) yeni.urun_id = urun.id;
       }
       if ("planlananTarih" in b && b.planlananTarih && !/^\d{4}-\d{2}-\d{2}$/.test(String(b.planlananTarih))) throw hatalar.gecersiz("Planlanan tarih YYYY-AA-GG olmali");
+      // Recete yalnizca baslamamis iste degisir. Urun degisirse yeni urunun recetesi kopyalanir (ya da verilen recete).
+      const receteDegisir = "recete" in b || !!yeni.urun_id;
+      if ("recete" in b && ie.durum !== S.PLANLANDI) throw hatalar.engel("Recete yalnizca baslamamis is emrinde degistirilebilir", "YANLIS_DURUM");
       const kolonlar = Object.keys(yeni);
-      if (!kolonlar.length) throw hatalar.gecersiz("Degistirilecek alan yok");
+      if (!kolonlar.length && !receteDegisir) throw hatalar.gecersiz("Degistirilecek alan yok");
       const gerekce = d.metin(b.gerekce, "Gerekce", { zorunlu: ie.durum !== S.PLANLANDI, max: 1000 });
       const set = kolonlar.map((k, i) => `${k} = $${i + 2}`).join(", ");
-      const r = await bir(c, `UPDATE is_emri SET ${set} WHERE id = $1 RETURNING *`, [ie.id, ...kolonlar.map((k) => yeni[k])]);
+      const r = kolonlar.length
+        ? await bir(c, `UPDATE is_emri SET ${set} WHERE id = $1 RETURNING *`, [ie.id, ...kolonlar.map((k) => yeni[k])])
+        : ie;
       const degisenler = farklar(ie, yeni, kolonlar);
-      await izYaz(c, req.ctx, { tablo: "is_emri", kayitId: ie.id, islem: "GUNCELLEME", degisiklikler: degisenler, gerekce });
-      // Onaylanmis ama baslamamis is emrinin miktari/makinesi degisirse onay gecersiz olur, yeniden onay gerekir
-      const kritik = degisenler.some((x) => ["hedef_miktar", "makine_id"].includes(x.alan));
+      if (receteDegisir) {
+        const eskiRecete = await isEmriRecetesi(c, ie.id);
+        const eskiOzet = `${eskiRecete.map((x) => `${x.kod} ${Number(x.gram_metre)}`).join(" + ")}${ie.fire_yuzde ? ` (fire %${Number(ie.fire_yuzde)})` : ""}`;
+        const rc = await isEmriReceteYaz(c, req.ctx, ie, yeni.urun_id || ie.urun_id, b.recete || null);
+        const yeniOzet = `${rc.ozet}${rc.fireYuzde ? ` (fire %${rc.fireYuzde})` : ""}`;
+        if (yeniOzet !== eskiOzet) degisenler.push({ alan: "recete", eski: eskiOzet, yeni: `${rc.ozel ? "Ozel" : `Rev ${rc.surumNo}`}: ${yeniOzet}` });
+        if (rc.ozel && rc.gerekce && !b.gerekce) b.gerekce = rc.gerekce;
+      }
+      if (!degisenler.length && !kolonlar.length) throw hatalar.gecersiz("Degisiklik yok");
+      await izYaz(c, req.ctx, { tablo: "is_emri", kayitId: ie.id, islem: "GUNCELLEME", degisiklikler: degisenler, gerekce: gerekce || b.gerekce });
+      // Onaylanmis ama baslamamis is emrinin miktari/makinesi/urunu/recetesi degisirse onay gecersiz olur, yeniden onay gerekir
+      const kritik = degisenler.some((x) => ["hedef_miktar", "makine_id", "urun_id", "recete"].includes(x.alan));
+      // Depo Paket 1: miktar / urun / recete degisirse yeni ihtiyac depodan karsilanabilmeli (firma ayari)
+      if (degisenler.some((x) => ["hedef_miktar", "urun_id", "recete"].includes(x.alan)) && STOK_ACIK_IS.includes(ie.durum)) {
+        const ayarP = await firmaAyarlari(c, req.ctx.firmaId);
+        if (ayarP.isEmriStokKontrolu) await isEmriStokKontrolEt(c, req.ctx.firmaId, ie.id);
+      }
       const onaySifirlandi = kritik && ie.durum === S.PLANLANDI
         ? await onaySifirla(c, req.ctx, "IS_EMRI", ie.no, `Is emri degisti (${degisenler.map((x) => x.alan).join(", ")}), yeniden onay gerekli`)
         : false;
-      return { ...r, onaySifirlandi };
+      const son = await bir(c, "SELECT * FROM is_emri WHERE id = $1", [ie.id]);
+      return { ...son, onaySifirlandi };
     });
     res.json(sonuc);
   }),

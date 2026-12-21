@@ -1,6 +1,7 @@
 // YP Uretim Ozeti: her uretim lotunun miktar dokumu ve donem toplamlari (rapor; kayit girilmez).
 // Rakamlar F-03 ile ayni hesaptan gelir. Satira tiklayinca lotun F-03 kaydi acilir.
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useNavigate, redirect } from "@tanstack/react-router";
+import { eskiAdres } from "@/lib/menu";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { PageHeader } from "@/components/iso/PageHeader";
@@ -12,7 +13,13 @@ import { lotHesap, type LotSatiri } from "@/lib/lot";
 import { sayi } from "@/lib/sozluk";
 import { cn } from "@/lib/utils";
 
-export const Route = createFileRoute("/_panel/yonetim-paneli")({ component: UretimOzeti });
+// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
+export const Route = createFileRoute("/_panel/yonetim-paneli")({
+  beforeLoad: ({ search }) => {
+    throw redirect(eskiAdres("/tablo/yonetim-paneli", search));
+  },
+  component: UretimOzeti,
+});
 
 type Donem = "bugun" | "hafta" | "ay" | "hepsi";
 const DONEMLER: [Donem, string][] = [["bugun", "Bugün"], ["hafta", "Son 7 gün"], ["ay", "Son 30 gün"], ["hepsi", "Tümü"]];
@@ -25,7 +32,7 @@ function baslangic(d: Donem) {
   return 0;
 }
 
-function UretimOzeti() {
+export function UretimOzeti() {
   const table = getTable("yonetim-paneli")!;
   const nav = useNavigate();
   const [donem, setDonem] = useState<Donem>("hafta");
@@ -78,7 +85,7 @@ function UretimOzeti() {
 
   return (
     <div className="animate-belir">
-      <PageHeader eyebrow={table.code} title={table.title} description={table.description}>
+      <PageHeader title={table.title} description={table.description}>
         <div className="flex rounded-lg bg-tas-100 p-1">
           {DONEMLER.map(([k, e]) => (
             <button key={k} onClick={() => setDonem(k)} className={cn("rounded-md px-3 py-1.5 text-sm transition", donem === k ? "bg-white font-semibold text-murekkep shadow-sm" : "text-tas-500 hover:text-murekkep")}>

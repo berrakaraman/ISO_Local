@@ -1,0 +1,2058 @@
+diff --git a/backend/package.json b/backend/package.json
+index 9afd3b4..178edff 100644
+--- a/backend/package.json
++++ b/backend/package.json
+@@ -15,6 +15,7 @@
+     "db:reset": "node src/db/migrate.js --sifirla && node src/db/seed.js",
+     "test:akis": "node scripts/akis-testi.js",
+     "test:karantina": "node scripts/karantina-testi.js",
++    "test:recete": "node scripts/recete-testi.js",
+     "yedekle": "node scripts/yedekle.js",
+     "geri-yukle": "node scripts/geri-yukle.js",
+     "test:terminal": "node scripts/terminal-sozlesme-testi.js"
+diff --git a/backend/scripts/demo-sifirla.js b/backend/scripts/demo-sifirla.js
+index 213ff4d..24759b7 100644
+--- a/backend/scripts/demo-sifirla.js
++++ b/backend/scripts/demo-sifirla.js
+@@ -74,6 +74,14 @@ async function main() {
+     const r = await sql(`SELECT ${alan} AS d FROM ${tablo} WHERE firma_id = $1`, [firma.id]);
+     for (const x of r) if (!degerler.includes(x.d)) fazlalar.push(`${tablo}: ${x.d}`);
+   }
++  // Ornek urunlerin recetesi Tanimlar'dan degistirildiyse (Rev 2, 3...) bu da elle girilmis tanimdir
++  if ((await sql("SELECT to_regclass('recete_surum') AS t"))[0].t) {
++    const rv = await sql(
++      "SELECT u.kod, s.surum_no FROM recete_surum s JOIN urun u ON u.id = s.urun_id WHERE s.firma_id = $1 AND s.surum_no > 1 ORDER BY u.kod, s.surum_no",
++      [firma.id],
++    );
++    for (const x of rv) fazlalar.push(`recete: ${x.kod} Rev ${x.surum_no}`);
++  }
+   for (const [ad, rol] of Object.entries(GEREKLI)) {
+     const k = kisiler.find((x) => x.kullanici_adi === ad);
+     if (!k) dur(`'${ad}' kullanicisi yok; demo bu kisiyle kayit girer. Hicbir sey yapilmadi.`);
+diff --git a/backend/scripts/recete-testi.js b/backend/scripts/recete-testi.js
+new file mode 100644
+index 0000000..de039fa
+--- /dev/null
++++ b/backend/scripts/recete-testi.js
+@@ -0,0 +1,217 @@
++// Recete testi (17 Aralik 2026, Tanimlar Paket B): surumlu, cok hammaddeli recete, fire payi, is emrinin kendi recetesi.
++// Kayit YAZAR: yalnizca BOS bir test veritabaninda calistirin (gercek sunucuda CALISTIRMAYIN).
++//   npm run db:reset   (sonra API'yi baslatin)
++//   node scripts/recete-testi.js
++//
++// Senaryo (spiral PS-PA6-012, seed: Rev 1 = PA6 45 + MB 1 g/m):
++//   IE-A acilir (Rev 1 kopyalanir). Sonra Rev 2 = PA6 44 + MB 1 + PET 2 g/m (3 hammadde), fire %3.
++//   IE-A eski recetesiyle kalir; IE-B Rev 2 ile acilir: ihtiyac 200 m -> PA6 8,8 x 1,03 = 9,06 kg ...
++//   IE-B uretilir: PA6 8,8 + MB 0,2 + PET 0,4 kg -> her biri 200 m -> beklenen 200, uretilen 200, fark 0.
++//   Rev 3: PET cikarilir (receteden hammadde cikarma). Yuzdeyle giris, ozel recete, onay sifirlama.
++const API = process.env.API || "http://localhost:5001/api";
++const { pool: db } = require("../src/config/db");
++const tv = require("../src/services/terminal-veri");
++const sql = async (q, p) => (await db.query(q, p)).rows;
++
++let gecen = 0;
++let kalan = 0;
++const tamam = (ad) => {
++  gecen++;
++  console.log(`  ✔ ${ad}`);
++};
++const hata = (ad, detay) => {
++  kalan++;
++  console.log(`  ✘ ${ad}\n      ${detay}`);
++};
++async function istek(token, yontem, yol, govde) {
++  const r = await fetch(`${API}${yol}`, {
++    method: yontem,
++    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
++    body: govde ? JSON.stringify(govde) : undefined,
++  });
++  return { durum: r.status, veri: await r.json().catch(() => ({})) };
++}
++async function ok(ad, token, yontem, yol, govde) {
++  const r = await istek(token, yontem, yol, govde);
++  if (r.durum >= 200 && r.durum < 300) tamam(ad);
++  else hata(ad, `${r.durum} ${JSON.stringify(r.veri)}`);
++  return r.veri;
++}
++async function engel(ad, beklenenKod, token, yontem, yol, govde) {
++  const r = await istek(token, yontem, yol, govde);
++  if (r.durum >= 400 && r.veri?.hata?.kod === beklenenKod) tamam(`${ad} -> engellendi (${beklenenKod})`);
++  else hata(ad, `Beklenen ${beklenenKod}, gelen ${r.durum} ${JSON.stringify(r.veri)}`);
++  return r.veri;
++}
++function esit(ad, gercek, beklenen) {
++  if (JSON.stringify(gercek) === JSON.stringify(beklenen)) tamam(`${ad} = ${JSON.stringify(gercek)}`);
++  else hata(ad, `beklenen ${JSON.stringify(beklenen)}, gelen ${JSON.stringify(gercek)}`);
++}
++const satirlar = (kalemler) => kalemler.map((k) => [k.malzemeKod || k.kod, Number(k.gramMetre)]);
++
++async function main() {
++  console.log(`\nAPI: ${API}\n`);
++  if ((await istek(null, "GET", "/saglik")).durum !== 200) {
++    console.log("API'ye ulasilamadi. Once API'yi baslatin.");
++    process.exit(1);
++  }
++  const giris = async (k, s) => (await ok(`${k} giris`, null, "POST", "/auth/giris", { kullaniciAdi: k, sifre: s })).token;
++  const admin = await giris("berra", "Berra.1234");
++  const sef = await giris("mehmet", "Mehmet.1234");
++  const depo = await giris("ayse", "Ayse.1234");
++  const op = await giris("ahmet", "Ahmet.1234");
++  const t = await ok("Tanimlar", admin, "GET", "/tanimlar");
++  const m = (kod) => t.malzemeler.find((x) => x.kod === kod);
++  const [pet, pa6, mb] = [m("PET-025"), m("PA6-GR"), m("MB-SYH")];
++  const kts = t.urunler.find((x) => x.kod === "KTS-PET-010");
++  const ps = t.urunler.find((x) => x.kod === "PS-PA6-012");
++  const ex1 = t.makineler.find((x) => x.kod === "EX01");
++  const or3 = t.makineler.find((x) => x.kod === "OR03");
++  const kaliteKisi = (await ok("Kalite kisileri", depo, "GET", "/onaylar/kisiler?rol=KALITE")).find((x) => x.roller.includes("KALITE"));
++  const onayla = (ad, id) => ok(ad, admin, "POST", `/onaylar/${id}/karar`, { durum: "ONAYLANDI" });
++
++  console.log("\n1) Tasinan receteler (Rev 1) ve formlardaki liste");
++  const liste = await ok("Receteler listesi", sef, "GET", "/tanimlar/receteler");
++  const lk = (u) => liste.find((x) => x.urun.id === u.id);
++  esit("KTS Rev 1: PET 80", [lk(kts).gecerli.surumNo, satirlar(lk(kts).gecerli.kalemler)], [1, [["PET-025", 80]]]);
++  esit("Spiral Rev 1: PA6 45 + MB 1 (iki hammadde)", [lk(ps).gecerli.surumNo, satirlar(lk(ps).gecerli.kalemler)], [1, [["PA6-GR", 45], ["MB-SYH", 1]]]);
++  esit("Tanimlar.receteler gecerli satirlar (3)", t.receteler.length, 3);
++  await engel("Eski genel recete ucu kalkti", "BULUNAMADI", admin, "POST", "/tanimlar/receteler", { urunId: kts.id, malzemeId: pa6.id, gramMetre: 1 });
++
++  console.log("\n2) Recete kaydi: yetki ve dogrulama");
++  const yol = `/tanimlar/receteler/${ps.id}`;
++  const rev2 = { kalemler: [{ malzemeId: pa6.id, gramMetre: 44 }, { malzemeId: mb.id, gramMetre: "1" }, { malzemeId: pet.id, gramMetre: "2" }], fireYuzde: 3, gerekce: "Yeni karisim denemesi" };
++  await engel("Sef recete degistirir", "YETKI_YOK", sef, "POST", yol, rev2);
++  await engel("Bos recete", "GECERSIZ_ISTEK", admin, "POST", yol, { kalemler: [], gerekce: "x x x" });
++  await engel("Ayni hammadde iki kez", "GECERSIZ_ISTEK", admin, "POST", yol, { kalemler: [{ malzemeId: pa6.id, gramMetre: 1 }, { malzemeId: pa6.id, gramMetre: 2 }], gerekce: "deneme" });
++  await engel("Gram sifir", "GECERSIZ_ISTEK", admin, "POST", yol, { kalemler: [{ malzemeId: pa6.id, gramMetre: 0 }], gerekce: "deneme" });
++  await engel("Fire %100", "GECERSIZ_ISTEK", admin, "POST", yol, { ...rev2, fireYuzde: 100 });
++  await engel("Degisiklikte gerekce yok", "GECERSIZ_ISTEK", admin, "POST", yol, { ...rev2, gerekce: "" });
++  await engel("Ayni recete tekrar (degisiklik yok)", "GECERSIZ_ISTEK", admin, "POST", yol, { kalemler: [{ malzemeId: pa6.id, gramMetre: 45 }, { malzemeId: mb.id, gramMetre: 1 }], gerekce: "ayni" });
++  await engel("Yuzdeler toplami 99", "ORAN_TUTMUYOR", admin, "POST", yol, {
++    giris: "YUZDE", toplamGram: 46, kalemler: [{ malzemeId: pa6.id, oranYuzde: 98 }, { malzemeId: mb.id, oranYuzde: 1 }], gerekce: "deneme",
++  });
++  await engel("Yuzdeyle giriste toplam yok", "GECERSIZ_ISTEK", admin, "POST", yol, { giris: "YUZDE", kalemler: [{ malzemeId: pa6.id, oranYuzde: 100 }], gerekce: "deneme" });
++  const pasifM = await ok("Deneme hammaddesi", admin, "POST", "/tanimlar/malzemeler", { kod: "TST-PSF", ad: "Pasif deneme" });
++  await ok("Deneme hammaddesi pasife", admin, "PATCH", `/tanimlar/malzemeler/${pasifM.id}`, { aktif: false, gerekce: "deneme" });
++  await engel("Pasif hammadde receteye", "GECERSIZ_ISTEK", admin, "POST", yol, { kalemler: [{ malzemeId: pasifM.id, gramMetre: 1 }], gerekce: "deneme" });
++  esit("Engellenen denemeler surum acmadi", (await sql("SELECT count(*)::int AS n FROM recete_surum WHERE urun_id = $1", [ps.id]))[0].n, 1);
++
++  console.log("\n3) Rev 1 ile acilan is emri (IE-A), sonra Rev 2");
++  const ieA = await ok("IE-A spiral 100 m (Rev 1)", sef, "POST", "/is-emirleri", { urunId: ps.id, makineId: ex1.id, hedefMiktar: 100, atananId: kaliteKisi.id });
++  esit("IE-A ihtiyac: PA6 4,5 + MB 0,1 kg (fire yok)", ieA.hammaddeIhtiyaci.map((x) => [x.kod, x.ihtiyacKg]), [["PA6-GR", 4.5], ["MB-SYH", 0.1]]);
++  esit("IE-A standart recete Rev 1", [ieA.recete.ozel, ieA.recete.surumNo], [false, 1]);
++  const r2 = await ok("Rev 2: PA6 44 + MB 1 + PET 2, fire %3", admin, "POST", yol, rev2);
++  esit("Rev 2 cevabi: surum 2, acik is emri IE-A", [r2.surum.surumNo, r2.acikIsEmirleri], [2, [ieA.isEmri.no]]);
++  const gecmis = await ok("Spiral recete gecmisi", sef, "GET", yol);
++  esit("Gecmis: Rev 2 gecerli, Rev 1 duruyor", gecmis.surumler.map((x) => [x.surumNo, x.gecerli, x.kalemler.length]), [[2, true, 3], [1, false, 2]]);
++  esit("Rev 1'i kullanan is emri sayisi 1", gecmis.surumler[1].isEmriSayisi, 1);
++  const dA = await ok("IE-A detay", sef, "GET", `/is-emirleri/${ieA.isEmri.no}`);
++  esit("IE-A recetesi DEGISMEDI (PA6 45 + MB 1)", satirlar(dA.recete), [["PA6-GR", 45], ["MB-SYH", 1]]);
++
++  console.log("\n4) Rev 2 ile is emri (IE-B): uc hammadde, fire payi");
++  const ieB = await ok("IE-B spiral 200 m (Rev 2)", sef, "POST", "/is-emirleri", { urunId: ps.id, makineId: ex1.id, hedefMiktar: 200, atananId: kaliteKisi.id });
++  // net: 200 x 44 / 1000 = 8,8; 200 x 1 / 1000 = 0,2; 200 x 2 / 1000 = 0,4.  x 1,03 -> 9,064 / 0,206 / 0,412
++  esit("IE-B ihtiyac (fire %3): PA6 9,06 / MB 0,21 / PET 0,41", ieB.hammaddeIhtiyaci.map((x) => [x.kod, x.netKg, x.ihtiyacKg]), [
++    ["PA6-GR", 8.8, 9.06], ["MB-SYH", 0.2, 0.21], ["PET-025", 0.4, 0.41],
++  ]);
++  esit("IE-B: Rev 2, fire 3, ozel degil", [ieB.recete.surumNo, ieB.recete.fireYuzde, ieB.recete.ozel], [2, 3, false]);
++  const ieBNo = ieB.isEmri.no;
++  const F = (await sql("SELECT firma_id FROM is_emri WHERE no = $1", [ieBNo]))[0].firma_id;
++  const tm = await tv.malzeme(db, await tv.isEmriBul(db, F, ieBNo), {});
++  esit("El terminali gereken kg: (8,8 + 0,2 + 0,4) x 1,03 = 9,7", tm.gereken, 9.7);
++  const ak = await tv.akis(db, await tv.isEmriBul(db, F, ieBNo));
++  esit("El terminali hammadde adimi 3 malzeme bekler", ak.find((a) => a.kod === "hammadde").beklenen, 3);
++
++  console.log("\n5) Bobin baglama: is emrinin kendi recetesine gore");
++  const kabul = async (mal, kg, lot) => {
++    const k = await ok(`${mal.kod} kabul ${kg} kg`, depo, "POST", "/hammadde/kabul", { malzemeId: mal.id, tedarikciId: t.tedarikciler[0].id, tedarikciLot: lot, ambalajlar: [kg], atananId: kaliteKisi.id });
++    await ok(`${mal.kod} giris kontrolu`, admin, "POST", `/hammadde/lotlar/${k.lot.no}/kontrol`, { karar: "KABUL" });
++    return k.birimler[0].barkod;
++  };
++  const bPa6 = await kabul(pa6, 20, "RC-1");
++  const bMb = await kabul(mb, 1, "RC-2");
++  const bPet = await kabul(pet, 25, "RC-3");
++  await onayla("IE-A onayi", ieA.onay.id);
++  await ok("IE-A baslat", op, "POST", `/is-emirleri/${ieA.isEmri.no}/baslat`);
++  await engel("IE-A'ya PET (Rev 1'de yok)", "RECETE_DISI", op, "POST", `/is-emirleri/${ieA.isEmri.no}/bagla`, { barkod: bPet });
++  await ok("IE-A iptal edilemez (basladi) -> duraklat", op, "POST", `/is-emirleri/${ieA.isEmri.no}/duraklat`, { gerekce: "Test" });
++  await onayla("IE-B onayi", ieB.onay.id);
++  // EX01 tek is: IE-A durakli oldugu icin IE-B baslamaz; IE-A'yi bitir
++  await ok("IE-A bitir (uretim yok)", op, "POST", `/is-emirleri/${ieA.isEmri.no}/bitir`, { iadeler: [] });
++  await ok("IE-B baslat", op, "POST", `/is-emirleri/${ieBNo}/baslat`);
++  for (const b of [bPa6, bMb, bPet]) await ok(`IE-B'ye ${b}`, op, "POST", `/is-emirleri/${ieBNo}/bagla`, { barkod: b });
++  const karPs = t.karakteristikler.filter((x) => x.urunId === ps.id && x.asama === "ILK_PARCA");
++  await ok("Ilk parca", admin, "POST", `/is-emirleri/${ieBNo}/ilk-parca`, { olcumler: karPs.map((k) => ({ karakteristikId: k.id, deger: k.nominal })) });
++  await engel("Basladiktan sonra recete degisir", "YANLIS_DURUM", sef, "PATCH", `/is-emirleri/${ieBNo}`, {
++    recete: { kalemler: [{ malzemeId: pa6.id, gramMetre: 45 }], gerekce: "deneme deneme" },
++  });
++  const top = await ok("Top 200 m", op, "POST", `/is-emirleri/${ieBNo}/top-bitir`, { metraj: 200, agirlik: 9.4 });
++  // agirlik kontrolu: 200 x (44+1+2) / 1000 = 9,4 kg -> uyari yok
++  esit("Agirlik 9,4 kg = 200 m x 47 g/m: uyari yok", top.uyari, null);
++
++  console.log("\n6) Miktar dengesi: uc hammadde, fire dengeyi etkilemez");
++  // Tuketim: PA6 20 - 11,2 = 8,8 kg; MB 1 - 0,8 = 0,2 kg; PET 25 - 24,6 = 0,4 kg
++  const bitir = await ok("IE-B bitir (iadeler)", op, "POST", `/is-emirleri/${ieBNo}/bitir`, {
++    iadeler: [{ barkod: bPa6, kalanMiktar: 11.2 }, { barkod: bMb, kalanMiktar: 0.8 }, { barkod: bPet, kalanMiktar: 24.6 }],
++  });
++  const dk = (kod) => bitir.denge.kalemler.find((x) => x.malzeme === kod);
++  esit("PA6 8,8 kg / 44 = 200 m; MB 0,2 / 1 = 200; PET 0,4 / 2 = 200", [dk("PA6-GR").beklenenMetraj, dk("MB-SYH").beklenenMetraj, dk("PET-025").beklenenMetraj], [200, 200, 200]);
++  esit("Beklenen 200, uretilen 200, fark 0, tamamlandi", [bitir.denge.beklenenMetraj, bitir.denge.uretilenToplam, bitir.denge.fark, bitir.durum], [200, 200, 0, "TAMAMLANDI"]);
++  const bak = (await ok("PET lot bakiyesi", admin, "GET", `/hammadde/lotlar/${bPet.split("-").slice(0, 3).join("-")}/bakiye`)).bakiye;
++  esit("PET lotu: giris 25 = tuketilen 0,4 + depoda 24,6, denge tutuyor", [bak.giris, bak.tuketilen, bak.kontrol.tutuyor], [25, 0.4, true]);
++
++  console.log("\n7) Ozel recete (bu ise ozel) ve onay sifirlama");
++  await engel("Standarttan farkli, gerekcesiz", "GECERSIZ_ISTEK", sef, "POST", "/is-emirleri", {
++    urunId: ps.id, makineId: ex1.id, hedefMiktar: 100, atananId: kaliteKisi.id, recete: { kalemler: [{ malzemeId: pa6.id, gramMetre: 46 }, { malzemeId: mb.id, gramMetre: 1 }] },
++  });
++  const ieC = await ok("IE-C ozel recete: PA6 46 + MB 1, fire yok", sef, "POST", "/is-emirleri", {
++    urunId: ps.id, makineId: ex1.id, hedefMiktar: 100, atananId: kaliteKisi.id,
++    recete: { kalemler: [{ malzemeId: pa6.id, gramMetre: 46 }, { malzemeId: mb.id, gramMetre: 1 }], fireYuzde: null, gerekce: "Musteri daha kalin et istedi" },
++  });
++  esit("IE-C ozel, ihtiyac PA6 4,6 + MB 0,1", [ieC.recete.ozel, ieC.hammaddeIhtiyaci.map((x) => x.ihtiyacKg)], [true, [4.6, 0.1]]);
++  const dC = await ok("IE-C detay", sef, "GET", `/is-emirleri/${ieC.isEmri.no}`);
++  esit("IE-C detayinda ozel recete ve gerekce", [dC.receteBilgi.ozel, dC.receteBilgi.gerekce, satirlar(dC.recete)], [true, "Musteri daha kalin et istedi", [["PA6-GR", 46], ["MB-SYH", 1]]]);
++  const listeC = (await ok("Is emri listesi", sef, "GET", "/is-emirleri")).find((x) => x.no === ieC.isEmri.no);
++  esit("Listede ozel recete isareti", listeC.receteOzel, true);
++  await onayla("IE-C onayi", ieC.onay.id);
++  const pC = await ok("IE-C standarda dondur (Rev 2)", sef, "PATCH", `/is-emirleri/${ieC.isEmri.no}`, {
++    recete: { kalemler: [{ malzemeId: pa6.id, gramMetre: 44 }, { malzemeId: mb.id, gramMetre: 1 }, { malzemeId: pet.id, gramMetre: 2 }], fireYuzde: 3 },
++  });
++  esit("Recete degisti -> onay sifirlandi, artik ozel degil", [pC.onaySifirlandi, pC.receteOzel, pC.fireYuzde], [true, false, 3]);
++  const eskiSatir = await sql("SELECT count(*) FILTER (WHERE aktif)::int AS a, count(*) FILTER (WHERE NOT aktif)::int AS p FROM is_emri_recete r JOIN is_emri ie ON ie.id = r.is_emri_id WHERE ie.no = $1", [ieC.isEmri.no]);
++  esit("Eski satirlar silinmedi, pasif (3 aktif, 2 pasif)", [eskiSatir[0].a, eskiSatir[0].p], [3, 2]);
++  await engel("Ayni recete tekrar gonderilir", "GECERSIZ_ISTEK", sef, "PATCH", `/is-emirleri/${ieC.isEmri.no}`, {
++    recete: { kalemler: [{ malzemeId: pa6.id, gramMetre: 44 }, { malzemeId: mb.id, gramMetre: 1 }, { malzemeId: pet.id, gramMetre: 2 }], fireYuzde: 3 },
++  });
++  const pU = await ok("IE-C urunu KTS'ye cevrilir", sef, "PATCH", `/is-emirleri/${ieC.isEmri.no}`, { urunId: kts.id, makineId: or3.id });
++  const dU = await ok("IE-C detay", sef, "GET", `/is-emirleri/${ieC.isEmri.no}`);
++  esit("Urun degisince yeni urunun recetesi gelir (PET 80, fire yok)", [satirlar(dU.recete), dU.receteBilgi.fireYuzde, pU.urunId === kts.id], [[["PET-025", 80]], null, true]);
++
++  console.log("\n8) Yuzdeyle giris ve receteden hammadde cikarma");
++  const r3 = await ok("Rev 3 yuzdeyle: toplam 46 g/m, PA6 %97,5 + MB %2,5 (PET cikti)", admin, "POST", yol, {
++    giris: "YUZDE", toplamGram: 46, kalemler: [{ malzemeId: pa6.id, oranYuzde: 97.5 }, { malzemeId: mb.id, oranYuzde: "2,5" }], gerekce: "PET denemesi bitti",
++  });
++  // 46 x 97,5 / 100 = 44,85 ; 46 x 2,5 / 100 = 1,15
++  esit("Rev 3 gramlar: 44,85 + 1,15, fire yok", [r3.surum.surumNo, r3.kalemler.map((k) => [k.kod, k.gramMetre]), r3.surum.fireYuzde], [3, [["PA6-GR", 44.85], ["MB-SYH", 1.15]], null]);
++  const ieD = await ok("IE-D spiral 1000 m (Rev 3)", sef, "POST", "/is-emirleri", { urunId: ps.id, makineId: ex1.id, hedefMiktar: 1000, atananId: kaliteKisi.id });
++  esit("IE-D ihtiyac: 44,85 kg + 1,15 kg, PET yok", ieD.hammaddeIhtiyaci.map((x) => [x.kod, x.ihtiyacKg]), [["PA6-GR", 44.85], ["MB-SYH", 1.15]]);
++  const tum = await ok("Spiral gecmisi", sef, "GET", yol);
++  esit("Uc surum, yalniz Rev 3 gecerli", tum.surumler.map((x) => [x.surumNo, x.gecerli]), [[3, true], [2, false], [1, false]]);
++
++  console.log("\n9) Iz kaydi ve zincir");
++  const iz = await sql("SELECT count(*)::int AS n FROM degisiklik_izi WHERE tablo = 'recete_surum'");
++  esit("Her recete surumu iz kaydi yazdi (2 + 3. surum = 2)", iz[0].n, 2);
++  const dogrula = await ok("Degisiklik izi zinciri", admin, "GET", "/panel/iz-dogrula");
++  esit("Zincir saglam", dogrula.saglam, true);
++
++  console.log(`\nSonuc: ${gecen} basarili, ${kalan} basarisiz`);
++  await db.end();
++  process.exit(kalan ? 1 : 0);
++}
++
++main().catch(async (e) => {
++  console.error(e);
++  await db.end().catch(() => {});
++  process.exit(1);
++});
+diff --git a/backend/src/db/migrations/013_recete_surum.sql b/backend/src/db/migrations/013_recete_surum.sql
+new file mode 100644
+index 0000000..1cea3c6
+--- /dev/null
++++ b/backend/src/db/migrations/013_recete_surum.sql
+@@ -0,0 +1,89 @@
++-- Recete surumleri ve is emrinin kendi recetesi (17 Aralik 2026, Tanimlar Paket B).
++--
++--  * recete_surum : urunun recetesi. Her kayit YENI surum olur (Rev 1, 2, 3...); eski surum silinmez,
++--                   yalnizca gecerliligi biter. Boylece receteden hammadde cikarilabilir ve gecmis durur.
++--                   Fire payi (%) isteğe baglidir: hammadde ihtiyaci bu payla fazla hesaplanir.
++--  * recete_kalem : surumun satirlari. Bir urun 1, 2, 3, 4... hammaddeyle (farkli gramajlarla) uretilebilir.
++--                   gram_metre = urunun 1 biriminde (m / kg / adet) bu hammaddeden kac gram var.
++--                   oran_yuzde: recete yuzdeyle girildiyse girilen oran (bilgi; hesap gram_metre ile yapilir).
++--  * is_emri_recete: is emri acilirken recetenin KOPYASI. Ihtiyac, bobin baglama kontrolu, miktar dengesi ve
++--                   el terminali bunu kullanir; urunun recetesi sonradan degisse de eski islerin hesabi bozulmaz.
++--                   Sef bu ise ozel recete girebilir (gerekceyle). Satir silinmez: degisirse aktif = false olur.
++--
++-- Eski "recete" tablosu SILINMEZ ve degistirilmez (geri donus icin); yeni kod onu okumaz.
++-- Mevcut receteler Rev 1 olarak, mevcut is emirleri de o anki receteyle kopyalanarak tasinir.
++-- Geri alma: sunucu/geri-al-013.sql
++
++CREATE TABLE recete_surum (
++  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
++  firma_id         uuid NOT NULL REFERENCES firma(id),
++  urun_id          uuid NOT NULL REFERENCES urun(id),
++  surum_no         int NOT NULL CHECK (surum_no > 0),
++  gecerli          boolean NOT NULL DEFAULT true,
++  fire_yuzde       numeric CHECK (fire_yuzde IS NULL OR (fire_yuzde >= 0 AND fire_yuzde < 100)),
++  giris            text NOT NULL DEFAULT 'GRAM' CHECK (giris IN ('GRAM','YUZDE')),
++  toplam_gram      numeric CHECK (toplam_gram IS NULL OR toplam_gram > 0), -- yuzdeyle girildiyse toplam gram / birim
++  gerekce          text,
++  olusturan        uuid REFERENCES kullanici(id),
++  olusturma_zamani timestamptz NOT NULL DEFAULT now(),
++  UNIQUE (urun_id, surum_no)
++);
++-- Bir urunun ayni anda tek gecerli surumu olur
++CREATE UNIQUE INDEX recete_surum_tek_gecerli ON recete_surum (urun_id) WHERE gecerli;
++
++CREATE TABLE recete_kalem (
++  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
++  firma_id    uuid NOT NULL REFERENCES firma(id),
++  surum_id    uuid NOT NULL REFERENCES recete_surum(id),
++  malzeme_id  uuid NOT NULL REFERENCES malzeme(id),
++  gram_metre  numeric NOT NULL CHECK (gram_metre > 0),
++  oran_yuzde  numeric CHECK (oran_yuzde IS NULL OR (oran_yuzde > 0 AND oran_yuzde <= 100)),
++  sira        int NOT NULL DEFAULT 1,
++  UNIQUE (surum_id, malzeme_id)
++);
++CREATE INDEX ON recete_kalem (surum_id);
++
++ALTER TABLE is_emri
++  ADD COLUMN recete_surum_id uuid REFERENCES recete_surum(id),       -- kopyalanan standart surum
++  ADD COLUMN recete_ozel     boolean NOT NULL DEFAULT false,          -- sef bu ise ozel recete girdi
++  ADD COLUMN recete_gerekce  text,                                    -- ozel recetenin gerekcesi
++  ADD COLUMN fire_yuzde      numeric CHECK (fire_yuzde IS NULL OR (fire_yuzde >= 0 AND fire_yuzde < 100));
++
++CREATE TABLE is_emri_recete (
++  id           bigserial PRIMARY KEY,
++  firma_id     uuid NOT NULL REFERENCES firma(id),
++  is_emri_id   uuid NOT NULL REFERENCES is_emri(id),
++  malzeme_id   uuid NOT NULL REFERENCES malzeme(id),
++  gram_metre   numeric NOT NULL CHECK (gram_metre > 0),
++  sira         int NOT NULL DEFAULT 1,
++  aktif        boolean NOT NULL DEFAULT true,
++  olusturma_zamani timestamptz NOT NULL DEFAULT now()
++);
++CREATE UNIQUE INDEX is_emri_recete_tek_aktif ON is_emri_recete (is_emri_id, malzeme_id) WHERE aktif;
++CREATE INDEX ON is_emri_recete (is_emri_id);
++
++-- Silme korumasi (diger tanim tablolari gibi)
++DO $$
++DECLARE t text;
++BEGIN
++  FOREACH t IN ARRAY ARRAY['recete_surum','recete_kalem','is_emri_recete'] LOOP
++    EXECUTE format('CREATE TRIGGER %I BEFORE DELETE ON %I FOR EACH ROW EXECUTE FUNCTION silme_yasak()', t || '_silinemez', t);
++    EXECUTE format('CREATE TRIGGER %I BEFORE TRUNCATE ON %I FOR EACH STATEMENT EXECUTE FUNCTION silme_yasak()', t || '_bosaltilamaz', t);
++  END LOOP;
++END $$;
++
++-- Tasima 1: her urunun mevcut recetesi Rev 1
++INSERT INTO recete_surum (firma_id, urun_id, surum_no, gecerli, gerekce)
++SELECT DISTINCT r.firma_id, r.urun_id, 1, true, 'Ilk surum (onceki receteden aktarildi)'
++  FROM recete r;
++INSERT INTO recete_kalem (firma_id, surum_id, malzeme_id, gram_metre, sira)
++SELECT r.firma_id, s.id, r.malzeme_id, r.gram_metre,
++       row_number() OVER (PARTITION BY r.urun_id ORDER BY r.gram_metre DESC, r.malzeme_id)
++  FROM recete r JOIN recete_surum s ON s.urun_id = r.urun_id AND s.surum_no = 1;
++
++-- Tasima 2: mevcut is emirleri o anki receteyle (Rev 1) kopyalanir; dengeleri ayni kalir
++UPDATE is_emri ie SET recete_surum_id = s.id
++  FROM recete_surum s WHERE s.urun_id = ie.urun_id AND s.surum_no = 1;
++INSERT INTO is_emri_recete (firma_id, is_emri_id, malzeme_id, gram_metre, sira, olusturma_zamani)
++SELECT ie.firma_id, ie.id, k.malzeme_id, k.gram_metre, k.sira, ie.olusturma_zamani
++  FROM is_emri ie JOIN recete_kalem k ON k.surum_id = ie.recete_surum_id;
+diff --git a/backend/src/db/seed.js b/backend/src/db/seed.js
+index eaa1712..145fdb0 100644
+--- a/backend/src/db/seed.js
++++ b/backend/src/db/seed.js
+@@ -143,9 +143,18 @@ async function main() {
+ 
+     // Urun makineye baglanmaz: is emrinde secilir (her urun her makinede uretilebilir)
+ 
+-    await c.query("INSERT INTO recete (firma_id, urun_id, malzeme_id, gram_metre) VALUES ($1,$2,$3,80)", [F, kts.id, pet.id]);
+-    await c.query("INSERT INTO recete (firma_id, urun_id, malzeme_id, gram_metre) VALUES ($1,$2,$3,45)", [F, ps.id, pa6.id]);
+-    await c.query("INSERT INTO recete (firma_id, urun_id, malzeme_id, gram_metre) VALUES ($1,$2,$3,1)", [F, ps.id, mb.id]);
++    // Receteler (Rev 1). Bir urun birden fazla hammaddeyle uretilebilir: spiral = PA6 45 + siyah masterbatch 1 g/m
++    const receteEkle = async (urunId, kalemler) => {
++      const s = await ekle(
++        "INSERT INTO recete_surum (firma_id, urun_id, surum_no, gerekce) VALUES ($1,$2,1,'Ilk recete') RETURNING id",
++        [F, urunId],
++      );
++      for (const [i, [malzemeId, gram]] of kalemler.entries()) {
++        await c.query("INSERT INTO recete_kalem (firma_id, surum_id, malzeme_id, gram_metre, sira) VALUES ($1,$2,$3,$4,$5)", [F, s.id, malzemeId, gram, i + 1]);
++      }
++    };
++    await receteEkle(kts.id, [[pet.id, 80]]);
++    await receteEkle(ps.id, [[pa6.id, 45], [mb.id, 1]]);
+ 
+     const kar = (urun, asama, ad, nominal, alt, ust, birim, sira) =>
+       c.query(
+diff --git a/backend/src/routes/isemri.routes.js b/backend/src/routes/isemri.routes.js
+index b57ac36..a59c000 100644
+--- a/backend/src/routes/isemri.routes.js
++++ b/backend/src/routes/isemri.routes.js
+@@ -14,6 +14,7 @@ const { onayOlustur, onayKontrol, onaySifirla, onayEsitle } = require("../servic
+ const { yuvarla, sifirMi } = require("../lib/miktar");
+ const { aletKontrol } = require("../services/alet");
+ const { makineKurali, makaraKurali, sureKurali, olcumYetkili, urunHazirMi } = require("../services/makine");
++const { isEmriReceteYaz, isEmriRecetesi, ihtiyac } = require("../services/recete");
+ // Baslat / duraklat / bagla / makara / karantina / bitir: web ve el terminali ayni kodu kullanir
+ const {
+   isEmriBul, durumBekle, durumDegistir, prosesDurumu, sayaclar, baglamaKapat, dengeHesapla,
+@@ -34,7 +35,10 @@ async function urunHazirla(c, F, urunId, kural) {
+   return urun;
+ }
+ 
+-// POST /api/is-emirleri  { makineId, urunId, hedefMiktar, planlananTarih?, oncelik?, musteriId?, siparisNo?, aciklama?, atananId }
++// POST /api/is-emirleri  { makineId, urunId, hedefMiktar, planlananTarih?, oncelik?, musteriId?, siparisNo?, aciklama?, atananId,
++//                         recete?: { kalemler: [{ malzemeId, gramMetre }], fireYuzde?, gerekce? } }
++// Recete verilmezse urunun gecerli recetesi is emrine kopyalanir. Verilir ve standarttan farkliysa "ozel recete" olur
++// (gerekce zorunlu). Hammadde ihtiyaci fire payiyla hesaplanir.
+ // Urun is emrinde secilir: her urun her makinede uretilebilir (17 Aralik 2026 karari). Urun karti uretime hazir olmali
+ // (recete, kontrol plani; makinenin cinsi proses olcumu istiyorsa proses kontrol plani da).
+ router.post(
+@@ -68,18 +72,22 @@ router.post(
+           d.metin(b.siparisNo, "Siparis no", { zorunlu: false, max: 60 }), d.metin(b.aciklama, "Aciklama", { zorunlu: false, max: 1000 }),
+           req.ctx.kullaniciId],
+       );
++      const rc = await isEmriReceteYaz(c, req.ctx, ie, urun.id, b.recete || null);
+       await olayYaz(c, req.ctx, { tip: OLAY.IS_EMRI_ACILDI, isEmriId: ie.id, miktar: hedef, olcuBirimi: urun.olcu_birimi, aciklama: `${urun.kod} - ${makine.kod}` });
+       await izYaz(c, req.ctx, {
+         tablo: "is_emri", kayitId: ie.id, islem: "EKLEME",
+-        degisiklikler: [{ alan: "is_emri", eski: null, yeni: `${no} - ${urun.kod} ${hedef} ${urun.olcu_birimi} - ${makine.kod}` }],
++        degisiklikler: [
++          { alan: "is_emri", eski: null, yeni: `${no} - ${urun.kod} ${hedef} ${urun.olcu_birimi} - ${makine.kod}` },
++          { alan: "recete", eski: null, yeni: `${rc.ozel ? "Ozel" : `Rev ${rc.surumNo}`}: ${rc.ozet}${rc.fireYuzde ? ` (fire %${rc.fireYuzde})` : ""}` },
++        ],
++        gerekce: rc.ozel ? rc.gerekce : undefined,
+       });
+       const onay = atananId ? await onayOlustur(c, req.ctx, { kayitTuru: "IS_EMRI", kayitNo: no, atananId }) : null;
+-      const recete = await c.query(
+-        `SELECT m.kod, m.ad, r.gram_metre, round($2 * r.gram_metre / 1000, 2) AS ihtiyac_kg
+-           FROM recete r JOIN malzeme m ON m.id = r.malzeme_id WHERE r.urun_id = $1`,
+-        [urun.id, hedef],
+-      );
+-      return { isEmri: ie, hammaddeIhtiyaci: recete.rows, onay };
++      const guncel = await bir(c, "SELECT * FROM is_emri WHERE id = $1", [ie.id]);
++      return {
++        isEmri: guncel, hammaddeIhtiyaci: ihtiyac(rc.kalemler, hedef, rc.fireYuzde),
++        recete: { ozel: rc.ozel, surumNo: rc.surumNo, fireYuzde: rc.fireYuzde, gerekce: rc.gerekce }, onay,
++      };
+     });
+     res.status(201).json(sonuc);
+   }),
+@@ -93,7 +101,7 @@ router.get(
+     const makine = req.query.makine ? String(req.query.makine).toUpperCase() : null;
+     const r = await pool.query(
+       `SELECT ie.id, ie.no, ie.durum, ie.hedef_miktar, ie.planlanan_tarih, ie.oncelik, ie.siparis_no, ie.aciklama,
+-              ie.baslangic, ie.bitis, ie.olusturma_zamani, ie.denge,
++              ie.baslangic, ie.bitis, ie.olusturma_zamani, ie.denge, ie.recete_ozel, ie.fire_yuzde,
+               u.kod AS urun_kod, u.ad AS urun_ad, u.olcu_birimi, m.kod AS makine_kod, m.cikti_adi, mu.unvan AS musteri,
+               COALESCE(s.uretilen, 0) AS uretilen, COALESCE(s.karantina, 0) AS karantina,
+               COALESCE(s.top_sayisi, 0) AS top_sayisi, COALESCE(s.kr_sayisi, 0) AS kr_sayisi, COALESCE(s.bekleyen_etiket, 0) AS bekleyen_etiket,
+@@ -184,14 +192,12 @@ router.get(
+         [ie.id],
+       ),
+       pool.query("SELECT * FROM karakteristik WHERE urun_id = $1 AND aktif ORDER BY asama, sira", [ie.urun_id]),
+-      pool.query(
+-        `SELECT r.*, m.kod AS malzeme_kod, m.ad AS malzeme_ad FROM recete r JOIN malzeme m ON m.id = r.malzeme_id WHERE r.urun_id = $1`,
+-        [ie.urun_id],
+-      ),
++      isEmriRecetesi(pool, ie.id),
+       sayaclar(pool, ie.id),
+     ]);
+     const proses = await prosesDurumu(pool, ie);
+     const k = await makineKurali(pool, ie.makine_id);
++    const rs = ie.recete_surum_id ? await bir(pool, "SELECT surum_no FROM recete_surum WHERE id = $1", [ie.recete_surum_id]) : null;
+     res.json({
+       isEmri: ie,
+       makine: {
+@@ -207,7 +213,12 @@ router.get(
+       karantinalar: birimler.rows.filter((b) => b.tip === "KR" && !b.kaynak_birim_id),
+       olcumler: olcumler.rows,
+       karakteristikler: karakteristikler.rows,
+-      recete: recete.rows,
++      // Bu isin recetesi (acilista kopyalanan ya da sefin girdigi ozel recete)
++      recete: recete.map((r) => ({ ...r, malzeme_kod: r.kod, malzeme_ad: r.ad })),
++      receteBilgi: {
++        surumNo: rs?.surum_no ?? null, ozel: ie.recete_ozel, gerekce: ie.recete_gerekce, fireYuzde: ie.fire_yuzde,
++        ihtiyac: ihtiyac(recete, ie.hedef_miktar, ie.fire_yuzde),
++      },
+     });
+   }),
+ );
+@@ -465,19 +476,34 @@ router.patch(
+         if (urun.id !== ie.urun_id) yeni.urun_id = urun.id;
+       }
+       if ("planlananTarih" in b && b.planlananTarih && !/^\d{4}-\d{2}-\d{2}$/.test(String(b.planlananTarih))) throw hatalar.gecersiz("Planlanan tarih YYYY-AA-GG olmali");
++      // Recete yalnizca baslamamis iste degisir. Urun degisirse yeni urunun recetesi kopyalanir (ya da verilen recete).
++      const receteDegisir = "recete" in b || !!yeni.urun_id;
++      if ("recete" in b && ie.durum !== S.PLANLANDI) throw hatalar.engel("Recete yalnizca baslamamis is emrinde degistirilebilir", "YANLIS_DURUM");
+       const kolonlar = Object.keys(yeni);
+-      if (!kolonlar.length) throw hatalar.gecersiz("Degistirilecek alan yok");
++      if (!kolonlar.length && !receteDegisir) throw hatalar.gecersiz("Degistirilecek alan yok");
+       const gerekce = d.metin(b.gerekce, "Gerekce", { zorunlu: ie.durum !== S.PLANLANDI, max: 1000 });
+       const set = kolonlar.map((k, i) => `${k} = $${i + 2}`).join(", ");
+-      const r = await bir(c, `UPDATE is_emri SET ${set} WHERE id = $1 RETURNING *`, [ie.id, ...kolonlar.map((k) => yeni[k])]);
++      const r = kolonlar.length
++        ? await bir(c, `UPDATE is_emri SET ${set} WHERE id = $1 RETURNING *`, [ie.id, ...kolonlar.map((k) => yeni[k])])
++        : ie;
+       const degisenler = farklar(ie, yeni, kolonlar);
+-      await izYaz(c, req.ctx, { tablo: "is_emri", kayitId: ie.id, islem: "GUNCELLEME", degisiklikler: degisenler, gerekce });
+-      // Onaylanmis ama baslamamis is emrinin miktari/makinesi degisirse onay gecersiz olur, yeniden onay gerekir
+-      const kritik = degisenler.some((x) => ["hedef_miktar", "makine_id", "urun_id"].includes(x.alan));
++      if (receteDegisir) {
++        const eskiRecete = await isEmriRecetesi(c, ie.id);
++        const eskiOzet = `${eskiRecete.map((x) => `${x.kod} ${Number(x.gram_metre)}`).join(" + ")}${ie.fire_yuzde ? ` (fire %${Number(ie.fire_yuzde)})` : ""}`;
++        const rc = await isEmriReceteYaz(c, req.ctx, ie, yeni.urun_id || ie.urun_id, b.recete || null);
++        const yeniOzet = `${rc.ozet}${rc.fireYuzde ? ` (fire %${rc.fireYuzde})` : ""}`;
++        if (yeniOzet !== eskiOzet) degisenler.push({ alan: "recete", eski: eskiOzet, yeni: `${rc.ozel ? "Ozel" : `Rev ${rc.surumNo}`}: ${yeniOzet}` });
++        if (rc.ozel && rc.gerekce && !b.gerekce) b.gerekce = rc.gerekce;
++      }
++      if (!degisenler.length && !kolonlar.length) throw hatalar.gecersiz("Degisiklik yok");
++      await izYaz(c, req.ctx, { tablo: "is_emri", kayitId: ie.id, islem: "GUNCELLEME", degisiklikler: degisenler, gerekce: gerekce || b.gerekce });
++      // Onaylanmis ama baslamamis is emrinin miktari/makinesi/urunu/recetesi degisirse onay gecersiz olur, yeniden onay gerekir
++      const kritik = degisenler.some((x) => ["hedef_miktar", "makine_id", "urun_id", "recete"].includes(x.alan));
+       const onaySifirlandi = kritik && ie.durum === S.PLANLANDI
+         ? await onaySifirla(c, req.ctx, "IS_EMRI", ie.no, `Is emri degisti (${degisenler.map((x) => x.alan).join(", ")}), yeniden onay gerekli`)
+         : false;
+-      return { ...r, onaySifirlandi };
++      const son = await bir(c, "SELECT * FROM is_emri WHERE id = $1", [ie.id]);
++      return { ...son, onaySifirlandi };
+     });
+     res.json(sonuc);
+   }),
+diff --git a/backend/src/routes/tanim.routes.js b/backend/src/routes/tanim.routes.js
+index 6d917c5..5c635de 100644
+--- a/backend/src/routes/tanim.routes.js
++++ b/backend/src/routes/tanim.routes.js
+@@ -9,6 +9,7 @@ const { ROLLER } = require("../lib/sabitler");
+ const { rol } = require("../middleware/auth");
+ const { izYaz, farklar } = require("../services/iz");
+ const { urunHazirMi } = require("../services/makine");
++const recete = require("../services/recete");
+ 
+ const router = express.Router();
+ 
+@@ -52,7 +53,7 @@ const TURLER = {
+     sirala: "kod",
+     alanlar: { kod: "kod", ad: "metin", olcuBirimi: "metin?", kesimBoyu: "sayi?", numuneBoyu: "sayi?" },
+   },
+-  receteler: { tablo: "recete", sirala: "urun_id", alanlar: { urunId: "uuid", malzemeId: "uuid", gramMetre: "sayi" }, aktifYok: true },
++  // Receteler burada degil: surumlu (Rev 1, 2...) ve cok hammaddeli; asagidaki /receteler uclari (services/recete.js).
+   karakteristikler: {
+     tablo: "karakteristik",
+     sirala: "urun_id, asama, sira",
+@@ -113,6 +114,14 @@ router.get(
+       const r = await pool.query(`SELECT * FROM ${tur.tablo} WHERE firma_id = $1 ${aktifFiltre} ORDER BY ${tur.sirala}`, [F]);
+       sonuc[ad] = r.rows;
+     }
++    // Gecerli recete satirlari (urun basina gecerli surum): formlardaki on hesap icin
++    const rc = await pool.query(
++      `SELECT k.id, s.urun_id, k.malzeme_id, k.gram_metre, k.oran_yuzde, k.sira, s.surum_no, s.fire_yuzde
++         FROM recete_surum s JOIN recete_kalem k ON k.surum_id = s.id
++        WHERE s.firma_id = $1 AND s.gecerli ORDER BY s.urun_id, k.sira`,
++      [F],
++    );
++    sonuc.receteler = rc.rows;
+     const firma = await pool.query("SELECT kod, unvan, saat_dilimi, ayarlar FROM firma WHERE id = $1", [F]);
+     sonuc.firma = firma.rows[0];
+     res.json(sonuc);
+@@ -324,11 +333,6 @@ async function tanimKontrol(c, tabloAdi, F, k, eski = null) {
+     if (alt !== null && ust !== null && alt > ust) throw hatalar.gecersiz(`Alt sinir (${alt}) ust sinirdan (${ust}) buyuk olamaz`);
+     if (nom !== null && ((alt !== null && nom < alt) || (ust !== null && nom > ust))) throw hatalar.gecersiz(`Nominal (${nom}) sinirlarin disinda`);
+   }
+-  if (tabloAdi === "recete") {
+-    await sahip("urun", k.urun_id, "Urun");
+-    await sahip("malzeme", k.malzeme_id, "Malzeme");
+-    if (!(num(k.gram_metre) > 0)) throw hatalar.gecersiz("Gram/metre sifirdan buyuk olmali");
+-  }
+   if (tabloAdi === "makine") {
+     for (const [ad, x] of [["Plan X", num(k.plan_x)], ["Plan Y", num(k.plan_y)]]) {
+       if (x !== null && (x < 0 || x > 100)) throw hatalar.gecersiz(`${ad} 0 ile 100 arasinda olmali (yerlesim planinda yuzde)`);
+@@ -838,6 +842,69 @@ router.post(
+   }),
+ );
+ 
++// ---- Receteler (surumlu, cok hammaddeli; 17 Aralik 2026 Paket B) ----
++
++// Bir urunun tum surumleri (en yeni once) satirlariyla
++async function urunReceteGecmisi(c, F, urunId) {
++  const s = await c.query(
++    `SELECT s.*, k.ad_soyad AS olusturan_ad,
++            (SELECT count(*)::int FROM is_emri ie WHERE ie.recete_surum_id = s.id) AS is_emri_sayisi
++       FROM recete_surum s LEFT JOIN kullanici k ON k.id = s.olusturan
++      WHERE s.firma_id = $1 AND s.urun_id = $2 ORDER BY s.surum_no DESC`,
++    [F, urunId],
++  );
++  if (!s.rows.length) return [];
++  const k = await c.query(
++    `SELECT k.surum_id, k.malzeme_id, m.kod AS malzeme_kod, m.ad AS malzeme_ad, m.aktif AS malzeme_aktif, k.gram_metre, k.oran_yuzde, k.sira
++       FROM recete_kalem k JOIN malzeme m ON m.id = k.malzeme_id WHERE k.surum_id = ANY($1) ORDER BY k.sira, m.kod`,
++    [s.rows.map((x) => x.id)],
++  );
++  return s.rows.map((x) => ({ ...x, kalemler: k.rows.filter((y) => y.surum_id === x.id) }));
++}
++
++// GET /api/tanimlar/receteler -> urun basina gecerli surum + surum sayisi (Receteler sekmesi)
++router.get(
++  "/receteler",
++  sar(async (req, res) => {
++    const F = req.ctx.firmaId;
++    const urunler = await pool.query("SELECT id, kod, ad, olcu_birimi, aktif FROM urun WHERE firma_id = $1 ORDER BY kod", [F]);
++    const sonuc = [];
++    for (const u of urunler.rows) {
++      const gecmis = await urunReceteGecmisi(pool, F, u.id);
++      sonuc.push({ urun: u, gecerli: gecmis.find((x) => x.gecerli) || null, surumSayisi: gecmis.length });
++    }
++    res.json(sonuc);
++  }),
++);
++
++// GET /api/tanimlar/receteler/:urunId -> tum surumler (gecmis)
++router.get(
++  "/receteler/:urunId",
++  sar(async (req, res) => {
++    const u = await bir(pool, "SELECT id, kod, ad, olcu_birimi, aktif FROM urun WHERE id = $1 AND firma_id = $2", [req.params.urunId, req.ctx.firmaId]);
++    if (!u) throw hatalar.bulunamadi("Urun bulunamadi");
++    res.json({ urun: u, surumler: await urunReceteGecmisi(pool, req.ctx.firmaId, u.id) });
++  }),
++);
++
++// POST /api/tanimlar/receteler/:urunId  { giris: 'GRAM'|'YUZDE', toplamGram?, kalemler: [{ malzemeId, gramMetre? | oranYuzde? }], fireYuzde?, gerekce? }
++// Yeni surum olusturur; onceki surumun gecerliligi biter. Acik is emirleri ETKILENMEZ (kendi kopyalari var).
++router.post(
++  "/receteler/:urunId",
++  rol(ROLLER.ADMIN),
++  sar(async (req, res) => {
++    const sonuc = await tx(async (c) => {
++      const r = await recete.receteKaydet(c, req.ctx, req.params.urunId, req.body || {});
++      const acik = await c.query(
++        "SELECT no FROM is_emri WHERE urun_id = $1 AND durum = ANY($2) ORDER BY no",
++        [req.params.urunId, ACIK_IS],
++      );
++      return { surum: r.surum, kalemler: r.kalemler, acikIsEmirleri: acik.rows.map((x) => x.no) };
++    });
++    res.status(201).json(sonuc);
++  }),
++);
++
+ // ---- Genel tanim uclari ----
+ 
+ // GET /api/tanimlar/:tur?hepsi=1  (hepsi=1 pasifleri de getirir)
+diff --git a/backend/src/services/isemri-islem.js b/backend/src/services/isemri-islem.js
+index c33cf3e..669c68a 100644
+--- a/backend/src/services/isemri-islem.js
++++ b/backend/src/services/isemri-islem.js
+@@ -163,9 +163,10 @@ async function bobinBagla(c, ctx, no, barkod) {
+     });
+   }
+   if (birim.miktar <= 0) throw hatalar.engel(`${birim.barkod} tukenmis`, "TUKENMIS");
+-  const recete = await c.query("SELECT malzeme_id FROM recete WHERE urun_id = $1", [ie.urun_id]);
++  // Is emrinin kendi recetesi (acilista kopyalanan ya da ozel recete)
++  const recete = await c.query("SELECT malzeme_id FROM is_emri_recete WHERE is_emri_id = $1 AND aktif", [ie.id]);
+   if (recete.rows.length && !recete.rows.some((r) => r.malzeme_id === birim.malzeme_id)) {
+-    throw hatalar.engel(`${birim.barkod} bu urunun recetesinde olmayan bir malzeme`, "RECETE_DISI");
++    throw hatalar.engel(`${birim.barkod} bu is emrinin recetesinde olmayan bir malzeme`, "RECETE_DISI");
+   }
+   const aktif = await bir(
+     c,
+@@ -223,7 +224,7 @@ async function baglamaKapat(c, ctx, ie, g, kalan) {
+ }
+ 
+ // Miktar dengesi (bolum 11)
+-// Recetedeki HER malzeme icin: bu kadar kg tuketildiyse en fazla kac metre uretilebilirdi?
++// Is emrinin recetesindeki HER malzeme icin (fire payi dengeyi etkilemez; yalnizca ihtiyaci buyutur): bu kadar kg tuketildiyse en fazla kac metre uretilebilirdi?
+ //   beklenen_i = tuketilen_kg_i * 1000 / gram_metre_i   (hic tuketilmediyse 0)
+ // Urun tum malzemelere ihtiyac duydugu icin beklenen = en kucuk beklenen_i.
+ // Uretilen = top metrajlari + karantinaya ayrilanlar (karantina da makineden cikan urundur).
+@@ -235,8 +236,9 @@ async function dengeHesapla(c, ie, toleransYuzde) {
+     [ie.id],
+   );
+   const recete = await c.query(
+-    "SELECT r.malzeme_id, r.gram_metre, m.kod FROM recete r JOIN malzeme m ON m.id = r.malzeme_id WHERE r.urun_id = $1 ORDER BY m.kod",
+-    [ie.urun_id],
++    `SELECT r.malzeme_id, r.gram_metre, m.kod FROM is_emri_recete r JOIN malzeme m ON m.id = r.malzeme_id
++      WHERE r.is_emri_id = $1 AND r.aktif ORDER BY m.kod`,
++    [ie.id],
+   );
+   const sayac = await sayaclar(c, ie.id);
+   const kalemler = recete.rows.map((r) => {
+@@ -365,7 +367,7 @@ async function makaraKapat(c, ctx, no, { metraj, agirlik, etiketKaydi = true })
+   // Agirlik girildiyse metrajla tutarli mi? (bolum 11)
+   let uyari = null;
+   if (agirlik) {
+-    const rc = await bir(c, "SELECT sum(gram_metre) AS gm FROM recete WHERE urun_id = $1", [ie.urun_id]);
++    const rc = await bir(c, "SELECT sum(gram_metre) AS gm FROM is_emri_recete WHERE is_emri_id = $1 AND aktif", [ie.id]);
+     if (rc.gm) {
+       const beklenen = (metraj * rc.gm) / 1000;
+       const fark = Math.abs(agirlik - beklenen) / beklenen;
+diff --git a/backend/src/services/izlenebilirlik.js b/backend/src/services/izlenebilirlik.js
+index 8314d2c..a52e7b5 100644
+--- a/backend/src/services/izlenebilirlik.js
++++ b/backend/src/services/izlenebilirlik.js
+@@ -272,7 +272,7 @@ async function hammaddeBakiye(c, F, lotNo) {
+             (SELECT count(*) FROM birim_bagi x JOIN birim y ON y.id = x.kaynak_id
+               WHERE x.hedef_id = t.id AND x.tip = 'TUKETILDI' AND y.lot_id = $1) AS bu_lot_ambalaj
+        FROM birim t
+-       LEFT JOIN recete r ON r.urun_id = t.urun_id AND r.malzeme_id = $2
++       LEFT JOIN is_emri_recete r ON r.is_emri_id = t.is_emri_id AND r.malzeme_id = $2 AND r.aktif
+       WHERE t.tip = 'FG_LOT' AND t.id IN (
+         SELECT x.hedef_id FROM birim_bagi x JOIN birim y ON y.id = x.kaynak_id WHERE y.lot_id = $1 AND x.tip = 'TUKETILDI')`,
+     [lot.id, lot.malzeme_id],
+diff --git a/backend/src/services/makine.js b/backend/src/services/makine.js
+index ece4a03..382c5a4 100644
+--- a/backend/src/services/makine.js
++++ b/backend/src/services/makine.js
+@@ -33,12 +33,12 @@ function olcumYetkili(kullanici, olcumuYapan) {
+   return olcumuYapan === "IKISI" && (r.includes(ROLLER.OPERATOR) || r.includes(ROLLER.SEF));
+ }
+ 
+-// Urun karti uretime hazir mi? Recete (gram/metre) ve kontrol plani olmadan miktar dengesi ve kalite
++// Urun karti uretime hazir mi? Gecerli recete surumu (en az bir hammadde) ve kontrol plani olmadan miktar dengesi ve kalite
+ // gecitleri calismaz. Makine cinsi proses olcumu istiyorsa urunun proses kontrol plani da olmali.
+ async function urunHazirMi(c, urunId, olcumKurali = "YOK") {
+   const r = await bir(
+     c,
+-    `SELECT (SELECT count(*) FROM recete WHERE urun_id = $1) AS recete,
++    `SELECT (SELECT count(*) FROM recete_surum s JOIN recete_kalem k ON k.surum_id = s.id WHERE s.urun_id = $1 AND s.gecerli) AS recete,
+             (SELECT count(*) FROM karakteristik WHERE urun_id = $1 AND asama = 'ILK_PARCA' AND aktif) AS ilk_parca,
+             (SELECT count(*) FROM karakteristik WHERE urun_id = $1 AND asama = 'METRAJ' AND aktif) AS metraj,
+             (SELECT count(*) FROM karakteristik WHERE urun_id = $1 AND asama = 'PROSES' AND aktif) AS proses`,
+diff --git a/backend/src/services/recete.js b/backend/src/services/recete.js
+new file mode 100644
+index 0000000..2a1b5eb
+--- /dev/null
++++ b/backend/src/services/recete.js
+@@ -0,0 +1,189 @@
++// Recete (17 Aralik 2026, Tanimlar Paket B).
++//
++// Urunun recetesi surumludur: her kayit yeni surum (Rev), eskisi silinmez. Bir urun birden fazla hammaddeyle
++// (farkli gramajlarla) uretilir. Recete iki turlu girilir:
++//   GRAM : her satirin gram / birim (m) degeri yazilir; oran (%) hesaplanir.
++//   YUZDE: toplam gram / birim + her satirin yuzdesi yazilir; gram hesaplanir (yuzdeler toplami 100 olmali).
++//          Ornek: toplam 19 g/m, PA6 %99, boya %1 -> 18,81 + 0,19 g/m.
++// Fire payi (%) isteğe baglidir: yalnizca hammadde IHTIYACINI buyutur (ihtiyac = miktar x gram x (1 + fire/100)).
++// Miktar dengesi (beklenen metre) gram/metre ile yapilir, fire payindan etkilenmez.
++//
++// Is emri acilirken recete is emrine KOPYALANIR (is_emri_recete). Sef bu ise ozel recete girebilir (gerekceli).
++// Bobin baglama kontrolu, miktar dengesi, ihtiyac ve el terminali is emrinin kendi recetesini kullanir.
++const { bir } = require("../config/db");
++const { hatalar } = require("../lib/hata");
++const { izYaz } = require("./iz");
++const { yuvarla } = require("../lib/miktar");
++
++const g4 = (n) => yuvarla(n, 4); // gram: 0,0001 g hassasiyet
++
++// Urunun gecerli recetesi: { surum, kalemler: [{ malzeme_id, kod, ad, gram_metre, oran_yuzde, sira }] } ya da null
++async function gecerliRecete(c, urunId) {
++  const surum = await bir(c, "SELECT * FROM recete_surum WHERE urun_id = $1 AND gecerli", [urunId]);
++  if (!surum) return null;
++  const k = await c.query(
++    `SELECT k.malzeme_id, m.kod, m.ad, m.aktif AS malzeme_aktif, k.gram_metre, k.oran_yuzde, k.sira
++       FROM recete_kalem k JOIN malzeme m ON m.id = k.malzeme_id WHERE k.surum_id = $1 ORDER BY k.sira, m.kod`,
++    [surum.id],
++  );
++  return { surum, kalemler: k.rows };
++}
++
++// Is emrinin (aktif) recetesi
++async function isEmriRecetesi(c, isEmriId) {
++  const r = await c.query(
++    `SELECT r.malzeme_id, m.kod, m.ad, r.gram_metre, r.sira
++       FROM is_emri_recete r JOIN malzeme m ON m.id = r.malzeme_id
++      WHERE r.is_emri_id = $1 AND r.aktif ORDER BY r.sira, m.kod`,
++    [isEmriId],
++  );
++  return r.rows;
++}
++
++// Hammadde ihtiyaci (kg): miktar x gram / 1000, fire payiyla buyutulmus
++function ihtiyac(kalemler, miktar, fireYuzde) {
++  const kat = 1 + (Number(fireYuzde) || 0) / 100;
++  return kalemler.map((k) => ({
++    malzemeId: k.malzeme_id, kod: k.kod, ad: k.ad, gramMetre: Number(k.gram_metre),
++    netKg: yuvarla((Number(miktar) * Number(k.gram_metre)) / 1000, 2),
++    ihtiyacKg: yuvarla(((Number(miktar) * Number(k.gram_metre)) / 1000) * kat, 2),
++  }));
++}
++
++const sayiOku = (v, ad) => {
++  if (v === undefined || v === null || v === "") return null;
++  const n = typeof v === "string" ? Number(v.replace(",", ".")) : Number(v);
++  if (!Number.isFinite(n)) throw hatalar.gecersiz(`${ad} sayi olmali`);
++  return n;
++};
++
++function fireOku(v) {
++  const f = sayiOku(v, "Fire payi");
++  if (f === null) return null;
++  if (f < 0 || f >= 100) throw hatalar.gecersiz("Fire payi 0 ile 100 arasinda olmali (ornek: 3)");
++  return yuvarla(f, 2);
++}
++
++// Gelen satirlari dogrular ve gram/metre'ye cevirir.
++// govde: { giris: 'GRAM'|'YUZDE', toplamGram?, kalemler: [{ malzemeId, gramMetre?, oranYuzde? }] }
++async function kalemleriOku(c, F, govde) {
++  const giris = govde.giris === "YUZDE" ? "YUZDE" : "GRAM";
++  const ham = Array.isArray(govde.kalemler) ? govde.kalemler : null;
++  if (!ham || !ham.length) throw hatalar.gecersiz("Recetede en az bir hammadde olmali");
++  if (ham.length > 20) throw hatalar.gecersiz("Recetede en fazla 20 hammadde olabilir");
++  const toplamGram = giris === "YUZDE" ? sayiOku(govde.toplamGram, "Toplam gram") : null;
++  if (giris === "YUZDE" && !(toplamGram > 0)) throw hatalar.gecersiz("Yuzdeyle giriste toplam gram / birim zorunlu (ornek: 19)");
++  const gorulen = new Set();
++  const kalemler = [];
++  for (const [i, x] of ham.entries()) {
++    const malzemeId = String(x?.malzemeId || "").trim();
++    if (!malzemeId) throw hatalar.gecersiz(`${i + 1}. satirda hammadde secilmedi`);
++    if (gorulen.has(malzemeId)) throw hatalar.gecersiz("Ayni hammadde recetede iki kez olamaz");
++    gorulen.add(malzemeId);
++    const m = await bir(c, "SELECT id, kod, ad, aktif FROM malzeme WHERE id = $1 AND firma_id = $2", [malzemeId, F]);
++    if (!m) throw hatalar.gecersiz(`${i + 1}. satirdaki hammadde bulunamadi`);
++    let gram;
++    let oran = null;
++    if (giris === "YUZDE") {
++      oran = sayiOku(x.oranYuzde, `${m.kod} orani`);
++      if (!(oran > 0) || oran > 100) throw hatalar.gecersiz(`${m.kod}: oran 0'dan buyuk, en fazla 100 olmali`);
++      gram = g4((toplamGram * oran) / 100);
++    } else {
++      gram = sayiOku(x.gramMetre, `${m.kod} gram`);
++      if (!(gram > 0)) throw hatalar.gecersiz(`${m.kod}: gram sifirdan buyuk olmali`);
++      gram = g4(gram);
++    }
++    if (!(gram > 0)) throw hatalar.gecersiz(`${m.kod}: hesaplanan gram sifir; orani buyutun`);
++    kalemler.push({ malzeme_id: m.id, kod: m.kod, ad: m.ad, malzeme_aktif: m.aktif, gram_metre: gram, oran_yuzde: oran, sira: i + 1 });
++  }
++  if (giris === "YUZDE") {
++    const t = yuvarla(kalemler.reduce((a, k) => a + k.oran_yuzde, 0), 4);
++    if (Math.abs(t - 100) > 0.001) throw hatalar.engel(`Oranlarin toplami %${t}; %100 olmali`, "ORAN_TUTMUYOR");
++  }
++  return { giris, toplamGram: toplamGram === null ? null : g4(toplamGram), kalemler };
++}
++
++const ozet = (kalemler) => kalemler.map((k) => `${k.kod} ${Number(k.gram_metre)}`).join(" + ");
++const ayniMi = (a, b) =>
++  a.length === b.length && a.every((x) => b.some((y) => y.malzeme_id === x.malzeme_id && Math.abs(Number(y.gram_metre) - Number(x.gram_metre)) < 0.00005));
++
++// Urunun recetesini kaydeder: yeni surum olur, oncekinin gecerliligi biter. Pasif hammadde yeni receteye eklenemez.
++async function receteKaydet(c, ctx, urunId, govde) {
++  const F = ctx.firmaId;
++  const urun = await bir(c, "SELECT id, kod, aktif FROM urun WHERE id = $1 AND firma_id = $2 FOR UPDATE", [urunId, F]);
++  if (!urun) throw hatalar.bulunamadi("Urun bulunamadi");
++  const { giris, toplamGram, kalemler } = await kalemleriOku(c, F, govde);
++  const pasif = kalemler.filter((k) => !k.malzeme_aktif);
++  if (pasif.length) throw hatalar.gecersiz(`Pasif hammadde receteye eklenemez: ${pasif.map((k) => k.kod).join(", ")}`);
++  const fire = fireOku(govde.fireYuzde);
++  const onceki = await gecerliRecete(c, urun.id);
++  const gerekce = govde.gerekce ? String(govde.gerekce).trim().slice(0, 1000) : null;
++  if (onceki) {
++    if (!gerekce || gerekce.length < 3) throw hatalar.gecersiz("Recete degisikliginde gerekce zorunlu (en az 3 karakter)");
++    const ayniFire = (Number(onceki.surum.fire_yuzde) || 0) === (fire || 0);
++    if (ayniMi(onceki.kalemler, kalemler) && ayniFire && onceki.surum.giris === giris) throw hatalar.gecersiz("Degisiklik yok");
++    await c.query("UPDATE recete_surum SET gecerli = false WHERE id = $1", [onceki.surum.id]);
++  }
++  const no = await bir(c, "SELECT COALESCE(max(surum_no), 0) + 1 AS n FROM recete_surum WHERE urun_id = $1", [urun.id]);
++  const surum = await bir(
++    c,
++    `INSERT INTO recete_surum (firma_id, urun_id, surum_no, fire_yuzde, giris, toplam_gram, gerekce, olusturan)
++     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
++    [F, urun.id, no.n, fire, giris, toplamGram, gerekce, ctx.kullaniciId || null],
++  );
++  for (const k of kalemler) {
++    await c.query(
++      "INSERT INTO recete_kalem (firma_id, surum_id, malzeme_id, gram_metre, oran_yuzde, sira) VALUES ($1,$2,$3,$4,$5,$6)",
++      [F, surum.id, k.malzeme_id, k.gram_metre, k.oran_yuzde, k.sira],
++    );
++  }
++  await izYaz(c, ctx, {
++    tablo: "recete_surum", kayitId: surum.id, islem: onceki ? "GUNCELLEME" : "EKLEME",
++    degisiklikler: [{
++      alan: "recete",
++      eski: onceki ? `Rev ${onceki.surum.surum_no}: ${ozet(onceki.kalemler)}${onceki.surum.fire_yuzde ? ` (fire %${Number(onceki.surum.fire_yuzde)})` : ""}` : null,
++      yeni: `${urun.kod} Rev ${surum.surum_no}: ${ozet(kalemler)}${fire ? ` (fire %${fire})` : ""}`,
++    }],
++    gerekce,
++  });
++  return { surum, kalemler };
++}
++
++// Is emrine recete yazar (acilista ya da baslamadan once degisince). Onceki satirlar pasife alinir (silinmez).
++// ozel: { kalemler: [{ malzemeId, gramMetre }], fireYuzde?, gerekce? } verilmezse urunun gecerli recetesi kopyalanir.
++// Standarttan farkliysa recete_ozel = true ve gerekce zorunlu.
++async function isEmriReceteYaz(c, ctx, ie, urunId, ozel) {
++  const F = ctx.firmaId;
++  const std = await gecerliRecete(c, urunId);
++  if (!std || !std.kalemler.length) throw hatalar.engel("Urunun recetesi yok. Tanimlar -> Receteler'den ekleyin.", "URUN_KARTI_EKSIK");
++  let kalemler = std.kalemler;
++  let fire = std.surum.fire_yuzde === null ? null : Number(std.surum.fire_yuzde);
++  let farkli = false;
++  let gerekce = null;
++  if (ozel) {
++    const okunan = await kalemleriOku(c, F, { giris: "GRAM", kalemler: ozel.kalemler });
++    const yeniFire = "fireYuzde" in ozel ? fireOku(ozel.fireYuzde) : fire;
++    farkli = !ayniMi(std.kalemler, okunan.kalemler) || (yeniFire || 0) !== (fire || 0);
++    if (farkli) {
++      const pasif = okunan.kalemler.filter((k) => !k.malzeme_aktif && !std.kalemler.some((s) => s.malzeme_id === k.malzeme_id));
++      if (pasif.length) throw hatalar.gecersiz(`Pasif hammadde secilemez: ${pasif.map((k) => k.kod).join(", ")}`);
++      gerekce = ozel.gerekce ? String(ozel.gerekce).trim().slice(0, 1000) : "";
++      if (gerekce.length < 5) throw hatalar.gecersiz("Standart receteden farkli recetede gerekce zorunlu (en az 5 karakter)");
++    }
++    kalemler = okunan.kalemler;
++    fire = yeniFire;
++  }
++  await c.query("UPDATE is_emri_recete SET aktif = false WHERE is_emri_id = $1 AND aktif", [ie.id]);
++  for (const k of kalemler) {
++    await c.query(
++      "INSERT INTO is_emri_recete (firma_id, is_emri_id, malzeme_id, gram_metre, sira) VALUES ($1,$2,$3,$4,$5)",
++      [F, ie.id, k.malzeme_id, k.gram_metre, k.sira],
++    );
++  }
++  await c.query("UPDATE is_emri SET recete_surum_id = $2, recete_ozel = $3, recete_gerekce = $4, fire_yuzde = $5 WHERE id = $1", [
++    ie.id, std.surum.id, farkli, farkli ? gerekce : null, fire,
++  ]);
++  return { kalemler, fireYuzde: fire, ozel: farkli, gerekce, surumNo: std.surum.surum_no, ozet: ozet(kalemler) };
++}
++
++module.exports = { gecerliRecete, isEmriRecetesi, ihtiyac, receteKaydet, isEmriReceteYaz, kalemleriOku, fireOku };
+diff --git a/backend/src/services/terminal-islem.js b/backend/src/services/terminal-islem.js
+index a4c42c3..abff041 100644
+--- a/backend/src/services/terminal-islem.js
++++ b/backend/src/services/terminal-islem.js
+@@ -194,8 +194,8 @@ async function bobinOkutma(ctx, ie, b) {
+         return red("LOT TÜKENDİ", [...bobin, "Bobinde malzeme kalmamış"]);
+       case "RECETE_DISI": {
+         const rc = await pool.query(
+-          "SELECT m.ad FROM recete r JOIN malzeme m ON m.id = r.malzeme_id WHERE r.urun_id = $1 ORDER BY r.gram_metre DESC, m.ad",
+-          [ie.urun_id],
++          "SELECT m.ad FROM is_emri_recete r JOIN malzeme m ON m.id = r.malzeme_id WHERE r.is_emri_id = $1 AND r.aktif ORDER BY r.gram_metre DESC, m.ad",
++          [ie.id],
+         );
+         const beklenen = rc.rows.map((x) => x.ad).join(", ");
+         return red("YANLIŞ MALZEME", [...bobin, "Bu ürünün reçetesinde yok", ...(beklenen ? [`Beklenen: ${beklenen}`] : [])]);
+diff --git a/backend/src/services/terminal-veri.js b/backend/src/services/terminal-veri.js
+index fcc56ce..33befbb 100644
+--- a/backend/src/services/terminal-veri.js
++++ b/backend/src/services/terminal-veri.js
+@@ -90,7 +90,7 @@ async function isEmriBul(db, F, id) {
+ // ---- Akis adimlari: is emrinin o anki halinden hesaplanir (kurallar: terminal-kurallar.js -> AKIS) ----
+ async function akis(db, ie) {
+   const [recete, baglanan, ilkParca] = await Promise.all([
+-    db.query("SELECT DISTINCT malzeme_id FROM recete WHERE urun_id = $1", [ie.urun_id]),
++    db.query("SELECT DISTINCT malzeme_id FROM is_emri_recete WHERE is_emri_id = $1 AND aktif", [ie.id]),
+     db.query(
+       `SELECT DISTINCT b.malzeme_id FROM is_emri_baglama g JOIN birim b ON b.id = g.birim_id WHERE g.is_emri_id = $1`,
+       [ie.id],
+@@ -130,22 +130,27 @@ async function akis(db, ie) {
+ // ---- Malzeme: gereken / baglanan kg ve hattaki bobinler ----
+ async function malzeme(db, ie, q) {
+   const [recete, bagli, hatta, depoda] = await Promise.all([
+-    db.query("SELECT malzeme_id, gram_metre FROM recete WHERE urun_id = $1", [ie.urun_id]),
++    // Is emrinin kendi recetesi; fire payi varsa gereken kg onunla buyur
++    db.query(
++      `SELECT r.malzeme_id, r.gram_metre, ie.fire_yuzde FROM is_emri_recete r JOIN is_emri ie ON ie.id = r.is_emri_id
++        WHERE r.is_emri_id = $1 AND r.aktif`,
++      [ie.id],
++    ),
+     db.query(
+       `SELECT b.barkod, b.miktar, b.olcu_birimi, b.yer, g.baglama_miktari, m.ad AS malzeme_ad
+          FROM is_emri_baglama g JOIN birim b ON b.id = g.birim_id LEFT JOIN malzeme m ON m.id = b.malzeme_id
+         WHERE g.is_emri_id = $1 AND g.cikarma_zamani IS NULL ORDER BY g.baglama_zamani`,
+       [ie.id],
+     ),
+-    // Hatta (makinenin yaninda) duran, bu urunun recetesindeki malzemeden, henuz baglanmamis bobinler
++    // Hatta (makinenin yaninda) duran, bu isin recetesindeki malzemeden, henuz baglanmamis bobinler
+     db.query(
+       `SELECT b.barkod, b.miktar, b.olcu_birimi, b.yer, m.ad AS malzeme_ad
+          FROM birim b LEFT JOIN malzeme m ON m.id = b.malzeme_id
+         WHERE b.firma_id = $1 AND b.tip = 'RM' AND b.durum = 'KABUL' AND NOT b.bloke AND b.yer = $2
+-          AND b.malzeme_id IN (SELECT malzeme_id FROM recete WHERE urun_id = $3)
++          AND b.malzeme_id IN (SELECT malzeme_id FROM is_emri_recete WHERE is_emri_id = $3 AND aktif)
+           AND NOT EXISTS (SELECT 1 FROM is_emri_baglama g WHERE g.birim_id = b.id AND g.cikarma_zamani IS NULL)
+         ORDER BY b.barkod`,
+-      [ie.firma_id, `HAT:${ie.makine_kod}`, ie.urun_id],
++      [ie.firma_id, `HAT:${ie.makine_kod}`, ie.id],
+     ),
+     // Depoda duran uygun bobinler: operator nereden alacagini gorsun (en eski once)
+     db.query(
+@@ -153,10 +158,10 @@ async function malzeme(db, ie, q) {
+          FROM birim b LEFT JOIN malzeme m ON m.id = b.malzeme_id
+         WHERE b.firma_id = $1 AND b.tip = 'RM' AND b.durum = 'KABUL' AND NOT b.bloke AND b.miktar > 0
+           AND (b.yer = 'DEPO' OR b.yer LIKE 'DEPO:%')
+-          AND b.malzeme_id IN (SELECT malzeme_id FROM recete WHERE urun_id = $2)
++          AND b.malzeme_id IN (SELECT malzeme_id FROM is_emri_recete WHERE is_emri_id = $2 AND aktif)
+           AND NOT EXISTS (SELECT 1 FROM is_emri_baglama g WHERE g.birim_id = b.id AND g.cikarma_zamani IS NULL)
+         ORDER BY b.olusturma_zamani, b.barkod LIMIT $3`,
+-      [ie.firma_id, ie.urun_id, K.MALZEME_DEPO_EN_COK],
++      [ie.firma_id, ie.id, K.MALZEME_DEPO_EN_COK],
+     ),
+   ]);
+   const raf = (yer) => (yer ? String(yer).replace(/^DEPO:/, "").replace(/^HAT:/, "Hat ").replace(/^DEPO$/, "Depo") : "");
+@@ -170,8 +175,9 @@ async function malzeme(db, ie, q) {
+   });
+   const D = K.MALZEME_DURUM;
+   const kayitlar = [...bagli.rows.map((b) => satir(b, D.bagli)), ...hatta.rows.map((b) => satir(b, D.hatta)), ...depoda.rows.map((b) => satir(b, D.depoda))];
+-  // Recete gram/metre; urun metre ile planlanir -> kg
+-  const gereken = n1(recete.rows.reduce((t, r) => t + Number(r.gram_metre) * Number(ie.hedef_miktar), 0) / 1000);
++  // Recete gram/metre; urun metre ile planlanir -> kg (fire payi varsa: x (1 + fire/100))
++  const fireKat = 1 + (Number(recete.rows[0]?.fire_yuzde) || 0) / 100;
++  const gereken = n1((recete.rows.reduce((t, r) => t + Number(r.gram_metre) * Number(ie.hedef_miktar), 0) / 1000) * fireKat);
+   const okutulan = n1(bagli.rows.reduce((t, b) => t + Number(b.baglama_miktari || 0), 0));
+   return { gereken, okutulan, birim: "kg", toplam: kayitlar.length, kayitlar: sayfala(kayitlar, q) };
+ }
+diff --git a/frontend/src/components/izle/MiktarDengesi.tsx b/frontend/src/components/izle/MiktarDengesi.tsx
+index 316a862..7e3e254 100644
+--- a/frontend/src/components/izle/MiktarDengesi.tsx
++++ b/frontend/src/components/izle/MiktarDengesi.tsx
+@@ -201,7 +201,7 @@ export function UretimLotuOzeti({ u, onBarkod }: { u: any; onBarkod?: (b: string
+             <div className="mt-4 space-y-1 rounded-lg bg-tas-50 px-4 py-3 text-sm text-tas-600 ring-1 ring-tas-100">
+               {(ied.kalemler || []).map((k: any) => (
+                 <div key={k.malzeme}>
+-                  {k.malzeme}: {sayi(k.tuketilenKg, 3)} kg kullanıldı ÷ reçetede {k.gramMetre} g/m = <b className="text-murekkep">{sayi(k.beklenenMetraj)} {b} çıkmalıydı</b>
++                  {k.malzeme}: {sayi(k.tuketilenKg, 3)} kg kullanıldı ÷ işin reçetesinde {k.gramMetre} g/m = <b className="text-murekkep">{sayi(k.beklenenMetraj)} {b} çıkmalıydı</b>
+                 </div>
+               ))}
+               <div>
+diff --git a/frontend/src/components/recete/ReceteDuzenleyici.tsx b/frontend/src/components/recete/ReceteDuzenleyici.tsx
+new file mode 100644
+index 0000000..77468e3
+--- /dev/null
++++ b/frontend/src/components/recete/ReceteDuzenleyici.tsx
+@@ -0,0 +1,188 @@
++// Recete satirlari: hammadde ekle / cikar, gram ya da yuzde ile gir, canli hesap (17 Aralik 2026, Paket B).
++// Tanimlar -> Receteler, Yeni is emri ve is emri ayrintisi ayni parcayi kullanir.
++//   GRAM : her satira "1 birimde kac gram" yazilir; oran (%) kendiliginden hesaplanir.
++//   YUZDE: toplam gram / birim + her satirin yuzdesi yazilir; gram hesaplanir (yuzdeler toplami 100 olmali).
++// Fire payi isteğe baglidir: yalnizca hammadde ihtiyacini buyutur, miktar dengesini degistirmez.
++// Kesin hesap kayitta sunucuda yapilir; buradaki rakamlar on bilgidir.
++import { Plus, X } from "lucide-react";
++import { girdi } from "@/components/iso/FormParcalari";
++import { SoruIsareti } from "@/components/iso/Ipucu";
++import { sayi, tr } from "@/lib/sozluk";
++import { cn } from "@/lib/utils";
++
++export type ReceteSatiri = { malzemeId: string; deger: string };
++export type ReceteModu = "GRAM" | "YUZDE";
++export type MalzemeSecenegi = { id: string; kod: string; ad: string; aktif?: boolean };
++
++export const sayiOku = (v: string | number | null | undefined) => {
++  if (v === null || v === undefined || String(v).trim() === "") return NaN;
++  return Number(String(v).replace(",", "."));
++};
++const yuvarla = (n: number, h = 4) => Math.round(n * 10 ** h) / 10 ** h;
++// Sayiyi kutuya Turkce yazar (virgulle): 0.19 -> "0,19"
++export const yaz = (n: number | string | null | undefined) => (n === null || n === undefined ? "" : String(n).replace(".", ","));
++
++// Satirlarin gram / birim karsiligi
++export function gramlar(satirlar: ReceteSatiri[], mod: ReceteModu, toplamGram: string) {
++  const top = sayiOku(toplamGram);
++  return satirlar.map((s) => {
++    const v = sayiOku(s.deger);
++    if (!(v > 0)) return NaN;
++    return mod === "YUZDE" ? (top > 0 ? yuvarla((top * v) / 100) : NaN) : yuvarla(v);
++  });
++}
++
++// Formun dogru olup olmadigi: dogruysa null, degilse kisa aciklama
++export function receteHatasi(satirlar: ReceteSatiri[], mod: ReceteModu, toplamGram: string, fire: string | null) {
++  if (!satirlar.length) return "En az bir hammadde ekleyin.";
++  if (satirlar.some((s) => !s.malzemeId)) return "Her satırda hammadde seçin.";
++  if (new Set(satirlar.map((s) => s.malzemeId)).size !== satirlar.length) return "Aynı hammadde iki kez yazılmış.";
++  if (mod === "YUZDE" && !(sayiOku(toplamGram) > 0)) return "Toplam gramı yazın (1 birimdeki toplam gram).";
++  if (satirlar.some((s) => !(sayiOku(s.deger) > 0))) return mod === "YUZDE" ? "Her satıra 0'dan büyük bir yüzde yazın." : "Her satıra 0'dan büyük bir gram yazın.";
++  if (mod === "YUZDE") {
++    const t = yuvarla(satirlar.reduce((a, s) => a + sayiOku(s.deger), 0));
++    if (Math.abs(t - 100) > 0.001) return `Yüzdelerin toplamı %${sayi(t, 3)}; %100 olmalı.`;
++  }
++  if (fire !== null) {
++    const f = sayiOku(fire);
++    if (!(f >= 0 && f < 100)) return "Fire payı 0 ile 100 arasında olmalı.";
++  }
++  return null;
++}
++
++export function ReceteTablosu({
++  satirlar, setSatirlar, malzemeler, mod, toplamGram, birim, miktar, fire, salt,
++}: {
++  satirlar: ReceteSatiri[];
++  setSatirlar?: (s: ReceteSatiri[]) => void;
++  malzemeler: MalzemeSecenegi[];
++  mod: ReceteModu;
++  toplamGram: string;
++  birim: string;
++  miktar?: number; // verilirse "bu iş için" kg sutunu (fire payiyla)
++  fire?: string | null;
++  salt?: boolean;
++}) {
++  const g = gramlar(satirlar, mod, toplamGram);
++  const toplam = g.reduce((a, x) => a + (Number.isFinite(x) ? x : 0), 0);
++  const fireKat = 1 + (fire !== null && fire !== undefined && sayiOku(fire) > 0 ? sayiOku(fire) / 100 : 0);
++  const yuzdeToplam = satirlar.reduce((a, s) => a + (sayiOku(s.deger) || 0), 0);
++  const degistir = (i: number, d: Partial<ReceteSatiri>) => setSatirlar?.(satirlar.map((s, j) => (j === i ? { ...s, ...d } : s)));
++  const kg = (gram: number) => (miktar ? (miktar * gram * fireKat) / 1000 : gram); // 1000 birim icin kg = gram
++  const kgBaslik = miktar ? `Bu iş için (kg)${fireKat > 1 ? " fire dahil" : ""}` : `1000 ${birim} için (kg)`;
++  return (
++    <div className="overflow-x-auto rounded-lg border border-tas-200">
++      <table className="w-full text-sm">
++        <thead>
++          <tr className="border-b border-tas-200 bg-tas-50 text-left text-[11px] font-bold uppercase tracking-wider text-tas-500">
++            <th className="px-3 py-2">Hammadde</th>
++            <th className="whitespace-nowrap px-3 py-2 text-right">
++              {mod === "YUZDE" ? "Oran (%)" : `Gram / ${birim}`}
++              <SoruIsareti metin={mod === "YUZDE" ? "Bu hammaddenin toplam içindeki payı. Yüzdelerin toplamı 100 olmalı." : `Ürünün 1 ${birim}'sinde bu hammaddeden kaç gram var.`} />
++            </th>
++            <th className="whitespace-nowrap px-3 py-2 text-right">{mod === "YUZDE" ? `Gram / ${birim}` : "Oran (%)"}</th>
++            <th className="whitespace-nowrap px-3 py-2 text-right">
++              {kgBaslik}
++              <SoruIsareti
++                metin={miktar ? `Planlanan miktar × gram ÷ 1000${fireKat > 1 ? " × (1 + fire payı)" : ""}.` : `1000 ${birim} üretmek için gereken kg (fire payı hariç).`}
++              />
++            </th>
++            {!salt && <th className="w-8" />}
++          </tr>
++        </thead>
++        <tbody className="divide-y divide-tas-100">
++          {satirlar.map((s, i) => {
++            const m = malzemeler.find((x) => x.id === s.malzemeId);
++            const ikinci = mod === "YUZDE" ? g[i] : toplam > 0 && Number.isFinite(g[i]) ? (g[i] / toplam) * 100 : NaN;
++            return (
++              <tr key={i}>
++                <td className="px-3 py-1.5">
++                  {salt ? (
++                    <span>
++                      <b className="font-mono text-xs">{m?.kod || "?"}</b> <span className="text-tas-500">{tr(m?.ad)}</span>
++                    </span>
++                  ) : (
++                    <select className={cn(girdi, "h-9 min-w-[200px]")} value={s.malzemeId} onChange={(e) => degistir(i, { malzemeId: e.target.value })}>
++                      <option value="">Hammadde seçin</option>
++                      {malzemeler
++                        .filter((x) => x.aktif !== false || x.id === s.malzemeId)
++                        .map((x) => (
++                          <option key={x.id} value={x.id} disabled={x.id !== s.malzemeId && satirlar.some((y) => y.malzemeId === x.id)}>
++                            {x.kod} — {tr(x.ad)}
++                            {x.aktif === false ? " (pasif)" : ""}
++                          </option>
++                        ))}
++                    </select>
++                  )}
++                </td>
++                <td className="px-3 py-1.5 text-right">
++                  {salt ? (
++                    <span className="sayi">{sayi(sayiOku(s.deger), 4)}</span>
++                  ) : (
++                    <input className={cn(girdi, "h-9 w-28 text-right")} inputMode="decimal" value={s.deger} onChange={(e) => degistir(i, { deger: e.target.value })} placeholder={mod === "YUZDE" ? "%" : "g"} />
++                  )}
++                </td>
++                <td className="sayi whitespace-nowrap px-3 py-1.5 text-right text-tas-500">{Number.isFinite(ikinci) ? sayi(ikinci, mod === "YUZDE" ? 4 : 2) : "–"}</td>
++                <td className="sayi whitespace-nowrap px-3 py-1.5 text-right">{Number.isFinite(g[i]) ? sayi(kg(g[i]), 2) : "–"}</td>
++                {!salt && (
++                  <td className="px-1 py-1.5">
++                    <button type="button" title="Bu satırı çıkar" onClick={() => setSatirlar?.(satirlar.filter((_, j) => j !== i))} className="rounded p-1 text-tas-400 hover:bg-unity-acik hover:text-unity">
++                      <X className="h-4 w-4" />
++                    </button>
++                  </td>
++                )}
++              </tr>
++            );
++          })}
++        </tbody>
++        <tfoot>
++          <tr className="border-t border-tas-200 bg-tas-50 text-xs font-semibold text-murekkep">
++            <td className="px-3 py-2">
++              {!salt && (
++                <button
++                  type="button"
++                  onClick={() => setSatirlar?.([...satirlar, { malzemeId: "", deger: "" }])}
++                  className="flex items-center gap-1 rounded-md border border-dashed border-tas-300 px-2.5 py-1 text-xs font-semibold text-tas-600 hover:border-unity hover:text-unity"
++                >
++                  <Plus className="h-3.5 w-3.5" /> Hammadde ekle
++                </button>
++              )}
++              {salt && "Toplam"}
++            </td>
++            <td className={cn("sayi px-3 py-2 text-right", mod === "YUZDE" && Math.abs(yuzdeToplam - 100) > 0.001 && "text-unity")}>
++              {mod === "YUZDE" ? `%${sayi(yuzdeToplam, 4)}` : `${sayi(toplam, 4)} g`}
++            </td>
++            <td className="sayi px-3 py-2 text-right text-tas-500">{mod === "YUZDE" ? `${sayi(toplam, 4)} g` : toplam > 0 ? "%100" : "–"}</td>
++            <td className="sayi px-3 py-2 text-right">{sayi(kg(toplam), 2)}</td>
++            {!salt && <td />}
++          </tr>
++        </tfoot>
++      </table>
++    </div>
++  );
++}
++
++// Fire payi: isteğe bagli; isaretlenmezse hesaba girmez
++export function FireAlani({ fire, setFire }: { fire: string | null; setFire: (f: string | null) => void }) {
++  return (
++    <div className="flex flex-wrap items-center gap-3 rounded-lg border border-tas-200 px-3 py-2">
++      <label className="flex cursor-pointer items-center gap-2 text-sm text-murekkep">
++        <input type="checkbox" className="h-4 w-4 accent-unity" checked={fire !== null} onChange={(e) => setFire(e.target.checked ? "" : null)} />
++        Fire payı eklensin
++        <SoruIsareti metin="İsteğe bağlı. İşaretlerseniz hammadde ihtiyacı bu oranda fazla hesaplanır (ör. %3: 100 kg yerine 103 kg). Miktar dengesini (beklenen metre) değiştirmez." />
++      </label>
++      {fire !== null && (
++        <span className="flex items-center gap-1 text-sm">
++          %
++          <input className={cn(girdi, "h-9 w-20 text-right")} inputMode="decimal" autoFocus value={fire} onChange={(e) => setFire(e.target.value)} placeholder="3" />
++        </span>
++      )}
++    </div>
++  );
++}
++
++// Iki recete ayni mi (gram, hammadde ve fire)
++export function ayniRecete(a: { malzemeId: string; gram: number }[], b: { malzemeId: string; gram: number }[], fireA: number | null, fireB: number | null) {
++  if ((fireA || 0) !== (fireB || 0) || a.length !== b.length) return false;
++  return a.every((x) => b.some((y) => y.malzemeId === x.malzemeId && Math.abs(y.gram - x.gram) < 0.00005));
++}
+diff --git a/frontend/src/components/tanimlar/Receteler.tsx b/frontend/src/components/tanimlar/Receteler.tsx
+new file mode 100644
+index 0000000..be5c8d9
+--- /dev/null
++++ b/frontend/src/components/tanimlar/Receteler.tsx
+@@ -0,0 +1,333 @@
++// Tanimlar -> Receteler (17 Aralik 2026, Paket B).
++// Urun basina tek kart satiri: gecerli surum (Rev), hammaddeler, gram / birim, fire payi, kim / ne zaman.
++// Her kayit YENI surum olur; eskisi silinmez (Gecmis). Acik is emirleri etkilenmez: her is emri acildigi andaki
++// recetenin kopyasini tasir. Degistirme yalnizca yoneticide.
++import { useMemo, useState } from "react";
++import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
++import { History, Loader2, Pencil, Plus, Search } from "lucide-react";
++import { toast } from "sonner";
++import { Alan, PencereBasligi, girdi } from "@/components/iso/FormParcalari";
++import { AciklamaliYazi, SoruIsareti } from "@/components/iso/Ipucu";
++import { Button } from "@/components/ui/button";
++import { Dialog, DialogContent } from "@/components/ui/dialog";
++import { api, hataMesaji } from "@/lib/api";
++import { sayi, tarihSaat, tr } from "@/lib/sozluk";
++import { cn } from "@/lib/utils";
++import { FireAlani, ReceteTablosu, gramlar, receteHatasi, sayiOku, yaz, type MalzemeSecenegi, type ReceteModu, type ReceteSatiri } from "@/components/recete/ReceteDuzenleyici";
++
++type Kalem = { malzemeId: string; malzemeKod: string; malzemeAd: string; malzemeAktif: boolean; gramMetre: number; oranYuzde: number | null; sira: number };
++type Surum = {
++  id: string; surumNo: number; gecerli: boolean; fireYuzde: number | null; giris: ReceteModu; toplamGram: number | null;
++  gerekce: string | null; olusturanAd: string | null; olusturmaZamani: string; isEmriSayisi: number; kalemler: Kalem[];
++};
++type Urun = { id: string; kod: string; ad: string; olcuBirimi: string; aktif: boolean };
++type Satir = { urun: Urun; gecerli: Surum | null; surumSayisi: number };
++
++const ACIKLAMA =
++  "Ürünün 1 biriminde (metre, kg, adet) hangi hammaddeden kaç gram var. Bir ürün birden fazla hammaddeyle (farklı gramajlarda) üretilebilir. " +
++  "Hammadde ihtiyacı ve iş emrinin miktar dengesi buna göre hesaplanır. Her kayıt yeni sürüm (Rev) olur, eskisi silinmez. " +
++  "Açık iş emirleri etkilenmez: her iş emri açıldığı andaki reçeteyi taşır.";
++
++const toplamGr = (k: Kalem[]) => k.reduce((a, x) => a + Number(x.gramMetre), 0);
++const oran = (k: Kalem, k2: Kalem[]) => (toplamGr(k2) > 0 ? (Number(k.gramMetre) / toplamGr(k2)) * 100 : 0);
++
++export function Receteler({ yonetici }: { yonetici: boolean }) {
++  const liste = useQuery({ queryKey: ["tanimlar", "receteler", "liste"], queryFn: () => api<Satir[]>("/tanimlar/receteler") });
++  const malzemeler = useQuery({ queryKey: ["tanimlar", "malzemeler", "hepsi"], queryFn: () => api<MalzemeSecenegi[]>("/tanimlar/malzemeler?hepsi=1") });
++  const [q, setQ] = useState("");
++  const [duzenle, setDuzenle] = useState<Satir | null>(null);
++  const [gecmis, setGecmis] = useState<Urun | null>(null);
++
++  const satirlar = useMemo(() => {
++    const ql = q.trim().toLocaleLowerCase("tr");
++    return (liste.data || [])
++      .filter((s) => !ql || `${s.urun.kod} ${s.urun.ad} ${(s.gecerli?.kalemler || []).map((k) => `${k.malzemeKod} ${k.malzemeAd}`).join(" ")}`.toLocaleLowerCase("tr").includes(ql))
++      .sort((a, b) => Number(b.urun.aktif) - Number(a.urun.aktif));
++  }, [liste.data, q]);
++  const recetesiz = (liste.data || []).filter((s) => s.urun.aktif && !s.gecerli).length;
++
++  return (
++    <div className="overflow-hidden rounded-xl border border-tas-200 bg-white">
++      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-tas-200 p-4">
++        <div>
++          <h2 className="font-display text-2xl font-bold italic text-murekkep">
++            Reçeteler
++            <SoruIsareti metin={ACIKLAMA} className="ml-2 [&_svg]:h-4 [&_svg]:w-4" />
++          </h2>
++          <p className="text-xs text-tas-400">
++            {(liste.data || []).length} ürün{recetesiz ? ` · ${recetesiz} ürünün reçetesi yok` : ""}
++          </p>
++        </div>
++        <div className="relative">
++          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-tas-400" />
++          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ürün ya da hammadde ara…" className={cn(girdi, "w-64 pl-9")} />
++        </div>
++      </div>
++      <div className="overflow-x-auto">
++        <table className="w-full text-sm">
++          <thead>
++            <tr className="border-b border-tas-200 bg-tas-50 text-left text-[11px] font-bold uppercase tracking-wider text-tas-500">
++              <th className="whitespace-nowrap px-4 py-3">Ürün</th>
++              <th className="whitespace-nowrap px-4 py-3">
++                Hammaddeler
++                <SoruIsareti metin="Ürünün 1 biriminde her hammaddeden kaç gram var ve toplamdaki payı (%)." />
++              </th>
++              <th className="whitespace-nowrap px-4 py-3 text-right">
++                Toplam
++                <SoruIsareti metin="1 birimdeki toplam gram. 1000 birim için gereken toplam kg ile aynı sayıdır (ör. 46 g/m → 1000 m için 46 kg)." />
++              </th>
++              <th className="whitespace-nowrap px-4 py-3 text-right">
++                Fire payı
++                <SoruIsareti metin="İsteğe bağlı. Varsa iş emrinde hammadde ihtiyacı bu oranda fazla hesaplanır. Miktar dengesini değiştirmez." />
++              </th>
++              <th className="whitespace-nowrap px-4 py-3">
++                Sürüm
++                <SoruIsareti metin="Geçerli reçete sürümü, kim ve ne zaman kaydetti. Eski sürümler Geçmiş'te durur." />
++              </th>
++              <th className="px-4 py-3 text-right">İşlem</th>
++            </tr>
++          </thead>
++          <tbody className="divide-y divide-tas-100">
++            {liste.isLoading && (
++              <tr>
++                <td colSpan={6} className="py-8 text-center">
++                  <Loader2 className="mx-auto h-5 w-5 animate-spin text-tas-400" />
++                </td>
++              </tr>
++            )}
++            {satirlar.map((s) => {
++              const g = s.gecerli;
++              const b = s.urun.olcuBirimi || "m";
++              return (
++                <tr key={s.urun.id} className={cn("align-top hover:bg-tas-50", !s.urun.aktif && "text-tas-400")}>
++                  <td className="whitespace-nowrap px-4 py-3">
++                    <div className="font-mono text-xs font-semibold text-murekkep">{s.urun.kod}</div>
++                    <div className="text-xs text-tas-500">
++                      {tr(s.urun.ad)}
++                      {!s.urun.aktif && " (pasif)"}
++                    </div>
++                  </td>
++                  <td className="px-4 py-3">
++                    {g ? (
++                      <div className="flex flex-wrap gap-1.5">
++                        {g.kalemler.map((k) => (
++                          <AciklamaliYazi key={k.malzemeId} metin={`${k.malzemeKod} — ${tr(k.malzemeAd)}${k.malzemeAktif ? "" : " (pasif)"}`}>
++                            <span className="whitespace-nowrap rounded-md bg-tas-100 px-2 py-0.5 text-xs">
++                              <b className="font-mono">{k.malzemeKod}</b> {sayi(k.gramMetre, 4)} g/{b} <span className="text-tas-400">· %{sayi(oran(k, g.kalemler), 2)}</span>
++                            </span>
++                          </AciklamaliYazi>
++                        ))}
++                      </div>
++                    ) : (
++                      <span className="rounded-full bg-sorun-acik px-2.5 py-0.5 text-xs font-semibold text-unity-koyu">Reçete yok: iş emri açılamaz</span>
++                    )}
++                  </td>
++                  <td className="sayi whitespace-nowrap px-4 py-3 text-right">{g ? `${sayi(toplamGr(g.kalemler), 4)} g/${b}` : "—"}</td>
++                  <td className="sayi whitespace-nowrap px-4 py-3 text-right">{g?.fireYuzde ? `%${sayi(g.fireYuzde, 2)}` : "—"}</td>
++                  <td className="whitespace-nowrap px-4 py-3 text-xs text-tas-500">
++                    {g ? (
++                      <>
++                        <b className="text-murekkep">Rev {g.surumNo}</b> · {tr(g.olusturanAd) || "aktarıldı"}
++                        <div>{tarihSaat(g.olusturmaZamani)}</div>
++                      </>
++                    ) : (
++                      "—"
++                    )}
++                  </td>
++                  <td className="px-4 py-2">
++                    <div className="flex justify-end gap-1.5">
++                      {yonetici && s.urun.aktif && (
++                        <button
++                          onClick={() => setDuzenle(s)}
++                          className="flex h-8 items-center gap-1 whitespace-nowrap rounded-md border border-tas-200 px-2.5 text-xs font-semibold text-tas-600 hover:border-unity hover:text-unity"
++                        >
++                          {g ? <Pencil className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />} {g ? "Değiştir" : "Reçete gir"}
++                        </button>
++                      )}
++                      {s.surumSayisi > 0 && (
++                        <button onClick={() => setGecmis(s.urun)} className="flex h-8 items-center gap-1 whitespace-nowrap rounded-md px-2.5 text-xs font-semibold text-tas-500 hover:bg-tas-100 hover:text-murekkep">
++                          <History className="h-3.5 w-3.5" /> Geçmiş ({s.surumSayisi})
++                        </button>
++                      )}
++                    </div>
++                  </td>
++                </tr>
++              );
++            })}
++            {!liste.isLoading && !satirlar.length && (
++              <tr>
++                <td colSpan={6} className="px-4 py-8 text-center text-sm text-tas-400">
++                  Kayıt yok.
++                </td>
++              </tr>
++            )}
++          </tbody>
++        </table>
++      </div>
++      {duzenle && <RecetePenceresi s={duzenle} malzemeler={malzemeler.data || []} kapat={() => setDuzenle(null)} />}
++      {gecmis && <GecmisPenceresi urun={gecmis} kapat={() => setGecmis(null)} />}
++    </div>
++  );
++}
++
++function RecetePenceresi({ s, malzemeler, kapat }: { s: Satir; malzemeler: MalzemeSecenegi[]; kapat: () => void }) {
++  const qc = useQueryClient();
++  const g = s.gecerli;
++  const b = s.urun.olcuBirimi || "m";
++  const [mod, setMod] = useState<ReceteModu>(g?.giris || "GRAM");
++  const [toplamGram, setToplamGram] = useState(g ? yaz(g.toplamGram ?? toplamGr(g.kalemler)) : "");
++  const [satirlar, setSatirlar] = useState<ReceteSatiri[]>(() =>
++    g
++      ? g.kalemler.map((k) => ({ malzemeId: k.malzemeId, deger: yaz(g.giris === "YUZDE" && k.oranYuzde !== null ? k.oranYuzde : k.gramMetre) }))
++      : [{ malzemeId: "", deger: "" }],
++  );
++  const [fire, setFire] = useState<string | null>(g?.fireYuzde ? yaz(g.fireYuzde) : null);
++  const [gerekce, setGerekce] = useState("");
++
++  // Mod degisince girilen degerler korunur: gram <-> yuzde cevrilir
++  const modDegistir = (yeni: ReceteModu) => {
++    if (yeni === mod) return;
++    const gr = gramlar(satirlar, mod, toplamGram);
++    const top = gr.reduce((a, x) => a + (Number.isFinite(x) ? x : 0), 0);
++    if (yeni === "YUZDE") {
++      setToplamGram(top > 0 ? yaz(Math.round(top * 10000) / 10000) : "");
++      setSatirlar(satirlar.map((x, i) => ({ ...x, deger: Number.isFinite(gr[i]) && top > 0 ? yaz(Math.round((gr[i] / top) * 1000000) / 10000) : "" })));
++    } else {
++      setSatirlar(satirlar.map((x, i) => ({ ...x, deger: Number.isFinite(gr[i]) ? yaz(gr[i]) : "" })));
++    }
++    setMod(yeni);
++  };
++
++  const hataMetni = receteHatasi(satirlar, mod, toplamGram, fire) || (g && gerekce.trim().length < 3 ? "Değişikliğin gerekçesini yazın." : null);
++  const m = useMutation({
++    mutationFn: () =>
++      api<{ surum: { surumNo: number }; acikIsEmirleri: string[] }>(`/tanimlar/receteler/${s.urun.id}`, {
++        govde: {
++          giris: mod,
++          toplamGram: mod === "YUZDE" ? sayiOku(toplamGram) : undefined,
++          kalemler: satirlar.map((x) => (mod === "YUZDE" ? { malzemeId: x.malzemeId, oranYuzde: sayiOku(x.deger) } : { malzemeId: x.malzemeId, gramMetre: sayiOku(x.deger) })),
++          fireYuzde: fire === null || fire.trim() === "" ? null : sayiOku(fire),
++          gerekce: gerekce.trim() || undefined,
++        },
++      }),
++    onSuccess: (c) => {
++      const acik = c.acikIsEmirleri.length ? ` Açık iş emirleri (${c.acikIsEmirleri.join(", ")}) eski reçeteyle devam eder.` : "";
++      toast.success(`${s.urun.kod} reçetesi kaydedildi: Rev ${c.surum.surumNo}.${acik}`);
++      qc.invalidateQueries({ queryKey: ["tanimlar"] });
++      kapat();
++    },
++    onError: (e) => toast.error(hataMesaji(e, "Kaydedilemedi.")),
++  });
++
++  return (
++    <Dialog open onOpenChange={(o) => !o && !m.isPending && kapat()}>
++      <DialogContent className="max-h-[92vh] max-w-3xl overflow-y-auto p-0">
++        <PencereBasligi
++          ust="Tanımlar · Reçeteler"
++          baslik={`${s.urun.kod} reçetesi`}
++          aciklama={
++            g
++              ? `Şu an geçerli: Rev ${g.surumNo}. Kaydedince Rev ${s.surumSayisi + 1} olur; eskisi silinmez. Açık iş emirleri etkilenmez, yeni iş emirleri bu reçeteyle açılır.`
++              : "Bu ürünün ilk reçetesi (Rev 1). Reçete olmadan bu ürünle iş emri açılamaz."
++          }
++        />
++        <div className="space-y-4 px-6 pb-6">
++          <div className="flex flex-wrap items-center gap-3">
++            <span className="text-xs font-semibold uppercase tracking-wider text-tas-500">
++              Nasıl gireceksiniz?
++              <SoruIsareti metin="Gram: her hammaddenin 1 birimdeki gramını yazarsınız. Yüzde: toplam gramı ve her hammaddenin payını (%) yazarsınız; gramlar hesaplanır. Hesap her iki durumda da gramla yapılır." />
++            </span>
++            <div className="flex rounded-lg border border-tas-200 p-0.5">
++              {(
++                [
++                  ["GRAM", `Gram / ${b}`],
++                  ["YUZDE", "Yüzde (%)"],
++                ] as const
++              ).map(([k, e]) => (
++                <button
++                  key={k}
++                  type="button"
++                  onClick={() => modDegistir(k)}
++                  className={cn("rounded-md px-3 py-1.5 text-sm font-semibold", mod === k ? "bg-murekkep text-white" : "text-tas-600 hover:bg-tas-100")}
++                >
++                  {e}
++                </button>
++              ))}
++            </div>
++            {mod === "YUZDE" && (
++              <label className="flex items-center gap-2 text-sm text-murekkep">
++                Toplam
++                <input className={cn(girdi, "h-9 w-24 text-right")} inputMode="decimal" value={toplamGram} onChange={(e) => setToplamGram(e.target.value)} placeholder="19" />
++                g / {b}
++              </label>
++            )}
++          </div>
++          <ReceteTablosu satirlar={satirlar} setSatirlar={setSatirlar} malzemeler={malzemeler} mod={mod} toplamGram={toplamGram} birim={b} />
++          <FireAlani fire={fire} setFire={setFire} />
++          {g && (
++            <Alan etiket="Değişiklik gerekçesi" aciklama="Neden değişti? (ör. tedarikçi değişti, yeni karışım). Adınız ve saat ile değişiklik izine yazılır.">
++              <input className={girdi} value={gerekce} onChange={(e) => setGerekce(e.target.value)} />
++            </Alan>
++          )}
++          <div className="flex flex-wrap items-center justify-between gap-2">
++            <span className={cn("text-xs", hataMetni ? "text-unity" : "text-tas-400")}>{hataMetni || "Hazır."}</span>
++            <div className="flex gap-2">
++              <Button type="button" variant="outline" onClick={kapat}>
++                Vazgeç
++              </Button>
++              <Button onClick={() => m.mutate()} disabled={!!hataMetni || m.isPending} className="bg-unity hover:bg-unity-koyu">
++                {m.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
++                {g ? `Kaydet (Rev ${s.surumSayisi + 1})` : "Kaydet (Rev 1)"}
++              </Button>
++            </div>
++          </div>
++        </div>
++      </DialogContent>
++    </Dialog>
++  );
++}
++
++function GecmisPenceresi({ urun, kapat }: { urun: Urun; kapat: () => void }) {
++  const q = useQuery({ queryKey: ["tanimlar", "receteler", urun.id], queryFn: () => api<{ surumler: Surum[] }>(`/tanimlar/receteler/${urun.id}`) });
++  const b = urun.olcuBirimi || "m";
++  return (
++    <Dialog open onOpenChange={(o) => !o && kapat()}>
++      <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto p-0">
++        <PencereBasligi ust="Tanımlar · Reçeteler" baslik={`${urun.kod} reçete geçmişi`} aciklama="Hiçbir sürüm silinmez. Eski iş emirleri açıldıkları sürümle hesaplanır." />
++        <div className="space-y-3 px-6 pb-6">
++          {q.isLoading && <Loader2 className="mx-auto h-5 w-5 animate-spin text-tas-400" />}
++          {q.data?.surumler.map((s) => (
++            <div key={s.id} className={cn("rounded-lg border p-3", s.gecerli ? "border-uygun/40 bg-uygun-acik/40" : "border-tas-200")}>
++              <div className="flex flex-wrap items-center justify-between gap-2">
++                <div className="flex items-center gap-2">
++                  <b className="font-display text-lg text-murekkep">Rev {s.surumNo}</b>
++                  {s.gecerli ? (
++                    <span className="rounded-full bg-uygun-acik px-2 py-0.5 text-[11px] font-semibold text-uygun">Geçerli</span>
++                  ) : (
++                    <span className="rounded-full bg-tas-200 px-2 py-0.5 text-[11px] font-semibold text-tas-600">Eski</span>
++                  )}
++                </div>
++                <span className="text-xs text-tas-500">
++                  {tr(s.olusturanAd) || "aktarıldı"} · {tarihSaat(s.olusturmaZamani)} · {s.isEmriSayisi} iş emri
++                </span>
++              </div>
++              <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
++                {s.kalemler.map((k) => (
++                  <span key={k.malzemeId} className="rounded-md bg-white px-2 py-0.5 ring-1 ring-tas-200">
++                    <b className="font-mono">{k.malzemeKod}</b> {sayi(k.gramMetre, 4)} g/{b}
++                    {k.oranYuzde !== null && <span className="text-tas-400"> · %{sayi(k.oranYuzde, 4)}</span>}
++                  </span>
++                ))}
++                <span className="px-1 py-0.5 text-tas-500">
++                  = {sayi(toplamGr(s.kalemler), 4)} g/{b}
++                  {s.fireYuzde ? ` · fire %${sayi(s.fireYuzde, 2)}` : ""}
++                </span>
++              </div>
++              {s.gerekce && <p className="mt-1.5 text-xs text-tas-500">“{tr(s.gerekce)}”</p>}
++            </div>
++          ))}
++        </div>
++      </DialogContent>
++    </Dialog>
++  );
++}
+diff --git a/frontend/src/lib/tanimlar.ts b/frontend/src/lib/tanimlar.ts
+index e6ec24a..c75a95f 100644
+--- a/frontend/src/lib/tanimlar.ts
++++ b/frontend/src/lib/tanimlar.ts
+@@ -6,8 +6,9 @@ export type Tanimlar = {
+   urunler: { id: string; kod: string; ad: string; olcuBirimi: string; kesimBoyu: number | null }[];
+   makineler: { id: string; kod: string; ad: string; cinsiId: string; ciktiAdi: string; parcaAdi: string }[];
+   "makine-cinsleri": { id: string; kod: string; ad: string; olcumKurali: string; olcumHerMakara: number; olcumAraligiDk: number | null; olcumUyariDk: number; olcumuYapan: string }[];
+-  malzemeler: { id: string; kod: string; ad: string; olcuBirimi: string }[];
+-  receteler: { id: string; urunId: string; malzemeId: string; gramMetre: number }[];
++  malzemeler: { id: string; kod: string; ad: string; olcuBirimi: string; aktif?: boolean }[];
++  // Gecerli recete satirlari (urun basina gecerli surum); fireYuzde surumun fire payi (isteğe bagli)
++  receteler: { id: string; urunId: string; malzemeId: string; gramMetre: number; oranYuzde: number | null; sira: number; surumNo: number; fireYuzde: number | null }[];
+   musteriler: { id: string; unvan: string }[];
+   tedarikciler: { id: string; unvan: string; onayDurumu: string }[];
+   "hata-kodlari": { kod: string; aciklama: string }[];
+diff --git a/frontend/src/routes/_panel.surec.tsx b/frontend/src/routes/_panel.surec.tsx
+index f3dc783..9df04e5 100644
+--- a/frontend/src/routes/_panel.surec.tsx
++++ b/frontend/src/routes/_panel.surec.tsx
+@@ -53,7 +53,7 @@ const AKISLAR: Akis[] = [
+     adimlar: [
+       { rol: "Depo", ekran: "Hammadde Giriş (F-01)", yol: "/tablo/hammadde", dugme: "Yeni Kayıt", ne: "Gelen malzemeyi, tedarikçiyi, tedarikçinin parti numarasını ve her ambalajın kilosunu girer. Her ambalaja ayrı etiket çıkar; etiketleri ambalajlara yapıştırır.", durdurur: "Askıya alınmış tedarikçiden mal kabul edilemez.", kod: "TEDARIKCI_ASKIDA" },
+       { rol: "Kalite", ekran: "Genel Bakış → bana atanan onaylar", yol: "/panel", ne: "Malzemeyi kontrol eder: kabul, karantina ya da ret.", durdurur: "Malı kabul eden depocu kendi kaydını onaylayamaz (dört göz kuralı)." },
+-      { rol: "Üretim şefi", ekran: "Üretim Emri (F-02)", yol: "/tablo/uretim-emri", dugme: "Yeni Kayıt", ne: "Makineyi ve üretilecek ürünü seçer (her ürün her makinede üretilebilir), kaç metre üretileceğini girer ve onaylayacak kaliteciyi seçer. Sistem reçeteden ne kadar hammadde gerektiğini hemen hesaplar.", durdurur: "Ürünün reçetesi ya da kontrol planı eksikse (makine cinsi proses ölçümü istiyorsa proses planı da) iş emri açılamaz.", kod: "URUN_KARTI_EKSIK" },
++      { rol: "Üretim şefi", ekran: "Üretim Emri (F-02)", yol: "/tablo/uretim-emri", dugme: "Yeni Kayıt", ne: "Makineyi ve üretilecek ürünü seçer (her ürün her makinede üretilebilir), kaç metre üretileceğini girer ve onaylayacak kaliteciyi seçer. Ürünün reçetesi bu işe kopyalanır; gerekirse yalnızca bu iş için değiştirilir (gerekçeyle). Sistem ne kadar hammadde gerektiğini (varsa fire payıyla) hemen hesaplar.", durdurur: "Ürünün reçetesi ya da kontrol planı eksikse (makine cinsi proses ölçümü istiyorsa proses planı da) iş emri açılamaz.", kod: "URUN_KARTI_EKSIK" },
+       { rol: "Kalite", ekran: "Genel Bakış → bana atanan onaylar", yol: "/panel", ne: "İş emrini onaylar.", durdurur: "Onaylanmamış iş emri başlatılamaz. Onaydan sonra miktar ya da makine değişirse onay sıfırlanır.", kod: "ONAY_BEKLIYOR" },
+       { rol: "Depo", ekran: "Depo İşlemleri → Depodan çekiş", yol: "/depo", ne: "Bobini depodan alıp hatta götürür ve hangi iş için çektiğini okutur. Bobinin bir kısmı alınırsa sistem bobini böler, alınan kısma yeni etiket çıkar.", durdurur: "Kalitenin kabul etmediği malzeme depodan çekilemez.", kod: "ONAYSIZ_MALZEME" },
+       { rol: "Operatör", ekran: "Üretim Emri (F-02) → iş emrini aç", yol: "/tablo/uretim-emri", dugme: "Başlat, sonra Hammadde okut", ne: "İşi başlatır, makineye taktığı bobinleri okutur.", durdurur: "Makinede başka bir iş çalışıyorsa ikinci iş başlatılamaz.", kod: "MAKINE_DOLU" },
+diff --git a/frontend/src/routes/_panel.tanimlar.tsx b/frontend/src/routes/_panel.tanimlar.tsx
+index 04c750d..9960cc1 100644
+--- a/frontend/src/routes/_panel.tanimlar.tsx
++++ b/frontend/src/routes/_panel.tanimlar.tsx
+@@ -20,6 +20,7 @@ import { OLCUM_KURALI, OLCUMU_YAPAN, sayi, tarihSaat, tr } from "@/lib/sozluk";
+ import { cn } from "@/lib/utils";
+ import { AciklamaliYazi, SoruIsareti } from "@/components/iso/Ipucu";
+ import { Terminaller } from "@/components/tanimlar/Terminaller";
++import { Receteler } from "@/components/tanimlar/Receteler";
+ import { personelKartlariniYazdir, type PersonelKarti } from "@/components/barkod/etiketBaski";
+ 
+ export const Route = createFileRoute("/_panel/tanimlar")({ component: TanimlarSayfasi });
+@@ -110,14 +111,8 @@ const TURLER: Tur[] = [
+     { ad: "kesimBoyu", etiket: "Kesim boyu (m)", tip: "sayi", aciklama: "Toptan kesilen standart parçanın boyu. Kesim ekranında hazır gelir; her kesimde değiştirilebilir." },
+     { ad: "numuneBoyu", etiket: "Numune boyu (m)", tip: "sayi", aciklama: "Her toptan kesimden önce ayrılan şahit numunenin boyu. Boş: 1 m." },
+   ] },
+-  { id: "receteler", ad: "Reçeteler", tekil: "reçete", aktifYok: true,
+-    aciklama: "Ürünün metresinde hangi hammaddeden kaç gram var. Hammadde ihtiyacı ve iş emrinin miktar dengesi buna göre hesaplanır.", alanlar: [
+-    { ad: "urunId", etiket: "Ürün", tip: "baglanti", baglanti: "urunler", zorunlu: true, kilitli: true, aciklama: "Reçetenin ait olduğu ürün." },
+-    { ad: "malzemeId", etiket: "Hammadde", tip: "baglanti", baglanti: "malzemeler", zorunlu: true, kilitli: true,
+-      aciklama: "Bu üründe kullanılan hammadde. Bir ürüne birden fazla hammadde girilebilir (her biri ayrı satır)." },
+-    { ad: "gramMetre", etiket: "Gram / metre", tip: "sayi", zorunlu: true,
+-      aciklama: "Ürünün 1 metresinde bu hammaddeden kaç gram var (ör. 80). İhtiyaç = metre × gram/metre ÷ 1000 kg." },
+-  ] },
++  // Receteler kendi ekraninda (components/tanimlar/Receteler.tsx): surumlu, cok hammaddeli, fire payi isteğe bagli
++  { id: "receteler", ad: "Reçeteler", tekil: "reçete", aktifYok: true, alanlar: [] },
+   { id: "karakteristikler", ad: "Kontrol planı", tekil: "kontrol maddesi",
+     aciklama: "İlk parça, periyodik proses, metraj ve son kontrolde ölçülen değerler ve sınırları.", alanlar: [
+     { ad: "urunId", etiket: "Ürün", tip: "baglanti", baglanti: "urunler", zorunlu: true, kilitli: true, aciklama: "Bu ölçümün ait olduğu ürün." },
+@@ -225,6 +220,8 @@ function TanimlarSayfasi() {
+             <Terminaller yonetici={yonetici} />
+           ) : secili === "firma" ? (
+             <FirmaAyarlari />
++          ) : secili === "receteler" ? (
++            <Receteler yonetici={yonetici} />
+           ) : (
+             <TanimTablosu key={secili} tur={TURLER.find((t) => t.id === secili)!} yonetici={yonetici} />
+           )}
+diff --git a/frontend/src/routes/_panel.uretim-emri.tsx b/frontend/src/routes/_panel.uretim-emri.tsx
+index afe9314..aa2501d 100644
+--- a/frontend/src/routes/_panel.uretim-emri.tsx
++++ b/frontend/src/routes/_panel.uretim-emri.tsx
+@@ -32,6 +32,8 @@ import { useAletler } from "@/lib/kys";
+ import { barkodAyikla } from "@/components/izle/BarkodArama";
+ import { cn } from "@/lib/utils";
+ import { EtiketBasDugmesi, EtiketRozeti, type EtiketDurumu } from "@/components/barkod/EtiketBasma";
++import { SoruIsareti } from "@/components/iso/Ipucu";
++import { FireAlani, ReceteTablosu, ayniRecete, gramlar, receteHatasi, sayiOku, yaz, type ReceteSatiri } from "@/components/recete/ReceteDuzenleyici";
+ 
+ export const Route = createFileRoute("/_panel/uretim-emri")({ component: UretimEmri });
+ 
+@@ -267,6 +269,100 @@ function IsEmriCiktilari({ no, ciktiAdi }: { no: string; ciktiAdi?: string | nul
+ 
+ // ---------------------------------------------------------------------------------
+ 
++// ---- Is emrinin recetesi (17 Aralik 2026, Paket B) ----
++// Is emri acilirken urunun gecerli recetesi kopyalanir. Sef bu is icin degistirebilir: hammadde ekle / cikar,
++// gram degistir, fire payi. Standarttan farkliysa "bu ise ozel recete" olur ve gerekce zorunludur.
++type ReceteDeger = { satirlar: ReceteSatiri[]; fire: string | null; gerekce: string };
++type Standart = { satirlar: ReceteSatiri[]; fire: string | null; surumNo: number | null };
++
++function standartRecete(t: ReturnType<typeof useTanimlar>["data"], urunId: string): Standart {
++  const r = (t?.receteler || []).filter((x) => x.urunId === urunId).sort((a, b) => a.sira - b.sira);
++  return {
++    satirlar: r.map((x) => ({ malzemeId: x.malzemeId, deger: yaz(x.gramMetre) })),
++    fire: r[0]?.fireYuzde ? yaz(r[0].fireYuzde) : null,
++    surumNo: r[0]?.surumNo ?? null,
++  };
++}
++const fireSayi = (f: string | null) => (f === null || f.trim() === "" ? null : sayiOku(f));
++const gramListesi = (s: ReceteSatiri[]) => gramlar(s, "GRAM", "").map((g, i) => ({ malzemeId: s[i].malzemeId, gram: g }));
++function receteFarkli(d: ReceteDeger, std: Standart) {
++  return !ayniRecete(gramListesi(d.satirlar), gramListesi(std.satirlar), fireSayi(d.fire), fireSayi(std.fire));
++}
++function receteSorunu(d: ReceteDeger, ozel: boolean) {
++  return receteHatasi(d.satirlar, "GRAM", "", d.fire) || (ozel && d.gerekce.trim().length < 5 ? "Bu işe özel reçetenin gerekçesini yazın (en az 5 karakter)." : null);
++}
++function receteGovdesi(d: ReceteDeger) {
++  return {
++    kalemler: d.satirlar.map((x) => ({ malzemeId: x.malzemeId, gramMetre: sayiOku(x.deger) })),
++    fireYuzde: fireSayi(d.fire),
++    gerekce: d.gerekce.trim() || undefined,
++  };
++}
++
++function ReceteSecimi({ std, d, setD, birim, miktar, malzemeler, baslik }: {
++  std: Standart;
++  d: ReceteDeger;
++  setD: (d: ReceteDeger) => void;
++  birim: string;
++  miktar: number;
++  malzemeler: { id: string; kod: string; ad: string; aktif?: boolean }[];
++  baslik?: string;
++}) {
++  const [acik, setAcik] = useState(false);
++  const ozel = receteFarkli(d, std);
++  const sorun = receteSorunu(d, ozel);
++  const duzenle = acik || ozel;
++  return (
++    <div className={cn("space-y-3 rounded-lg border p-3", ozel ? "border-dikkat/40 bg-dikkat-acik/30" : "border-tas-200 bg-tas-50/60")}>
++      <div className="flex flex-wrap items-center justify-between gap-2">
++        <div className="flex items-center gap-2 text-sm">
++          <b className="text-murekkep">{baslik || "Reçete ve hammadde ihtiyacı"}</b>
++          {ozel ? (
++            <span className="rounded-full bg-dikkat-acik px-2 py-0.5 text-[11px] font-semibold text-dikkat">Bu işe özel</span>
++          ) : (
++            <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-tas-600 ring-1 ring-tas-200">Standart · Rev {std.surumNo}</span>
++          )}
++          <SoruIsareti metin="Ürünün geçerli reçetesi bu işe kopyalanır. Gerekirse yalnızca bu iş için değiştirebilirsiniz (hammadde ekle/çıkar, gram, fire payı); ürünün reçetesi değişmez. Bobin okutma kontrolü ve miktar dengesi bu işin reçetesiyle yapılır." />
++        </div>
++        <div className="flex gap-1.5">
++          {ozel && (
++            <button type="button" onClick={() => setD({ satirlar: std.satirlar, fire: std.fire, gerekce: "" })} className="rounded-md px-2.5 py-1 text-xs font-semibold text-tas-600 hover:bg-white">
++              Standarda dön
++            </button>
++          )}
++          {!duzenle && (
++            <button type="button" onClick={() => setAcik(true)} className="rounded-md border border-tas-200 bg-white px-2.5 py-1 text-xs font-semibold text-tas-600 hover:border-unity hover:text-unity">
++              Bu iş için değiştir
++            </button>
++          )}
++        </div>
++      </div>
++      <ReceteTablosu
++        satirlar={d.satirlar}
++        setSatirlar={(s) => setD({ ...d, satirlar: s })}
++        malzemeler={malzemeler}
++        mod="GRAM"
++        toplamGram=""
++        birim={birim}
++        miktar={miktar > 0 ? miktar : undefined}
++        fire={d.fire}
++        salt={!duzenle}
++      />
++      {duzenle ? (
++        <FireAlani fire={d.fire} setFire={(f) => setD({ ...d, fire: f })} />
++      ) : (
++        d.fire && <p className="text-xs text-tas-500">Fire payı %{sayi(sayiOku(d.fire), 2)}: ihtiyaç bu oranda fazla hesaplandı.</p>
++      )}
++      {ozel && (
++        <Alan etiket="Neden bu işe özel?" aciklama="Örnek: müşteri daha kalın et istedi, deneme üretimi. Adınız ve saat ile kayda geçer.">
++          <input className={girdi} value={d.gerekce} onChange={(e) => setD({ ...d, gerekce: e.target.value })} />
++        </Alan>
++      )}
++      {sorun && <p className="text-xs text-unity">{sorun}</p>}
++    </div>
++  );
++}
++
+ function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string) => void }) {
+   const qc = useQueryClient();
+   const t = useTanimlar();
+@@ -277,29 +373,37 @@ function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string)
+   const makine = makineler.find((x) => x.id === f.makineId);
+   const cins = t.data?.["makine-cinsleri"].find((x) => x.id === makine?.cinsiId);
+   const urun = t.data?.urunler.find((u) => u.id === f.urunId);
+-  // Recetesine gore hammadde ihtiyaci (on bilgi; kesin hesap kayitta sunucuda yapilir)
++  // Urunun gecerli recetesi is emrine kopyalanir; sef bu is icin degistirebilir (gerekceli "ozel recete")
+   const hedefSayi = Number(f.hedefMiktar.replace(",", ".")) || 0;
+-  const recete = (t.data?.receteler || []).filter((r) => r.urunId === f.urunId).map((r) => ({
+-    ...r, malzeme: t.data?.malzemeler.find((m) => m.id === r.malzemeId),
+-  }));
++  const std = standartRecete(t.data, f.urunId);
++  const [rc, setRc] = useState<ReceteDeger>({ satirlar: [], fire: null, gerekce: "" });
++  useEffect(() => {
++    setRc({ satirlar: std.satirlar, fire: std.fire, gerekce: "" });
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [f.urunId, t.data]);
++  const ozel = !!std.satirlar.length && receteFarkli(rc, std);
++  const receteEksik = !!f.urunId && (!std.satirlar.length || !!receteSorunu(rc, ozel));
+   const m = useMutation({
+     mutationFn: () =>
+-      api<{ isEmri: { no: string }; hammaddeIhtiyaci: { kod: string; ad: string; ihtiyacKg: number }[] }>("/is-emirleri", {
+-        govde: { ...f, hedefMiktar: f.hedefMiktar.replace(",", "."), musteriId: f.musteriId || undefined, siparisNo: f.siparisNo || undefined, aciklama: f.aciklama || undefined },
++      api<{ isEmri: { no: string }; hammaddeIhtiyaci: { kod: string; ad: string; ihtiyacKg: number }[]; recete: { ozel: boolean } }>("/is-emirleri", {
++        govde: {
++          ...f, hedefMiktar: f.hedefMiktar.replace(",", "."), musteriId: f.musteriId || undefined, siparisNo: f.siparisNo || undefined, aciklama: f.aciklama || undefined,
++          recete: ozel ? receteGovdesi(rc) : undefined,
++        },
+       }),
+     onSuccess: (c) => {
+       const ihtiyac = c.hammaddeIhtiyaci.map((x) => `${x.kod} ${sayi(x.ihtiyacKg)} kg`).join(", ");
+-      toast.success(`${c.isEmri.no} açıldı ve onaya gönderildi.${ihtiyac ? ` Hammadde ihtiyacı: ${ihtiyac}` : ""}`);
++      toast.success(`${c.isEmri.no} açıldı ve onaya gönderildi.${c.recete?.ozel ? " Bu işe özel reçeteyle." : ""}${ihtiyac ? ` Hammadde ihtiyacı: ${ihtiyac}` : ""}`);
+       qc.invalidateQueries();
+       kapat();
+       acildi(c.isEmri.no);
+     },
+     onError: (e) => toast.error(hataMesaji(e, "İş emri açılamadı.")),
+   });
+-  const eksik = !f.makineId || !f.urunId || !(Number(f.hedefMiktar.replace(",", ".")) > 0) || !f.atananId;
++  const eksik = !f.makineId || !f.urunId || !(Number(f.hedefMiktar.replace(",", ".")) > 0) || !f.atananId || receteEksik;
+   return (
+     <Dialog open onOpenChange={(o) => !o && !m.isPending && kapat()}>
+-      <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto p-0">
++      <DialogContent className="max-h-[92vh] max-w-3xl overflow-y-auto p-0">
+         <PencereBasligi ust="F-02 · Üretim Emri" baslik="Yeni iş emri" aciklama="İş emri onaylandıktan sonra üretime alınabilir." />
+         <form
+           onSubmit={(e) => {
+@@ -339,13 +443,12 @@ function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string)
+           <Alan etiket={`Planlanan miktar (${urun?.olcuBirimi || "m"})`}>
+             <input className={girdi} inputMode="decimal" value={f.hedefMiktar} onChange={(e) => setF({ ...f, hedefMiktar: e.target.value })} />
+           </Alan>
+-          {urun && recete.length > 0 && hedefSayi > 0 && (
+-            <div className="rounded-lg bg-tas-50 px-3 py-2 text-xs text-tas-600 sm:col-span-2">
+-              Reçeteye göre hammadde ihtiyacı:{" "}
+-              {recete.map((r) => `${r.malzeme?.kod || "?"} ${sayi((hedefSayi * Number(r.gramMetre)) / 1000)} kg`).join(" · ")}
++          {urun && std.satirlar.length > 0 && (
++            <div className="sm:col-span-2">
++              <ReceteSecimi std={std} d={rc} setD={setRc} birim={urun.olcuBirimi || "m"} miktar={hedefSayi} malzemeler={t.data?.malzemeler || []} />
+             </div>
+           )}
+-          {urun && !recete.length && (
++          {urun && !std.satirlar.length && (
+             <p className="rounded-lg bg-sorun-acik px-3 py-2 text-xs text-unity-koyu sm:col-span-2">
+               {urun.kod} ürününün reçetesi yok; iş emri açılamaz. Önce Tanımlar → Reçeteler'den ekleyin.
+             </p>
+@@ -391,7 +494,10 @@ function YeniIsEmri({ kapat, acildi }: { kapat: () => void; acildi: (no: string)
+ // Is emri ayrintisi + uretim islemleri
+ // ---------------------------------------------------------------------------------
+ type Ayrinti = {
+-  isEmri: { no: string; durum: string; hedefMiktar: number; urunKod: string; urunAd: string; urunBirimi: string; makineKod: string; baslangic: string | null; bitis: string | null; denge: any };
++  isEmri: { no: string; durum: string; hedefMiktar: number; urunId: string; urunKod: string; urunAd: string; urunBirimi: string; makineKod: string; baslangic: string | null; bitis: string | null; denge: any };
++  // Bu isin recetesi (acilista kopyalanan ya da sefin girdigi ozel recete)
++  recete: { malzemeId: string; kod: string; ad: string; gramMetre: number; sira: number }[];
++  receteBilgi: { surumNo: number | null; ozel: boolean; gerekce: string | null; fireYuzde: number | null; ihtiyac: { malzemeId: string; kod: string; netKg: number; ihtiyacKg: number }[] };
+   makine: { kod: string; ad: string; cinsAd: string; ciktiAdi: string; parcaAdi: string; olcumKurali: string; olcumHerMakara: number; olcumAraligiDk: number | null; olcumUyariDk: number; olcumuYapan: string };
+   prosesDurumu: {
+     planVar: boolean; kural: string; aralikDk: number | null; herMakara: number; uyariDk: number; sonOlcum: string | null; gecenDk: number | null;
+@@ -406,6 +512,96 @@ type Ayrinti = {
+   karakteristikler: { id: string; asama: string; ad: string; nominal: number | null; altSinir: number | null; ustSinir: number | null; olcuBirimi: string | null }[];
+ };
+ 
++// Is emri ayrintisinda recete: bu isin kendi recetesi. Baslamamis iste sef degistirebilir (onay varsa sifirlanir).
++function IsEmriReceteBolumu({ no, d, degistirebilir, onayli }: { no: string; d: Ayrinti; degistirebilir: boolean; onayli: boolean }) {
++  const [ac, setAc] = useState(false);
++  const rb = d.receteBilgi;
++  const b = d.isEmri.urunBirimi || "m";
++  const satirlar = d.recete.map((r) => ({ malzemeId: r.malzemeId, deger: yaz(r.gramMetre) }));
++  const malzemeler = d.recete.map((r) => ({ id: r.malzemeId, kod: r.kod, ad: r.ad }));
++  return (
++    <Bolum
++      baslik={
++        <>
++          Reçete
++          {rb.ozel ? (
++            <span className="rounded-full bg-dikkat-acik px-2 py-0.5 text-[11px] font-semibold text-dikkat">Bu işe özel</span>
++          ) : rb.surumNo ? (
++            <span className="rounded-full bg-tas-100 px-2 py-0.5 text-[11px] font-semibold text-tas-600">Rev {rb.surumNo}</span>
++          ) : null}
++          <SoruIsareti metin="Bu işin reçetesi: iş emri açılırken ürünün reçetesinden kopyalandı (ya da şef bu işe özel girdi). Ürünün reçetesi sonradan değişse de bu iş bu reçeteyle hesaplanır." />
++        </>
++      }
++      sag={
++        degistirebilir && (
++          <button onClick={() => setAc(true)} className="rounded-md border border-tas-200 px-2.5 py-1 text-xs font-semibold text-tas-600 hover:border-unity hover:text-unity">
++            Değiştir
++          </button>
++        )
++      }
++    >
++      {d.recete.length ? (
++        <div className="space-y-2">
++          <ReceteTablosu satirlar={satirlar} malzemeler={malzemeler} mod="GRAM" toplamGram="" birim={b} miktar={Number(d.isEmri.hedefMiktar)} fire={rb.fireYuzde ? String(rb.fireYuzde) : null} salt />
++          {rb.fireYuzde ? <p className="text-xs text-tas-500">Fire payı %{sayi(rb.fireYuzde, 2)} ihtiyaca eklendi (dengeyi etkilemez).</p> : null}
++          {rb.ozel && rb.gerekce && <p className="text-xs text-dikkat">Neden özel: “{tr(rb.gerekce)}”</p>}
++        </div>
++      ) : (
++        <p className="text-sm text-tas-400">Bu iş emrinde reçete yok (eski kayıt).</p>
++      )}
++      {ac && <IsEmriReceteDegistir no={no} d={d} onayli={onayli} kapat={() => setAc(false)} />}
++    </Bolum>
++  );
++}
++
++function IsEmriReceteDegistir({ no, d, onayli, kapat }: { no: string; d: Ayrinti; onayli: boolean; kapat: () => void }) {
++  const qc = useQueryClient();
++  const t = useTanimlar();
++  const std = standartRecete(t.data, d.isEmri.urunId);
++  const [rc, setRc] = useState<ReceteDeger>(() => ({
++    satirlar: d.recete.map((r) => ({ malzemeId: r.malzemeId, deger: yaz(r.gramMetre) })),
++    fire: d.receteBilgi.fireYuzde ? yaz(d.receteBilgi.fireYuzde) : null,
++    gerekce: d.receteBilgi.gerekce || "",
++  }));
++  const ozel = !!std.satirlar.length && receteFarkli(rc, std);
++  const sorun = !std.satirlar.length ? "Ürünün geçerli reçetesi yok." : receteSorunu(rc, ozel);
++  // Bu iste olan ama artik pasif / listede olmayan hammadde de secenekte kalsin
++  const malzemeler = [...(t.data?.malzemeler || []), ...d.recete.filter((r) => !(t.data?.malzemeler || []).some((m) => m.id === r.malzemeId)).map((r) => ({ id: r.malzemeId, kod: r.kod, ad: r.ad, aktif: false }))];
++  const m = useMutation({
++    mutationFn: () => api<{ onaySifirlandi: boolean }>(`/is-emirleri/${encodeURIComponent(no)}`, { yontem: "PATCH", govde: { recete: receteGovdesi(rc) } }),
++    onSuccess: (c) => {
++      toast.success(`${no} reçetesi değişti.${c.onaySifirlandi ? " Onay sıfırlandı; iş emri yeniden onaya gitti." : ""}`);
++      qc.invalidateQueries();
++      kapat();
++    },
++    onError: (e) => toast.error(hataMesaji(e, "Kaydedilemedi.")),
++  });
++  return (
++    <Dialog open onOpenChange={(o) => !o && !m.isPending && kapat()}>
++      <DialogContent className="max-h-[92vh] max-w-3xl overflow-y-auto p-0">
++        <PencereBasligi
++          ust="F-02 · Üretim emri"
++          baslik={`${no} reçetesi`}
++          mono
++          aciklama={`Yalnızca bu işin reçetesi değişir; ürünün reçetesi (Tanımlar) değişmez.${onayli ? " İş emri onaylı: kaydedince onay sıfırlanır, yeniden onay gerekir." : ""}`}
++        />
++        <div className="space-y-4 px-6 pb-6">
++          <ReceteSecimi std={std} d={rc} setD={setRc} birim={d.isEmri.urunBirimi || "m"} miktar={Number(d.isEmri.hedefMiktar)} malzemeler={malzemeler} baslik="Bu işin reçetesi" />
++          <div className="flex justify-end gap-2">
++            <Button variant="outline" onClick={kapat}>
++              Vazgeç
++            </Button>
++            <Button onClick={() => m.mutate()} disabled={!!sorun || m.isPending} className="bg-unity hover:bg-unity-koyu">
++              {m.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
++              Kaydet
++            </Button>
++          </div>
++        </div>
++      </DialogContent>
++    </Dialog>
++  );
++}
++
+ type Islem = "bagla" | "ilk" | "proses" | "karantina" | "top" | "duraklat" | "bitir" | "fark" | null;
+ 
+ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEmriSatiri; kapat: () => void; iptalEt?: (no: string) => void }) {
+@@ -674,6 +870,7 @@ function IsEmriAyrinti({ no, satir, kapat, iptalEt }: { no: string; satir?: IsEm
+             </div>
+ 
+             <div className="space-y-5">
++              <IsEmriReceteBolumu no={no} d={d} degistirebilir={durum === "PLANLANDI" && sef} onayli={onay?.durum === "ONAYLANDI"} />
+               <Bolum baslik="İş emri onayı">
+                 {onay ? (
+                   <div className="space-y-2 text-sm">
+diff --git a/sunucu/TANIMLAR_B_KURULUM.md b/sunucu/TANIMLAR_B_KURULUM.md
+new file mode 100644
+index 0000000..957861a
+--- /dev/null
++++ b/sunucu/TANIMLAR_B_KURULUM.md
+@@ -0,0 +1,136 @@
++# Tanımlar, Paket B: çok hammaddeli, sürümlü reçete + iş emrine özel reçete (17 Aralık 2026)
++
++Patch: `iso-kys-tanimlar-b.patch` (Paket A'nın üzerine). **Önce Paket A GitHub'a gönderilmiş olmalı** (A kurulumunun 8. adımı).
++Veritabanına 1 migrasyon eklenir: `013_recete_surum.sql` (yalnızca YENİ tablolar ve iş emrine 4 boş kolon; eski `recete` tablosu silinmez, değiştirilmez).
++
++## Ne değişiyor?
++
++1. **Tanımlar → Reçeteler** yeni ekran: her ürün tek satır. Bir ürüne 1, 2, 3, 4... hammadde, her biri kendi gramajıyla.
++   - İki giriş yolu: **Gram / m** (her satıra gram) ya da **Yüzde** (toplam gram + her hammaddenin payı; toplam %100 olmalı, gramlar hesaplanır).
++   - Satır ekle / çıkar; oran (%) ve 1000 m için kg canlı hesaplanır.
++   - **Fire payı isteğe bağlı**: işaretlenirse oran da yazılır (ör. %3). Yalnızca hammadde *ihtiyacını* büyütür; miktar dengesini (beklenen metre) değiştirmez.
++   - Her kayıt yeni **sürüm** olur (Rev 1, 2, 3...). Eskisi silinmez, **Geçmiş**'te görünür. Receteden hammadde çıkarmak artık mümkün (yeni sürümde o satır olmaz).
++   - Değişiklikte gerekçe zorunlu; kim / ne zaman değişiklik izine yazılır. Değiştirme yalnızca yönetici.
++2. **İş emri kendi reçetesini taşır:** açılırken ürünün geçerli reçetesi iş emrine kopyalanır. Reçete sonradan değişse de açık ve eski işler kendi reçetesiyle hesaplanır (denge bozulmaz).
++3. **Yeni iş emri:** ürün seçince reçete tablosu ve hammadde ihtiyacı (fire dahil) görünür. **"Bu iş için değiştir"** ile yalnızca bu iş için hammadde / gram / fire değiştirilebilir → "Bu işe özel" olur, gerekçe zorunlu. "Standarda dön" ile geri.
++4. **İş emri ayrıntısı:** sağda "Reçete" kutusu. Başlamamış işte şef **Değiştir** diyebilir; onaylıysa onay sıfırlanır.
++5. Bobin okutma kontrolü (reçete dışı malzeme), miktar dengesi, makara ağırlık kontrolü, hammadde lot bakiyesi ve el terminali (hammadde adımı, gereken kg) **iş emrinin reçetesini** kullanır. El terminali sözleşmesi değişmedi.
++6. Demo sıfırlama: örnek ürünlerin reçetesi Tanımlar'dan değiştirildiyse (Rev 2+) bunu gerçek tanım sayar ve durur.
++
++**Test (yerelde):** reçete 88 (yeni), akış 449, karantina 142, terminal işlem 118, terminal yazılım 64, terminal sözleşme 87, demo 15/15. Eski sürümle yüklenmiş demo verisine migrasyon uygulandı: bütün iş emirleri, dengeler, lot bakiyeleri, ürün hikâyeleri ve KPI birebir aynı çıktı. Geri alma SQL'i de denendi: eski program aynı sonuçları verdi.
++
++## 0. Ön kontrol: Paket A GitHub'da mı? (SUNUCUDA)
++```
++cd /opt/iso-kys && git status --short && git log -1 --format='%h %s'
++```
++Beklenen: `git status` **boş**, son commit "Tanimlar A: ...". Satır çıkarsa önce A'nın 8. adımı:
++```
++cd /opt/iso-kys && git add -A && git commit -m "Tanimlar A: aciklamalar, urun is emrinde secilir" && git push
++```
++
++## 1. Patch'i gönder (MAC'TE)
++```
++scp ~/Downloads/iso-kys-tanimlar-b.patch root@178.105.208.113:/opt/iso-kys/
++```
++Beklenen: `100%` ile biten satır.
++
++## 2. Yedekler (SUNUCUDA)
++```
++cd /opt/iso-kys/sunucu
++ZAMAN=$(date +%Y%m%d_%H%M); echo $ZAMAN
++docker compose exec -T yedek sh -c "pg_dump -Fc -f /yedekler/tanimlar_b_oncesi_$ZAMAN.dump && pg_restore --list /yedekler/tanimlar_b_oncesi_$ZAMAN.dump >/dev/null" && echo "VERITABANI YEDEGI TAMAM"
++docker tag iso-kys-api:latest iso-kys-api:tanimlar-b-oncesi && docker tag iso-kys-web:latest iso-kys-web:tanimlar-b-oncesi && echo "IMAJ YEDEGI TAMAM"
++```
++Beklenen: tarih, `VERITABANI YEDEGI TAMAM`, `IMAJ YEDEGI TAMAM`. **Aynı terminal penceresinde devam edin** (5. adım `$ZAMAN`'ı kullanır).
++
++## 3. Patch'i uygula (SUNUCUDA)
++```
++cd /opt/iso-kys
++git apply --check iso-kys-tanimlar-b.patch && echo "PATCH UYGULANABILIR"
++git apply iso-kys-tanimlar-b.patch && echo "PATCH UYGULANDI"
++```
++
++## 4. Derle (SUNUCUDA). Canlı bu adımda değişmez.
++```
++cd /opt/iso-kys/sunucu
++docker compose build api web
++```
++Beklenen: `Image iso-kys-api Built`, `Image iso-kys-web Built`.
++
++## 5. Test: canlıdan ayrı geçici veritabanında (SUNUCUDA)
++```
++cd /opt/iso-kys/sunucu
++docker network create iso-kys-test-ag
++docker run -d --name iso-kys-test-db --network iso-kys-test-ag -v /opt/iso-kys/sunucu/yedekler:/yedekler:ro -e POSTGRES_USER=iso -e POSTGRES_PASSWORD=test1234 -e POSTGRES_DB=iso_db -e TZ=Europe/Istanbul postgres:16-alpine -c timezone=Europe/Istanbul
++docker run -d --name iso-kys-test-api --network iso-kys-test-ag -e NODE_ENV=test -e TZ=Europe/Istanbul -e DATABASE_URL=postgres://iso:test1234@iso-kys-test-db:5432/iso_db -e JWT_SECRET=gecici-test-anahtari-yalnizca-deneme-0123456789 iso-kys-api:latest sh -c "until node src/db/migrate.js --sifirla; do sleep 3; done && node src/db/seed.js && exec node src/server.js"
++sleep 30; docker logs --tail 1 iso-kys-test-api
++```
++Beklenen: `API calisiyor: ...`
++
++**a) Testler** (her satır boş veritabanıyla başlar; birkaç dakika sürer):
++```
++S="node src/db/migrate.js --sifirla >/dev/null && node src/db/seed.js >/dev/null &&"
++docker exec iso-kys-test-api sh -c "$S node scripts/recete-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "$S node scripts/akis-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "$S node scripts/karantina-testi.js" | grep Sonuc
++docker exec iso-kys-test-api sh -c "$S node scripts/terminal-islem-testi.js" | grep SONUC
++docker exec iso-kys-test-api sh -c "$S node scripts/demo-sifirla.js --evet" | grep Matematik
++```
++Beklenen: `Sonuc: 88 basarili, 0 basarisiz` · `Sonuc: 449 basarili, 0 basarisiz` · `Sonuc: 142 basarili, 0 basarisiz` · `SONUC: 118 gecti, 0 kaldi` · `Matematik kontrolleri: 15 / 15 dogru`.
++
++**b) Gerçek verinin KOPYASIYLA migrasyon denemesi** (2. adımdaki yedek test veritabanına açılır; canlıya dokunulmaz):
++```
++docker exec iso-kys-test-db psql -U iso -d iso_db -q -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
++docker exec iso-kys-test-db pg_restore -U iso -d iso_db --no-owner /yedekler/tanimlar_b_oncesi_$ZAMAN.dump && echo "KOPYA YUKLENDI"
++docker exec iso-kys-test-api node src/db/migrate.js
++docker exec iso-kys-test-db psql -U iso -d iso_db -c "SELECT (SELECT count(*) FROM recete) AS eski_satir, (SELECT count(*) FROM recete_kalem) AS yeni_satir, (SELECT count(DISTINCT urun_id) FROM recete) AS eski_urun, (SELECT count(*) FROM recete_surum) AS surum, (SELECT count(*) FROM is_emri WHERE urun_id IN (SELECT urun_id FROM recete)) AS receteli_is_emri, (SELECT count(DISTINCT is_emri_id) FROM is_emri_recete) AS kopyalanan_is_emri, (SELECT count(*) FROM is_emri ie JOIN recete r ON r.urun_id = ie.urun_id LEFT JOIN is_emri_recete x ON x.is_emri_id = ie.id AND x.malzeme_id = r.malzeme_id AND x.gram_metre = r.gram_metre WHERE x.id IS NULL) AS tutmayan;"
++```
++Beklenen: `KOPYA YUKLENDI`, `-> 013_recete_surum.sql ... tamam`, tabloda **eski_satir = yeni_satir**, **eski_urun = surum**, **receteli_is_emri = kopyalanan_is_emri**, **tutmayan = 0**. (Sizdeki gerçek veriyle örneğin UNP-07: 2 satır, 1 sürüm; IE-2612-0004 kopyalanmış olmalı.)
++
++**c) Test ortamını sil:**
++```
++docker rm -f -v iso-kys-test-api iso-kys-test-db && docker network rm iso-kys-test-ag && echo "TEST ORTAMI SILINDI"
++```
++Biri tutmazsa canlıya almayın; çıktıyı gönderin (kodu geri almak için aşağıdaki **Kod** satırı yeter; canlı değişmedi).
++
++## 6. Canlıya al (SUNUCUDA)
++API açılırken migrasyon kendiliğinden çalışır (013).
++```
++cd /opt/iso-kys/sunucu
++docker compose up -d --no-deps api web
++sleep 25; docker compose ps --format 'table {{.Service}}\t{{.Status}}'
++docker compose logs --tail 30 api | grep -E "013|migration|API calisiyor|HATA"
++```
++Beklenen: `api` / `web` `Up`, `db` / `yedek` eski süreleriyle; `-> 013_recete_surum.sql ... tamam`, `1 migration uygulandi.`, `API calisiyor`, `HATA` yok.
++
++## 7. Ekranda (TARAYICIDA, Cmd + Shift + R)
++- Tanımlar → **Reçeteler**: UNP-07 satırında iki hammadde (0,19 + 18,81 g/m), "Rev 1 · aktarıldı". **Değiştir** → Yüzde'ye geçin: %1 + %99, toplam 19 g/m görünmeli. Kaydetmeden **Vazgeç**.
++- Üretim Emri → IE-2612-0004 → sağda **Reçete** kutusu: aynı iki hammadde, 10.000 m için 1,9 + 188,1 kg.
++- Üretim Emri → Yeni Kayıt: ürün seçince reçete tablosu ve ihtiyaç; **Bu iş için değiştir**. (Denemek isterseniz kaydetmeyin ya da sonra iptal edin.)
++
++## 8. Beğendiyseniz GitHub (SUNUCUDA)
++```
++cd /opt/iso-kys && git add -A && git status --short && git commit -m "Tanimlar B: surumlu cok hammaddeli recete, is emri recetesi, fire payi" && git push
++```
++
++## Geri alma
++**Hızlı (yalnızca ekranlar, birkaç saniye):** Eski program eski `recete` tablosunu kullanır (Rev 1'deki hali). Yeni ekranda girilen Rev 2+ eski programda görünmez.
++```
++cd /opt/iso-kys/sunucu
++docker tag iso-kys-api:tanimlar-b-oncesi iso-kys-api:latest
++docker tag iso-kys-web:tanimlar-b-oncesi iso-kys-web:latest
++docker compose up -d --no-deps --force-recreate api web
++```
++**Tam (kod + veritabanı)** — B'yi ileride yeniden kuracaksanız bunu yapın (yeniden kurulumda kopyalar o günkü haliyle tekrar alınır). SQL komutu kod geri alınmadan ÖNCE çalışır (`geri-al-013.sql` bu patch'le geldi). Silinenler: yeni ekranda girilen reçete sürümleri ve iş emirlerinin reçete kopyaları. Eski `recete` tablosu ve diğer bütün kayıtlar olduğu gibi kalır.
++```
++cd /opt/iso-kys/sunucu
++docker compose exec -T yedek sh -c "pg_dump -Fc -f /yedekler/tanimlar_b_geri_alma_oncesi_$(date +%Y%m%d_%H%M).dump" && echo "SU ANKI DURUM YEDEKLENDI"
++docker compose stop api
++docker compose exec -T yedek psql -v ON_ERROR_STOP=1 < geri-al-013.sql && echo "VERITABANI GERI ALINDI"
++cd /opt/iso-kys && git apply -R iso-kys-tanimlar-b.patch && echo "KOD GERI ALINDI"
++cd sunucu
++docker tag iso-kys-api:tanimlar-b-oncesi iso-kys-api:latest
++docker tag iso-kys-web:tanimlar-b-oncesi iso-kys-web:latest
++docker compose up -d --no-deps --force-recreate api web
++```
++GitHub'a gönderdiyseniz kod için `git apply -R` yerine `git revert HEAD` + `git push` kullanılır.
+diff --git a/sunucu/geri-al-013.sql b/sunucu/geri-al-013.sql
+new file mode 100644
+index 0000000..12b574f
+--- /dev/null
++++ b/sunucu/geri-al-013.sql
+@@ -0,0 +1,14 @@
++-- 013_recete_surum.sql'i geri alir (Tanimlar Paket B: recete surumleri, is emri recetesi).
++-- DIKKAT: Yeni surumde girilen recete surumleri ve is emirlerine ozel receteler silinir. Eski "recete" tablosu
++-- hic degismedigi icin eski surum, kurulumdan onceki recetelerle calisir.
++-- Calistirmadan once API durdurulmali ve eski imaja donulmus olmali:  docker compose stop api
++BEGIN;
++DROP TABLE IF EXISTS is_emri_recete;
++ALTER TABLE is_emri DROP COLUMN IF EXISTS recete_surum_id;
++ALTER TABLE is_emri DROP COLUMN IF EXISTS recete_ozel;
++ALTER TABLE is_emri DROP COLUMN IF EXISTS recete_gerekce;
++ALTER TABLE is_emri DROP COLUMN IF EXISTS fire_yuzde;
++DROP TABLE IF EXISTS recete_kalem;
++DROP TABLE IF EXISTS recete_surum;
++DELETE FROM _migration WHERE ad = '013_recete_surum.sql';
++COMMIT;

@@ -3,47 +3,27 @@ import { createFileRoute, Link, Outlet, useNavigate, useRouterState } from "@tan
 import { useEffect, useState } from "react";
 import {
   BarChart3,
-  BookOpen,
   Factory,
-  Gauge,
+  Settings,
   ShieldCheck,
-  Undo2,
+  Sun,
   Warehouse,
-  Workflow,
   ChevronLeft,
-  ClipboardCheck,
-  ClipboardList,
   GitBranch,
-  Layers,
-  LayoutDashboard,
   LogOut,
   Menu,
-  PackagePlus,
-  ShieldAlert,
   Truck,
   type LucideIcon,
 } from "lucide-react";
 import { oturumKapat, ROL_ADLARI, useOturum } from "@/lib/oturum";
 import { cn } from "@/lib/utils";
 import { tr } from "@/lib/sozluk";
-import { TABLES } from "@/lib/iso-data";
 import { UnityLogo } from "@/components/marka/Marka";
 import { sayfaGorur } from "@/lib/menu";
 
 export const Route = createFileRoute("/_panel")({ component: PanelKabugu });
 
 const ACIK_ANAHTAR = "unity.menuAcik";
-
-// ISO formlarinin menu ikonlari (kodlar ve basliklar lib/iso-data.ts TABLES'tan gelir)
-const FORM_IKON: Record<string, LucideIcon> = {
-  "yonetim-paneli": BarChart3,
-  hammadde: PackagePlus,
-  "uretim-emri": ClipboardList,
-  "uretim-lot": Layers,
-  "karantina-red": ShieldAlert,
-  "kalite-kontrol": ClipboardCheck,
-  sevkiyat: Truck,
-};
 
 function PanelKabugu() {
   const oturum = useOturum();
@@ -93,11 +73,11 @@ function PanelKabugu() {
 
   // Rol bazli menu: kullanici yalnizca kendi rolunun sayfalarini gorur
   const gorur = (y: string) => sayfaGorur(k.roller, y);
-  const baglanti = (yol: string, Ikon: LucideIcon, etiket: string, tam = true, kod?: string) => gorur(yol) && (
+  const baglanti = (yol: string, Ikon: LucideIcon, etiket: string, tam = true) => gorur(yol) && (
     <Link
       key={yol}
       to={yol as any}
-      title={kod ? `${kod} · ${etiket}` : etiket}
+      title={etiket}
       className={cn(
         "group relative flex items-center rounded-lg py-2.5 text-sm text-white/60 transition hover:bg-white/[0.06] hover:text-white",
         acik ? "gap-3 px-3" : "justify-center px-0",
@@ -107,19 +87,11 @@ function PanelKabugu() {
     >
       <span className="isaret egik absolute -left-1 top-1/2 h-5 w-[3px] -translate-y-1/2 bg-unity opacity-0 transition" />
       <Ikon className="h-[18px] w-[18px] shrink-0" />
-      {acik && kod && (
-        <span className="w-9 shrink-0 font-mono text-[11px] font-semibold text-unity">{kod}</span>
-      )}
       {acik && <span className="truncate">{etiket}</span>}
     </Link>
   );
 
-  const Baslik = ({ children }: { children: string }) =>
-    acik ? (
-      <div className="px-3 pb-2 pt-6 text-[10px] font-bold uppercase tracking-[0.16em] text-white/30">{children}</div>
-    ) : (
-      <div className="mx-3 my-4 border-t border-white/10" />
-    );
+  const Ayrac = () => <div className="mx-3 my-3 border-t border-white/10" />;
 
   return (
     <div className="flex min-h-dvh bg-kagit">
@@ -147,26 +119,17 @@ function PanelKabugu() {
         </div>
 
         <nav className="relative flex-1 overflow-y-auto overflow-x-hidden px-3 pb-4">
-          {baglanti("/panel", LayoutDashboard, "Genel Bakış")}
+          {/* Paket 2: menu is alanina gore 8 madde; her alan tek sayfa, icinde sekmeler (lib/menu.ts ALANLAR) */}
+          {baglanti("/panel", Sun, "Bugün")}
           {baglanti("/izle", GitBranch, "Ürün Hikâyesi", false)}
-          {baglanti("/makineler", Factory, "Makineler")}
-          {baglanti("/kpi", Gauge, "Performans (KPI)")}
-
-          {TABLES.some((t) => gorur(`/tablo/${t.slug}`)) && <Baslik>Formlar</Baslik>}
-          {TABLES.map((t) =>
-            baglanti(`/tablo/${t.slug}`, FORM_IKON[t.slug] ?? ClipboardList, t.title, true, t.code),
-          )}
-
-          {(gorur("/depo") || gorur("/geri-cagirma")) && <Baslik>İşlemler</Baslik>}
-          {baglanti("/depo", Warehouse, "Depo İşlemleri")}
-          {baglanti("/geri-cagirma", Undo2, "Geri Çağırma")}
-
-          <Baslik>Kalite Sistemi</Baslik>
-          {baglanti("/kys", ShieldCheck, "KYS Kayıtları")}
-          {baglanti("/surec", Workflow, "Süreç Akışları")}
-
-          {gorur("/tablo/tanimlar") && <Baslik>Ayarlar</Baslik>}
-          {baglanti("/tablo/tanimlar", BookOpen, "Tanımlar")}
+          <Ayrac />
+          {baglanti("/depo", Warehouse, "Depo")}
+          {baglanti("/uretim", Factory, "Üretim")}
+          {baglanti("/kalite", ShieldCheck, "Kalite")}
+          {baglanti("/tablo/sevkiyat", Truck, "Sevkiyat")}
+          <Ayrac />
+          {baglanti("/raporlar", BarChart3, "Raporlar")}
+          {baglanti("/ayarlar", Settings, "Ayarlar")}
         </nav>
 
         <div className={cn("relative border-t border-white/10 p-3", !acik && "flex flex-col items-center gap-2")}>
@@ -215,7 +178,7 @@ function PanelKabugu() {
               <div className="font-display text-xl font-bold text-murekkep">Bu sayfa sizin rolünüz için değil</div>
               <p className="mt-2 text-sm text-tas-500">Sol menüde yalnızca kendi işinizle ilgili sayfalar görünür.</p>
               <Link to="/panel" className="mt-4 inline-block text-sm font-semibold text-unity underline">
-                Genel Bakış'a dön
+                Bugün sayfasına dön
               </Link>
             </div>
           </div>

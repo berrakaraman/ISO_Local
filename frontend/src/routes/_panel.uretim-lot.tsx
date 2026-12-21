@@ -3,7 +3,8 @@
 // Metraj/kesim (tire 1, tire 2...), sahit numune ve son kontrol buradan yapilir.
 // Miktar dokumu: Toplam = top metraji + karantinaya ayrilan; Uygun + Karantina (karar bekleyen) + Red/Hurda.
 // Sira: topu bitir -> SAHIT NUMUNE (toptan kesilir) -> kesim (metraj olcumu) -> son kontrol.
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate, redirect, useSearch } from "@tanstack/react-router";
+import { eskiAdres } from "@/lib/menu";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, ClipboardCheck, Flag, Loader2, Printer, Scissors } from "lucide-react";
@@ -25,9 +26,15 @@ import { cn } from "@/lib/utils";
 import { lotHesap, vardiya, type LotSatiri } from "@/lib/lot";
 import { EtiketBasDugmesi } from "@/components/barkod/EtiketBasma";
 
-export const Route = createFileRoute("/_panel/uretim-lot")({ component: UretimLot });
+// Eski adres: yeni alan sayfasinin sekmesine yonlenir (lib/menu.ts ESKI_ADRES)
+export const Route = createFileRoute("/_panel/uretim-lot")({
+  beforeLoad: ({ search }) => {
+    throw redirect(eskiAdres("/tablo/uretim-lot", search));
+  },
+  component: UretimLot,
+});
 
-function UretimLot() {
+export function UretimLot() {
   const table = getTable("uretim-lot")!;
   const oturum = useOturum();
   const kalite = rolVar(oturum, "KALITE");
@@ -36,7 +43,7 @@ function UretimLot() {
   const uretici = rolVar(oturum, "OPERATOR", "SEF");
   const [makaraBitti, setMakaraBitti] = useState(false);
   const nav = useNavigate();
-  const arama = Route.useSearch() as { ac?: string };
+  const arama = useSearch({ strict: false }) as { ac?: string };
   const [secili, setSecili] = useState<{ no: string; islem?: Panel } | null>(arama.ac ? { no: arama.ac } : null);
   useEffect(() => {
     if (arama.ac) setSecili({ no: arama.ac });
@@ -79,7 +86,7 @@ function UretimLot() {
 
   return (
     <div className="animate-belir">
-      <PageHeader eyebrow={table.code} title={table.title} description={table.description} />
+      <PageHeader title={table.title} description={table.description} />
       <div className="p-8">
         <KayitTablosu
           table={table}
@@ -87,7 +94,7 @@ function UretimLot() {
           onayTuru="URETIM_LOT"
           yukleniyor={liste.isLoading}
           hata={liste.isError ? hataMesaji(liste.error, "Liste yüklenemedi.") : null}
-          bosMesaj="Henüz üretim lotu yok. Makara (top) dolunca sağ üstteki “Makara bitti” ile ya da F-02 Üretim Emri'nden oluşur."
+          bosMesaj="Henüz üretim lotu yok. Makara (top) dolunca sağ üstteki “Makara bitti” ile ya da İş emirleri sekmesinden oluşur."
           araclar={
             uretici && (
               <Button onClick={() => setMakaraBitti(true)} className="h-10 gap-2 bg-unity px-4 font-semibold hover:bg-unity-koyu">
@@ -174,7 +181,7 @@ function MakaraBitti({ kapat }: { kapat: () => void }) {
   return (
     <Dialog open onOpenChange={(o) => !o && !m.isPending && kapat()}>
       <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto p-0">
-        <PencereBasligi ust="F-03 · Üretim Lot" baslik="Makara bitti" aciklama="Dolan makaranın (topun) metresini yazın. Lot numarası verilir ve etiket basılır; makara kuralında iş kaliteye paslanır." />
+        <PencereBasligi ust="Üretim · Toplar" baslik="Makara bitti" aciklama="Dolan makaranın (topun) metresini yazın. Lot numarası verilir ve etiket basılır; makara kuralında iş kaliteye paslanır." />
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -254,7 +261,7 @@ function LotAyrinti({ no, ilkIslem, kapat }: { no: string; ilkIslem?: Panel; kap
     <Dialog open onOpenChange={(o) => !o && kapat()}>
       <DialogContent className="max-h-[94vh] max-w-6xl overflow-y-auto p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
         <PencereBasligi
-          ust="F-03 · Üretim lotu"
+          ust="Üretim · Top"
           baslik={no}
           mono
           aciklama={
@@ -294,7 +301,7 @@ function LotAyrinti({ no, ilkIslem, kapat }: { no: string; ilkIslem?: Panel; kap
               {l.topDurum === "KARANTINA" && (
                 <div className="rounded-lg bg-sorun-acik px-3 py-2 text-sm text-unity-koyu">
                   Metraj ölçümü tolerans dışı çıktı, top karantinada. Kararı kalite verir:{" "}
-                  <Link to={"/tablo/karantina-red" as any} className="font-semibold underline">F-04 Karantina / Red</Link>
+                  <Link to={"/tablo/karantina-red" as any} className="font-semibold underline">Kalite → Karantina</Link>
                   {" "}(tekrar ölç ve kes · şartlı kabul · hurda).
                 </div>
               )}

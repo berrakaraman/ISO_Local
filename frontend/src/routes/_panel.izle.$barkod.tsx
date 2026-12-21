@@ -25,6 +25,7 @@ import { AkisDiyagrami, type Bag, type Dugum } from "@/components/izle/AkisDiyag
 import { ZamanCizelgesi, type Olay } from "@/components/izle/ZamanCizelgesi";
 import { HammaddePartisi, HikayeOzeti, UretimLotuOzeti } from "@/components/izle/MiktarDengesi";
 import { BarkodArama } from "@/components/izle/BarkodArama";
+import { EtiketDugmesi, etiketGetir } from "@/components/barkod/EtiketBasici";
 import { EtiketOnizleme } from "@/components/barkod/Etiket";
 import { Seritler } from "@/components/marka/Marka";
 
@@ -84,6 +85,14 @@ function UrunHikayesi() {
     enabled: agac.isSuccess,
   });
 
+  // Urun hikayesi olmayan etiketler (raf, makine, olcum aleti, palet): QR okutulunca ait oldugu sayfa acilir
+  const agacYok = agac.isError && agac.error instanceof ApiHatasi && agac.error.durum === 404;
+  const etiketHedefi = useQuery({ queryKey: ["etiket-hedef", barkod], queryFn: () => etiketGetir([barkod]), enabled: agacYok, retry: false });
+  const hedef = etiketHedefi.data?.[0]?.hedef;
+  useEffect(() => {
+    if (hedef && hedef.to !== "/izle/$barkod") nav({ to: hedef.to as any, search: hedef.search as any, replace: true });
+  }, [hedef, nav]);
+
   const dugumler = agac.data?.dugumler || [];
   const baglar = agac.data?.baglar || [];
   const olayListe = olaylar.data?.olaylar || [];
@@ -99,6 +108,13 @@ function UrunHikayesi() {
   const hammaddeLotlari: any[] = ozet.data?.hammaddeLotlari || [];
 
   if (agac.isLoading) {
+    return (
+      <div className="flex h-[70vh] items-center justify-center">
+        <Loader2 className="h-7 w-7 animate-spin text-tas-400" />
+      </div>
+    );
+  }
+  if (agac.isError && (etiketHedefi.isLoading || (hedef && hedef.to !== "/izle/$barkod"))) {
     return (
       <div className="flex h-[70vh] items-center justify-center">
         <Loader2 className="h-7 w-7 animate-spin text-tas-400" />
@@ -238,7 +254,13 @@ function UrunHikayesi() {
         )}
 
         {sekme === "etiket" && etiketVar && (
-          <div className="max-w-3xl">
+          <div className="max-w-3xl space-y-4">
+            {(b.bloke || ["RET", "KARANTINA", "HURDA"].includes(b.durum)) && b.tip !== "KR" && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-unity/30 bg-sorun-acik px-4 py-3 text-sm text-unity-koyu">
+                <span>Bu parça kullanılamaz. Üstüne durum etiketi yapıştırın.</span>
+                <EtiketDugmesi durum kodlar={[b.barkod]} yazi="Durum etiketi" baslik={`${b.barkod} durum etiketi`} />
+              </div>
+            )}
             <EtiketOnizleme barkod={b.barkod} />
           </div>
         )}

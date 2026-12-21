@@ -90,7 +90,7 @@ async function isEmriBul(db, F, id) {
 // ---- Akis adimlari: is emrinin o anki halinden hesaplanir (kurallar: terminal-kurallar.js -> AKIS) ----
 async function akis(db, ie) {
   const [recete, baglanan, ilkParca] = await Promise.all([
-    db.query("SELECT DISTINCT malzeme_id FROM recete WHERE urun_id = $1", [ie.urun_id]),
+    db.query("SELECT DISTINCT malzeme_id FROM is_emri_recete WHERE is_emri_id = $1 AND aktif", [ie.id]),
     db.query(
       `SELECT DISTINCT b.malzeme_id FROM is_emri_baglama g JOIN birim b ON b.id = g.birim_id WHERE g.is_emri_id = $1`,
       [ie.id],
@@ -130,22 +130,27 @@ async function akis(db, ie) {
 // ---- Malzeme: gereken / baglanan kg ve hattaki bobinler ----
 async function malzeme(db, ie, q) {
   const [recete, bagli, hatta, depoda] = await Promise.all([
-    db.query("SELECT malzeme_id, gram_metre FROM recete WHERE urun_id = $1", [ie.urun_id]),
+    // Is emrinin kendi recetesi; fire payi varsa gereken kg onunla buyur
+    db.query(
+      `SELECT r.malzeme_id, r.gram_metre, ie.fire_yuzde FROM is_emri_recete r JOIN is_emri ie ON ie.id = r.is_emri_id
+        WHERE r.is_emri_id = $1 AND r.aktif`,
+      [ie.id],
+    ),
     db.query(
       `SELECT b.barkod, b.miktar, b.olcu_birimi, b.yer, g.baglama_miktari, m.ad AS malzeme_ad
          FROM is_emri_baglama g JOIN birim b ON b.id = g.birim_id LEFT JOIN malzeme m ON m.id = b.malzeme_id
         WHERE g.is_emri_id = $1 AND g.cikarma_zamani IS NULL ORDER BY g.baglama_zamani`,
       [ie.id],
     ),
-    // Hatta (makinenin yaninda) duran, bu urunun recetesindeki malzemeden, henuz baglanmamis bobinler
+    // Hatta (makinenin yaninda) duran, bu isin recetesindeki malzemeden, henuz baglanmamis bobinler
     db.query(
       `SELECT b.barkod, b.miktar, b.olcu_birimi, b.yer, m.ad AS malzeme_ad
          FROM birim b LEFT JOIN malzeme m ON m.id = b.malzeme_id
         WHERE b.firma_id = $1 AND b.tip = 'RM' AND b.durum = 'KABUL' AND NOT b.bloke AND b.yer = $2
-          AND b.malzeme_id IN (SELECT malzeme_id FROM recete WHERE urun_id = $3)
+          AND b.malzeme_id IN (SELECT malzeme_id FROM is_emri_recete WHERE is_emri_id = $3 AND aktif)
           AND NOT EXISTS (SELECT 1 FROM is_emri_baglama g WHERE g.birim_id = b.id AND g.cikarma_zamani IS NULL)
         ORDER BY b.barkod`,
-      [ie.firma_id, `HAT:${ie.makine_kod}`, ie.urun_id],
+      [ie.firma_id, `HAT:${ie.makine_kod}`, ie.id],
     ),
     // Depoda duran uygun bobinler: operator nereden alacagini gorsun (en eski once)
     db.query(
@@ -153,10 +158,10 @@ async function malzeme(db, ie, q) {
          FROM birim b LEFT JOIN malzeme m ON m.id = b.malzeme_id
         WHERE b.firma_id = $1 AND b.tip = 'RM' AND b.durum = 'KABUL' AND NOT b.bloke AND b.miktar > 0
           AND (b.yer = 'DEPO' OR b.yer LIKE 'DEPO:%')
-          AND b.malzeme_id IN (SELECT malzeme_id FROM recete WHERE urun_id = $2)
+          AND b.malzeme_id IN (SELECT malzeme_id FROM is_emri_recete WHERE is_emri_id = $2 AND aktif)
           AND NOT EXISTS (SELECT 1 FROM is_emri_baglama g WHERE g.birim_id = b.id AND g.cikarma_zamani IS NULL)
         ORDER BY b.olusturma_zamani, b.barkod LIMIT $3`,
-      [ie.firma_id, ie.urun_id, K.MALZEME_DEPO_EN_COK],
+      [ie.firma_id, ie.id, K.MALZEME_DEPO_EN_COK],
     ),
   ]);
   const raf = (yer) => (yer ? String(yer).replace(/^DEPO:/, "").replace(/^HAT:/, "Hat ").replace(/^DEPO$/, "Depo") : "");
@@ -170,8 +175,9 @@ async function malzeme(db, ie, q) {
   });
   const D = K.MALZEME_DURUM;
   const kayitlar = [...bagli.rows.map((b) => satir(b, D.bagli)), ...hatta.rows.map((b) => satir(b, D.hatta)), ...depoda.rows.map((b) => satir(b, D.depoda))];
-  // Recete gram/metre; urun metre ile planlanir -> kg
-  const gereken = n1(recete.rows.reduce((t, r) => t + Number(r.gram_metre) * Number(ie.hedef_miktar), 0) / 1000);
+  // Recete gram/metre; urun metre ile planlanir -> kg (fire payi varsa: x (1 + fire/100))
+  const fireKat = 1 + (Number(recete.rows[0]?.fire_yuzde) || 0) / 100;
+  const gereken = n1((recete.rows.reduce((t, r) => t + Number(r.gram_metre) * Number(ie.hedef_miktar), 0) / 1000) * fireKat);
   const okutulan = n1(bagli.rows.reduce((t, b) => t + Number(b.baglama_miktari || 0), 0));
   return { gereken, okutulan, birim: "kg", toplam: kayitlar.length, kayitlar: sayfala(kayitlar, q) };
 }

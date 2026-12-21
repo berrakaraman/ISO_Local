@@ -36,10 +36,12 @@ app.use("/api/auth", require("./routes/auth.routes"));
 app.use("/api", oturum);
 app.use("/api/tanimlar", require("./routes/tanim.routes"));
 app.use("/api/hammadde", require("./routes/hammadde.routes"));
+app.use("/api/depo", require("./routes/depo.routes")); // Depo Gorunumu: yalnizca okur
 app.use("/api/is-emirleri", require("./routes/isemri.routes"));
 app.use("/api/lotlar", require("./routes/lot.routes"));
 app.use("/api/kalite", require("./routes/kalite.routes"));
 app.use("/api/sevkiyat", require("./routes/sevkiyat.routes"));
+app.use("/api/etiketler", require("./routes/etiket.routes")); // her etiketin icerigi (raf, makine, is emri, sevkiyat, alet, palet, durum)
 app.use("/api", require("./routes/izlenebilirlik.routes"));
 app.use("/api/panel", require("./routes/panel.routes"));
 app.use("/api/onaylar", require("./routes/onay.routes"));

@@ -41,15 +41,15 @@ export const ONAY_ADI: Record<OnayDurum, string> = {
   REDDEDILDI: "Reddedildi",
 };
 
-// Kayit turu -> form (menudeki kod ve sayfa)
+// Kayit turu -> ekran adi ve sayfasi (Paket 2: form kodlari ekranda gosterilmez; eski adresler yeni sekmeye yonlenir)
 export const ONAY_FORMU: Record<OnayTuru, { kod: string; ad: string; slug: string }> = {
-  HAMMADDE: { kod: "F-01", ad: "Hammadde Giriş", slug: "hammadde" },
-  IS_EMRI: { kod: "F-02", ad: "Üretim Emri", slug: "uretim-emri" },
-  URETIM_LOT: { kod: "F-03", ad: "Üretim Lot", slug: "uretim-lot" },
-  KARANTINA: { kod: "F-04", ad: "Karantina / Red", slug: "karantina-red" },
-  KALITE: { kod: "F-05", ad: "Kalite Kontrol", slug: "kalite-kontrol" },
+  HAMMADDE: { kod: "F-01", ad: "Mal kabul", slug: "hammadde" },
+  IS_EMRI: { kod: "F-02", ad: "İş emri", slug: "uretim-emri" },
+  URETIM_LOT: { kod: "F-03", ad: "Top", slug: "uretim-lot" },
+  KARANTINA: { kod: "F-04", ad: "Karantina", slug: "karantina-red" },
+  KALITE: { kod: "F-05", ad: "Son kontrol", slug: "kalite-kontrol" },
   SEVKIYAT: { kod: "F-06", ad: "Sevkiyat", slug: "sevkiyat" },
-  URETIM_OZETI: { kod: "YP", ad: "Üretim Özeti", slug: "yonetim-paneli" },
+  URETIM_OZETI: { kod: "YP", ad: "Üretim özeti", slug: "yonetim-paneli" },
 };
 
 // Hammaddede onay karari giris kontrolunu de uygular; dugmelerde bunu da yaziyoruz

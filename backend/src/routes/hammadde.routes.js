@@ -10,7 +10,7 @@ const { olayYaz, birimDurumu, izYaz } = require("../services/iz");
 const { etiketBas } = require("../services/etiket");
 const { birimBul, birimOlustur, bagla, birimGuncelle, blokeKontrol, firmaAyarlari } = require("../services/birim");
 const { hammaddeBakiye } = require("../services/izlenebilirlik");
-const { hammaddeKarari, hammaddeIptal } = require("../services/hammadde");
+const { hammaddeKarari, hammaddeIptal, hammaddeKabulEt } = require("../services/hammadde");
 const { onayOlustur } = require("../services/onay");
 const { yuvarla, sifirMi } = require("../lib/miktar");
 
@@ -40,51 +40,13 @@ router.post(
     const atananId = d.metin(b.atananId, "Giris kontrolunu yapacak kalite sorumlusu", { max: 40 });
     const aciklama = d.metin(b.aciklama, "Aciklama", { zorunlu: false, max: 1000 });
 
+    // Ortak kabul kodu (services/hammadde.js -> hammaddeKabulEt); Depo -> Mal kabul de bunu kullanir
     const sonuc = await tx(async (c) => {
-      const F = req.ctx.firmaId;
-      const malzeme = await bir(c, "SELECT * FROM malzeme WHERE id = $1 AND firma_id = $2 AND aktif", [malzemeId, F]);
-      if (!malzeme) throw hatalar.gecersiz("Malzeme bulunamadi veya pasif");
-      const ted = await bir(c, "SELECT * FROM tedarikci WHERE id = $1 AND firma_id = $2 AND aktif", [tedarikciId, F]);
-      if (!ted) throw hatalar.gecersiz("Tedarikci bulunamadi veya pasif");
-      if (ted.onay_durumu === "ASKIDA") throw hatalar.engel(`${ted.unvan} askiya alinmis bir tedarikci, mal kabul yapilamaz`, "TEDARIKCI_ASKIDA");
-      if (depoYeri) {
-        const y = await bir(c, "SELECT 1 FROM depo_yeri WHERE firma_id = $1 AND kod = $2 AND aktif", [F, depoYeri]);
-        if (!y) throw hatalar.gecersiz(`Depo yeri bulunamadi: ${depoYeri}`);
-      }
-      const ayar = await firmaAyarlari(c, F);
-      const lotNo = await yeniNumara(c, F, "RM", ayar.saatDilimi);
-      const lot = await bir(
-        c,
-        `INSERT INTO lot (firma_id, no, tip, malzeme_id, tedarikci_id, tedarikci_lot, coa_var, durum, olusturan)
-         VALUES ($1,$2,'RM',$3,$4,$5,$6,$7,$8) RETURNING *`,
-        [F, lotNo, malzeme.id, ted.id, tedarikciLot, b.coaVar === undefined ? null : d.bool(b.coaVar), D.KONTROL_BEKLIYOR, req.ctx.kullaniciId],
-      );
-      const birimler = [];
-      const etiketler = [];
-      for (const miktar of ambalajlar) {
-        const { barkod, sira } = await altNumara(c, F, lotNo);
-        const birim = await birimOlustur(c, req.ctx, {
-          barkod, sira, tip: "RM", lotId: lot.id, malzemeId: malzeme.id, miktar, olcuBirimi: malzeme.olcu_birimi,
-          durum: D.KONTROL_BEKLIYOR, yer: depoYeri ? `DEPO:${depoYeri}` : "DEPO",
-        });
-        await olayYaz(c, req.ctx, {
-          tip: OLAY.KABUL, birimId: birim.id, miktar, olcuBirimi: malzeme.olcu_birimi,
-          aciklama: `${ted.unvan} - ${tedarikciLot}`, veri: { lotNo, coaVar: lot.coa_var, not: aciklama },
-        });
-        birimler.push(birim);
-        etiketler.push(await etiketBas(c, req.ctx, birim.id));
-      }
-      await izYaz(c, req.ctx, {
-        tablo: "lot", kayitId: lot.id, islem: "EKLEME",
-        degisiklikler: [
-          { alan: "lot", eski: null, yeni: `${lotNo} - ${malzeme.kod} ${malzeme.ad}` },
-          { alan: "miktar", eski: null, yeni: `${ambalajlar.length} ambalaj, ${ambalajlar.reduce((a, x) => a + x, 0)} ${malzeme.olcu_birimi}` },
-          { alan: "tedarikci", eski: null, yeni: `${ted.unvan} / ${tedarikciLot}` },
-        ],
-        gerekce: aciklama,
+      const r = await hammaddeKabulEt(c, req.ctx, {
+        malzemeId, tedarikciId, tedarikciLot, coaVar: b.coaVar === undefined ? null : d.bool(b.coaVar), aciklama, atananId,
+        paketler: ambalajlar.map((miktar) => ({ miktar, depoYeri })),
       });
-      const onay = await onayOlustur(c, req.ctx, { kayitTuru: "HAMMADDE", kayitNo: lotNo, atananId });
-      return { lot, birimler, etiketler, onay };
+      return { lot: r.lot, birimler: r.birimler, etiketler: r.etiketler, onay: r.onay };
     });
     res.status(201).json(sonuc);
   }),
@@ -125,6 +87,11 @@ router.post(
           throw hatalar.engel(`${isEmri.no} kapanmis bir is emri (durum: ${isEmri.durum}), malzeme cekilemez`, "YANLIS_DURUM");
         }
         makine = await bir(c, "SELECT * FROM makine WHERE id = $1", [isEmri.makine_id]);
+        // Depo Paket 1: hazirlik kurali acikken yalnizca bu isin recetesindeki hammadde hazirlanir
+        if ((await firmaAyarlari(c, F)).depoHazirlikZorunlu) {
+          const rc = await c.query("SELECT 1 FROM is_emri_recete WHERE is_emri_id = $1 AND malzeme_id = $2 AND aktif", [isEmri.id, birim.malzeme_id]);
+          if (!rc.rowCount) throw hatalar.engel(`${birim.barkod} ${isEmri.no} isinin recetesinde olmayan bir malzeme`, "RECETE_DISI");
+        }
       } else {
         const kod = d.kod(req.body.makineKodu, "Makine kodu ya da is emri");
         makine = await bir(c, "SELECT * FROM makine WHERE firma_id = $1 AND kod = $2 AND aktif", [F, kod]);
@@ -155,6 +122,13 @@ router.post(
         tip: OLAY.CEKIS, birimId: cekilen.id, isEmriId: isEmri?.id, miktar, olcuBirimi: birim.olcu_birimi,
         aciklama: `Depo -> ${makine.kod}${isEmri ? ` (${isEmri.no})` : ""}`,
       });
+      // Is emri icin cekildiyse: depo bu isi hazirladi (operator okutunca "kullanildi" olur)
+      if (isEmri) {
+        await c.query(
+          `INSERT INTO is_emri_hazirlik (firma_id, is_emri_id, birim_id, malzeme_id, miktar, hazirlayan) VALUES ($1,$2,$3,$4,$5,$6)`,
+          [F, isEmri.id, cekilen.id, birim.malzeme_id, miktar, req.ctx.kullaniciId],
+        );
+      }
       return { birim: cekilen, makine: makine.kod, isEmriNo: isEmri?.no || null, etiket, kalanAnaAmbalaj: miktar < mevcut ? yuvarla(mevcut - miktar) : 0 };
     });
     res.json(sonuc);
@@ -189,6 +163,8 @@ router.post(
         durum: sifirMi(kalan) ? D.TUKENDI : birim.durum,
       });
       await olayYaz(c, req.ctx, { tip: OLAY.IADE, birimId: birim.id, miktar: kalan, olcuBirimi: birim.olcu_birimi, aciklama: "Hattan depoya" });
+      // Bir is icin hazirlanmis ama yuklenmemis ambalaj depoya donduyse hazirligi biter
+      await c.query("UPDATE is_emri_hazirlik SET durum = 'IADE', kapanma_zamani = now() WHERE birim_id = $1 AND durum = 'HAZIR'", [birim.id]);
       return g;
     });
     res.json(sonuc);

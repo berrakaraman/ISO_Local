@@ -192,10 +192,15 @@ async function bobinOkutma(ctx, ie, b) {
         return red(K.BOBIN_RED_BASLIGI[birim.durum] || "KULLANILAMAZ", [...bobin, `Durum: ${K.BIRIM_DURUM_METNI[birim.durum] || birim.durum}`]);
       case "TUKENMIS":
         return red("LOT TÜKENDİ", [...bobin, "Bobinde malzeme kalmamış"]);
+      // Depo Paket 1: depo is icin hazirlamadan bobin yuklenemez
+      case "DEPO_HAZIRLAMADI":
+        return red("DEPO HAZIRLAMADI", [...bobin, "Önce depo bu iş için hazırlamalı"]);
+      case "BASKA_ISE_HAZIRLANDI":
+        return red("BAŞKA İŞE AYRILDI", [...bobin, `${err.detay?.isEmriNo || "Başka iş"} için hazırlandı`]);
       case "RECETE_DISI": {
         const rc = await pool.query(
-          "SELECT m.ad FROM recete r JOIN malzeme m ON m.id = r.malzeme_id WHERE r.urun_id = $1 ORDER BY r.gram_metre DESC, m.ad",
-          [ie.urun_id],
+          "SELECT m.ad FROM is_emri_recete r JOIN malzeme m ON m.id = r.malzeme_id WHERE r.is_emri_id = $1 AND r.aktif ORDER BY r.gram_metre DESC, m.ad",
+          [ie.id],
         );
         const beklenen = rc.rows.map((x) => x.ad).join(", ");
         return red("YANLIŞ MALZEME", [...bobin, "Bu ürünün reçetesinde yok", ...(beklenen ? [`Beklenen: ${beklenen}`] : [])]);

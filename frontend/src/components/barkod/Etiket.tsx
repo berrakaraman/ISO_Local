@@ -40,7 +40,7 @@ export function QRKod({ deger, className }: { deger: string; className?: string 
   );
 }
 
-type EtiketCevabi = { barkod: string; tip: string; zpl: string; veri: Record<string, any> };
+export type EtiketCevabi = { barkod: string; tip: string; zpl: string; veri: Record<string, any> };
 
 const tarih = (s?: string) => (s ? new Date(s).toLocaleDateString("tr-TR") : "-");
 const tarihSaat = (s?: string) =>
@@ -58,8 +58,8 @@ function olcumSatiri(ozet?: string | null): string | null {
   return satir === "Ölçüm:" ? null : satir;
 }
 
-// Backend'deki zplUret() ile ayni satirlar
-function satirlar(v: Record<string, any>): { baslik: string; vurgulu?: boolean; satirlar: string[]; kucuk?: boolean } {
+// Backend'deki zplUret() ile ayni satirlar (toplu baskida da kullanilir: components/depo/TopluEtiket.tsx)
+export function satirlar(v: Record<string, any>): { baslik: string; vurgulu?: boolean; satirlar: string[]; kucuk?: boolean } {
   switch (v.tip) {
     case "RM":
       return {
@@ -67,8 +67,9 @@ function satirlar(v: Record<string, any>): { baslik: string; vurgulu?: boolean; 
         satirlar: [
           `Tedarikçi: ${v.tedarikci || "-"}`,
           `Tedarikçi lot: ${v.tedarikciLot || "-"}`,
-          `Miktar: ${v.ilkMiktar} ${v.olcuBirimi}`,
+          `Miktar: ${v.ilkMiktar} ${v.olcuBirimi}${v.ek?.ambalajTuru ? ` (${v.ek.ambalajTuru})` : ""}`,
           `Kabul: ${tarih(v.olusturmaZamani)}`,
+          ...(v.paletBarkod ? [`Palet: ${v.paletBarkod}`] : []),
         ],
       };
     case "FG_LOT":
